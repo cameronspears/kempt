@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { merge, splitCode, splitCss } from './merge.mjs';
 import { breaksTogether, carryRenames } from './semantic.mjs';
+import { planRename } from './rename.mjs';
 
 const ME = fileURLToPath(import.meta.url);
 const git = (args, opts = {}) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trimEnd();
@@ -250,6 +251,54 @@ function diary() {
   out({ merges: lines.length, solvedByAg: done.length, stuck: lines.filter(l => l.conflict).length, recent: lines.slice(-15) });
 }
 
+// ---------- rename: a function, method, class, type or constant, everywhere, safely ----------
+function rename(args) {
+  const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+  const [from, to] = args.filter((a, i) => !a.startsWith('--') && !['--in', '--file'].includes(args[i - 1]));
+  if (!from || !to) die('usage: weft rename <old-name> <new-name> [--in Class] [--file path] [--dry-run] [--no-check]');
+  process.chdir(git(['rev-parse', '--show-toplevel']));
+  const paths = git(['ls-files', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts']).split('\n').filter(Boolean)
+    .filter(p => !/(^|\/)(node_modules|dist|build)\//.test(p) && existsSync(p));
+  const files = paths.map(p => ({ path: p, text: readFileSync(p, 'utf8') }));
+  const plan = planRename(files, from, to, { cls: opt('--in'), file: opt('--file') });
+  if (plan.refused) { out({ ok: false, refused: plan.refused }); return void (process.exitCode = 1); }
+  const summary = { renamed: plan.what, to, changes: plan.changes, files: plan.files, ...(plan.skipped && { leftAlone: plan.skipped }) };
+  if (args.includes('--dry-run')) return out({ ok: true, dryRun: true, ...summary });
+  const check0 = args.includes('--no-check') ? null : tryGit(['config', 'weft.check']) || autoCheck();
+  if (plan.needsCheck && !check0) { out({ ok: false, refused: `${from} has look-alikes, so weft needs a type check to sort them out, and this project has none set (git config weft.check "npx tsc --noEmit")` }); return void (process.exitCode = 1); }
+  const before = new Map(files.map(f => [f.path, f.text]));
+  for (const [p, t] of plan.texts) if (t !== before.get(p)) writeFileSync(p, t);
+  const check = args.includes('--no-check') ? null : tryGit(['config', 'weft.check']) || autoCheck();
+  if (check) {
+    const run = () => { try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); return null; } catch (e) { return String((e.stdout || '') + (e.stderr || '')); } };
+    let failed = run(), guided = 0;
+    // Let the type checker point at what the text alone couldn't tell: an error naming the new
+    // name at a spot weft changed (another object's member) is undone; an error naming the old
+    // name (a use reached some other way) is renamed. Then check again.
+    for (let round = 0; failed && round < 4; round++) {
+      let acted = 0;
+      for (const m of failed.matchAll(/^([^\s(][^(\n]*)\((\d+),(\d+)\): error TS\d+: (.*)$/gm)) {
+        const [, file, ln, col, msg] = m; if (!existsSync(file)) continue;
+        const text = readFileSync(file, 'utf8'), lines = text.split('\n'); if (+ln > lines.length) continue;
+        const at = lines.slice(0, +ln - 1).reduce((a, l) => a + l.length + 1, 0) + (+col - 1);
+        for (const [name, other] of [[to, from], [from, to]]) {
+          if (text.slice(at, at + name.length) !== name || /[\w$]/.test(text[at + name.length] || '') || !msg.includes(`'${name}'`)) continue;
+          writeFileSync(file, text.slice(0, at) + other + text.slice(at + name.length)); acted++; break;
+        }
+      }
+      if (!acted) break;
+      guided += acted; failed = run();
+    }
+    if (failed) { // all or nothing: put every file back
+      for (const [p, t] of before) if (readFileSync(p, 'utf8') !== t) writeFileSync(p, t);
+      out({ ok: false, why: `the checks failed after renaming, so nothing was changed`, check, output: failed.slice(-2000), plan: summary });
+      return void (process.exitCode = 1);
+    }
+    summary.check = `passed: ${check}`; if (guided) summary.fixedWithChecks = `${guided} spots adjusted where the type checker showed weft was wrong`;
+  } else summary.check = 'none run (set one: git config weft.check "npm test")';
+  out({ ok: true, ...summary });
+}
+
 // ---------- land: checked, onto main, in batches ----------
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 function lock(file, who, waitMs) {
@@ -369,7 +418,7 @@ function autoCheck() {
 const finish = (report, code) => { report.ok = code === 0; out(report); process.exitCode = code; };
 
 const [cmd, ...rest] = process.argv.slice(2);
-const cmds = { install, off, diary, setup, status, sync, commit: () => commit(rest), land: () => land(rest), hook: () => { try { hook(); } catch {} } /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
+const cmds = { install, off, diary, setup, status, sync, commit: () => commit(rest), land: () => land(rest), rename: () => rename(rest), hook: () => { try { hook(); } catch {} } /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
 if (!cmds[cmd]) {
   out(`usage: weft <command>
   install   turn on for every git repo on this Mac (undo: weft off)
@@ -381,6 +430,9 @@ if (!cmds[cmd]) {
   commit    weft commit -m "msg" [files]  (also catches changes made by commit hooks)
   land      put my branch on main: one agent at a time, checked for 'breaks together' and by
             the project's checks (git config weft.check "npm test"); --push to push main after
+  rename    weft rename <old> <new>: rename a function, method, class, type or constant everywhere it's
+            used (only real code: not strings, comments or same-named fields of other objects);
+            runs the checks and undoes everything if they fail. --dry-run to preview
   hook      (for Claude Code) warn an agent before it edits a function another agent is changing`);
   process.exit(cmd ? 1 : 0);
 }

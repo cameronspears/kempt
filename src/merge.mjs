@@ -25,7 +25,9 @@ export function lineMerge(ours, base, theirs, style = []) {
 // literals, comments and regexes, and notes the bracket depth at the start of every line.
 // A piece starts on a line at the right depth and indent that begins real code; comment
 // and decorator lines just above it travel with it.
-export function lineDepths(text, jsx = false) {
+// onIdent(start, end), if given, is called for every identifier in code (not in strings,
+// comments or JSX text), which is what a safe rename needs.
+export function lineDepths(text, jsx = false, onIdent = null) {
   const out = [{ depth: 0, inside: false }]; let depth = 0, i = 0, prev = '';
   const stack = []; // template literal nesting: depth at which each ${ opened
   const n = text.length;
@@ -39,6 +41,10 @@ export function lineDepths(text, jsx = false) {
       i++; } return false; };
   // React (JSX): inside <tags>text</tags> an apostrophe is just a letter, and {...} is code again.
   const nl = () => out.push({ depth, inside: true });
+  const ident = () => { // at the first letter of a name: report it, leave i on its last letter
+    let j = i + 1; while (j < n && /[\w$]/.test(text[j])) j++;
+    if (onIdent) onIdent(i, j); i = j - 1; };
+  const startsName = () => /[A-Za-z_$]/.test(text[i]) && !/[\w$]/.test(text[i - 1] || '');
   const skipExpr = () => { // at '{': skip to its matching '}'
     let d = 0;
     for (; i < n; i++) { const c = text[i];
@@ -48,6 +54,7 @@ export function lineDepths(text, jsx = false) {
       else if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; }
       else if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') nl(); i++; } i++; }
       else if (c === '<' && jsxStart()) skipJsx();
+      else if (startsName()) ident();
       else if (c === '{') d++;
       else if (c === '}' && --d === 0) return;
     } };
@@ -85,6 +92,7 @@ export function lineDepths(text, jsx = false) {
       if (text[i] === '\n') i--; // not a regex after all: let the main loop see the newline
       prev = 'x'; continue;
     }
+    if (startsName()) { ident(); prev = 'x'; continue; }
     if (c === '{' || c === '(' || c === '[') depth++;
     else if (c === '}' || c === ')' || c === ']') {
       depth--;
