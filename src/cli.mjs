@@ -210,6 +210,7 @@ function hook() {
   const file = input.tool_input?.file_path; if (!file) return;
   const dir = dirname(file); const top = tryGit(['-C', dir, 'rev-parse', '--show-toplevel']); if (!top) return;
   process.chdir(top);
+  if (!tryGit(['config', 'merge.weft.driver'])) return; // weft is off for this repo: say nothing
   const m = ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])); if (!m) return; // never get in the way
   const rel = file.slice(resolve(top).length + 1), up = tryGit(['rev-parse', '-q', '--verify', `origin/${m}`]) ? `origin/${m}` : m;
   let current = null; try { current = readFileSync(file, 'utf8'); } catch {}

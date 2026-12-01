@@ -151,6 +151,22 @@ It's fast enough to run on every edit. A worktree whose copy of the file matches
 
 ## Results
 
+### Real agents, head to head
+Six real Claude Code agents (Sonnet) got six overlapping tasks on one small project, all at once, each in its own worktree: two add a method at the same spot, one renames a method another starts calling, two append to the same notes list and edit the same stylesheet. Same tasks, same model, same instructions apart from how to land. Run it yourself: [`bench/live.sh`](bench/live.sh).
+
+| Average per round | plain git (4 rounds) | weft (3 rounds) |
+|---|---|---|
+| Tasks on main, tests passing | 6 of 6 | 6 of 6 |
+| Wall time | 42 s | **24 s** |
+| Cost | $1.24 | **$0.90** |
+| Agent turns | 111 | **58** |
+
+Agents are good enough to untangle git conflicts themselves, so plain git still got everything landed. The cost is the untangling: with plain git, every agent hit conflicts and some looped through rebase, fix, retry for 30+ turns. With weft the merges just happened, and in 2 of 3 rounds `weft land` refused the rename because another agent's new method still called the old name; the agent fixed it and landed. weft's worst round beat plain git's best on time and cost.
+
+One more difference showed up: plain git's landing step reaches into the main checkout, which sandboxed agents may not be allowed to touch (one agent was blocked by its own permissions). `weft land` runs from the agent's own worktree.
+
+Small project, few rounds: treat the exact numbers as indicative.
+
 ### Merging, scored against the right answer
 Most merge benchmarks only count "did it finish". A merge that finishes *wrong* is worse than one that stops, so weft is measured against exact right answers built from real history ([`bench/split.mjs`](bench/split.mjs), [`bench/stuck.mjs`](bench/stuck.mjs)). Take a real commit and give part of it to one "agent" and part to another, both starting from the commit's parent. The real commit is the right answer. 20,427 cases from 604 real commits in three repos (TypeScript, React, JavaScript, CSS, Markdown, JSON):
 
@@ -207,6 +223,8 @@ If you only need a better merge for many languages, Mergiraf is excellent. weft 
 bench/e2e.sh /tmp/w-git            # three agents, plain git
 bench/e2e.sh /tmp/w-weft weft      # same edits with weft
 bench/e2e-land.sh /tmp/w-land      # breaks-together + simultaneous landing
+bench/live.sh /tmp/live-plain plain # six real Claude Code agents (costs about $1 a run)
+bench/live.sh /tmp/live-weft weft
 ```
 
 Point the others at your own repos (read-only):
