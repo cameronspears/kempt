@@ -71,6 +71,11 @@ export function breaksTogether(repo, base, mine, main) {
     ? { kind: 'edited what main deleted', name: n, detail: `main deleted \`${n}\`, which your branch still has and changed; decide whether it should come back` }
     : { kind: 'uses removed name', name: n, detail: `main removed or renamed \`${n}\`, and your new code still uses it`, ...(theirs.renamed.has(n) && { fix: { from: n, to: theirs.renamed.get(n), in: 'mine' } }) });
   for (const n of ours.removed) if (uses(theirNew, n)) problems.push({ kind: 'uses removed name', name: n, detail: `you removed or renamed \`${n}\`, and new code on main still uses it`, ...(ours.renamed.has(n) && { fix: { from: n, to: ours.renamed.get(n), in: 'main' } }) });
+  // Exact renames are known precisely, so they don't need the "name vanished everywhere" test:
+  // look for new *calls* to the old name (this.spot(...)), which stay right even for common words.
+  const named = new Set(problems.map(p => p.name));
+  for (const [x, y] of theirs.renamed) if (!named.has(x) && uses(myNew, x, true)) problems.push({ kind: 'uses removed name', name: x, detail: `main renamed \`${x}\` to \`${y}\`, and your new code still calls \`${x}\``, fix: { from: x, to: y, in: 'mine', calls: true } });
+  for (const [x, y] of ours.renamed) if (!named.has(x) && uses(theirNew, x, true)) problems.push({ kind: 'uses removed name', name: x, detail: `you renamed \`${x}\` to \`${y}\`, and new code on main still calls \`${x}\``, fix: { from: x, to: y, in: 'main', calls: true } });
   for (const [n, [was, now]] of theirs.resig) if (uses(myNew, n, true) && !ours.resig.has(n)) problems.push({ kind: 'changed signature', name: n, detail: `main changed \`${n}(${was})\` to \`${n}(${now})\`; check your new calls to it` });
   for (const [n, [was, now]] of ours.resig) if (uses(theirNew, n, true) && !theirs.resig.has(n)) problems.push({ kind: 'changed signature', name: n, detail: `you changed \`${n}(${was})\` to \`${n}(${now})\`; new code on main calls it` });
   return problems;
@@ -90,7 +95,8 @@ export function carryRenames(repo, base, mainTip, fixes) {
     }
     for (const [f, lines] of added) {
       const path = `${repo}/${f}`, text = readFileSync(path, 'utf8');
-      const out = text.split('\n').map(l => lines.has(l) ? (changed++, l.replace(word(fx.from), fx.to)) : l).join('\n');
+      const re = fx.calls ? new RegExp(`(?<![\\w$])${fx.from.replace(/\$/g, '\\$')}(?=\\s*\\()`, 'g') : word(fx.from); // calls only, for common-word names
+      const out = text.split('\n').map(l => lines.has(l) ? (changed++, l.replace(re, fx.to)) : l).join('\n');
       if (out !== text) writeFileSync(path, out);
     }
   }

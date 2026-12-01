@@ -50,7 +50,7 @@ T=(
   'In src/hud.ts, add a method hudName(): string to the Hud class that returns '\''hud'\''. Put it directly above the findFronts method.'
   'In src/hud.ts, add a method hudVersion(): number to the Hud class that returns 1. Put it directly above the findFronts method.'
   'At the end of CLAUDE.md, add a new line: '\''Agent M: test before you trust.'\'''
-  'At the end of README.md, add a new line: '\''Agent N: made in parallel.'\'''
+  'At the end of README.md, add this exact line: '\''Parallel note: made in parallel.'\'''
 )
 C=(
   'grep -q '\''unitsOf('\'' src/game.ts'
@@ -76,7 +76,7 @@ C=(
   'grep -q '\''hudName('\'' src/hud.ts'
   'grep -q '\''hudVersion('\'' src/hud.ts'
   'grep -q '\''Agent M:'\'' CLAUDE.md'
-  'grep -q '\''Agent N:'\'' README.md'
+  'grep -q '\''Parallel note:'\'' README.md'
 )
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
