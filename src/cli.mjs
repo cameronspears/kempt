@@ -44,23 +44,63 @@ const LIVE = join(homedir(), '.local', 'share', 'weft');
 // git runs the driver through sh. Exit 0 = merged, 7 = real conflict (written with markers).
 // Anything else (a crash) falls back to git's own merge, so a bug can't leave a half-merged file.
 const driverCmd = cli => `node "${cli}" merge-driver %O %A %B %P; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`;
-function install() {
+// The block of agent instructions weft adds to ~/.claude/CLAUDE.md (between markers, so `off` can take it out).
+const AGENT_NOTE = `<!-- weft:start -->
+# Git with several agents (weft)
+
+Several agents may work in this repo at once, each in its own worktree. weft handles that; keep using plain git for everything else.
+- Before starting work in a worktree, and before landing: \`weft sync\`. If it's stuck, it names the function and what each side was doing: keep both intents.
+- To put finished work on main: \`weft land\` (\`--push\` to push too). Don't merge or push to main by hand. If \`land\` refuses, fix what it names, commit, and land again.
+- If a hook says another agent is changing the same function, change something else if you can, keep the edit small, and land soon.
+- To rename a function, method, class, type or constant: \`weft rename <old> <new>\`, not by hand. If it refuses, run the command it suggests.
+- \`weft status\` shows where you are and who else is touching what.
+<!-- weft:end -->`;
+const claudeDir = () => join(homedir(), '.claude');
+const isWeftHook = h => typeof h?.command === 'string' && /weft[\\/]src[\\/]cli\.mjs"? hook/.test(h.command);
+
+function install(args = []) {
   rmSync(LIVE, { recursive: true, force: true }); mkdirSync(LIVE, { recursive: true });
   cpSync(dirname(ME), join(LIVE, 'src'), { recursive: true });
-  const cli = join(LIVE, 'src', 'cli.mjs');
+  const cli = join(LIVE, 'src', 'cli.mjs'), done = [];
+  // 1. git: every repo merges through weft
   git(['config', '--global', 'merge.weft.name', 'code-aware merge for parallel agents']);
   git(['config', '--global', 'merge.weft.driver', driverCmd(cli)]);
   git(['config', '--global', 'rerere.enabled', 'true']);
   const f = globalAttr(); mkdirSync(dirname(f), { recursive: true });
-  const have = existsSync(f) ? readFileSync(f, 'utf8') : '';
-  if (!have.includes(MARK)) writeFileSync(f, have + (have && !have.endsWith('\n') ? '\n' : '') + [MARK, ...FILES.map(x => `${x} merge=weft`), '*-lock.json merge=text', '*.lock merge=text', '# weft end'].join('\n') + '\n');
-  out(`on for every git repo on this Mac (running a frozen copy in ${LIVE}): merges by function for ${FILES.join(' ')}. Undo: weft off`);
+  const block = [MARK, ...FILES.map(x => `${x} merge=weft`), '*-lock.json merge=text', '*.lock merge=text', '# weft end'].join('\n') + '\n';
+  const have = existsSync(f) ? readFileSync(f, 'utf8').replace(markedBlock(), '') : ''; // always write the current list
+  writeFileSync(f, have + (have && !have.endsWith('\n') ? '\n' : '') + block);
+  done.push(`git merges by function for ${FILES.join(' ')}`);
+  if (!args.includes('--git-only')) {
+    // 2. Claude Code: the pre-edit warning hook (merged into settings, nothing else touched)
+    const sp = join(claudeDir(), 'settings.json'); let st = {};
+    if (existsSync(sp)) { try { st = JSON.parse(readFileSync(sp, 'utf8')); } catch { die(`can't read ${sp} as JSON; fix it or run: weft install --git-only`); } }
+    const pre = ((st.hooks ??= {}).PreToolUse ??= []);
+    for (const g of pre) if (Array.isArray(g.hooks)) g.hooks = g.hooks.filter(h => !isWeftHook(h));
+    st.hooks.PreToolUse = pre.filter(g => !Array.isArray(g.hooks) || g.hooks.length);
+    st.hooks.PreToolUse.push({ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: `node "${cli}" hook`, timeout: 10 }] });
+    mkdirSync(claudeDir(), { recursive: true }); writeFileSync(sp, JSON.stringify(st, null, 2) + '\n');
+    done.push('Claude Code warns an agent before it edits a function another agent is changing');
+    // 3. Claude Code: how to use weft, in the global CLAUDE.md (an older unmarked weft section is replaced)
+    const mp = join(claudeDir(), 'CLAUDE.md'); let md = existsSync(mp) ? readFileSync(mp, 'utf8') : '';
+    md = md.replace(/<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?/, '').replace(/^# Git with several agents \(weft\)\n[\s\S]*?(?=^# |(?![\s\S]))/m, '');
+    writeFileSync(mp, md.replace(/\s*$/, '\n\n') + AGENT_NOTE + '\n');
+    done.push('agents are told how to use weft (in ~/.claude/CLAUDE.md)');
+  }
+  out({ ok: true, on: done, running: LIVE, undo: 'weft off' });
 }
+const markedBlock = () => new RegExp(`${MARK.replace(/[()]/g, '\\$&')}[\\s\\S]*?# weft end\\n?`);
 function off() {
   for (const k of ['merge.weft.name', 'merge.weft.driver']) tryGit(['config', '--global', '--unset', k]);
   const f = globalAttr();
-  if (existsSync(f)) writeFileSync(f, readFileSync(f, 'utf8').replace(new RegExp(`${MARK.replace(/[()]/g, '\\$&')}[\\s\\S]*?# weft end\\n?`), ''));
-  out('off: git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)');
+  if (existsSync(f)) writeFileSync(f, readFileSync(f, 'utf8').replace(markedBlock(), ''));
+  const sp = join(claudeDir(), 'settings.json');
+  if (existsSync(sp)) { try { const st = JSON.parse(readFileSync(sp, 'utf8')); const pre = st.hooks?.PreToolUse;
+    if (pre) { for (const g of pre) if (Array.isArray(g.hooks)) g.hooks = g.hooks.filter(h => !isWeftHook(h)); st.hooks.PreToolUse = pre.filter(g => !Array.isArray(g.hooks) || g.hooks.length); if (!st.hooks.PreToolUse.length) delete st.hooks.PreToolUse; }
+    writeFileSync(sp, JSON.stringify(st, null, 2) + '\n'); } catch {} }
+  const mp = join(claudeDir(), 'CLAUDE.md');
+  if (existsSync(mp)) writeFileSync(mp, readFileSync(mp, 'utf8').replace(/\n*<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?/, '\n'));
+  out({ ok: true, off: ['git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)', 'the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed'] });
 }
 
 // git calls this with: base file, ours file (write result here), theirs file, path.
@@ -251,6 +291,22 @@ function diary() {
   out({ merges: lines.length, solvedByAg: done.length, stuck: lines.filter(l => l.conflict).length, recent: lines.slice(-15) });
 }
 
+// ---------- checks: pass, or at least add no new errors ----------
+// Many real projects already fail their own type check. Then "did this change add errors?" is
+// the useful question: errors are compared by file and message (line numbers shift as code moves).
+function runCheckCmd(check) {
+  try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); return null; }
+  catch (e) { return String((e.stdout || '') + (e.stderr || '')) || `exited with code ${e.status}`; }
+}
+const errorsOf = out => { const m = new Map();
+  for (const l of out.split('\n')) { const x = l.match(/^(.+?)\(\d+,\d+\): (error \w+: .*)$/) || l.match(/^(.+?):\d+:\d+ - (error \w+: .*)$/); if (x) { const k = `${x[1]} ${x[2]}`; m.set(k, (m.get(k) || 0) + 1); } }
+  return m; };
+// The errors in `after` that `before` didn't have, or null when the outputs can't be compared.
+function newErrors(before, after) {
+  const b = errorsOf(before), a = errorsOf(after); if (!a.size || !b.size) return null;
+  return [...a].filter(([k, n]) => n > (b.get(k) || 0)).map(([k]) => k);
+}
+
 // ---------- rename: a function, method, class, type or constant, everywhere, safely ----------
 function rename(args) {
   const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
@@ -270,7 +326,15 @@ function rename(args) {
   for (const [p, t] of plan.texts) if (t !== before.get(p)) writeFileSync(p, t);
   const check = args.includes('--no-check') ? null : tryGit(['config', 'weft.check']) || autoCheck();
   if (check) {
-    const run = () => { try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); return null; } catch (e) { return String((e.stdout || '') + (e.stderr || '')); } };
+    let baseline; // the project's errors before the rename, fetched only if the check fails
+    const run = () => {
+      const o = runCheckCmd(check); if (o === null) return null;
+      if (baseline === undefined) { const now = new Map([...plan.texts.keys()].map(p => [p, readFileSync(p, 'utf8')]));
+        for (const [p, t] of before) if (now.get(p) !== t) writeFileSync(p, t); baseline = runCheckCmd(check) || ''; for (const [p, t] of now) if (t !== before.get(p)) writeFileSync(p, t); }
+      if (!baseline) return o; // it passed before, so any failure is new
+      const fresh = newErrors(baseline, o); if (fresh === null) return o;
+      return fresh.length ? o.split('\n').filter(l => fresh.some(k => { const x = l.match(/^(.+?)\(\d+,\d+\): (error \w+: .*)$/); return x && `${x[1]} ${x[2]}` === k; })).join('\n') : null;
+    };
     let failed = run(), guided = 0;
     // Let the type checker point at what the text alone couldn't tell: an error naming the new
     // name at a spot weft changed (another object's member) is undone; an error naming the old
@@ -294,7 +358,7 @@ function rename(args) {
       out({ ok: false, why: `the checks failed after renaming, so nothing was changed`, check, output: failed.slice(-2000), plan: summary });
       return void (process.exitCode = 1);
     }
-    summary.check = `passed: ${check}`; if (guided) summary.fixedWithChecks = `${guided} spots adjusted where the type checker showed weft was wrong`;
+    summary.check = baseline ? `no new errors: ${check} (it already failed before)` : `passed: ${check}`; if (guided) summary.fixedWithChecks = `${guided} spots adjusted where the type checker showed weft was wrong`;
   } else summary.check = 'none run (set one: git config weft.check "npm test")';
   out({ ok: true, ...summary });
 }
@@ -353,7 +417,14 @@ function land(args) {
 function leadBatch(batch, m, myBranch) {
   const check = tryGit(['config', 'weft.check']) || autoCheck();
   const ed = { env: { ...process.env, GIT_EDITOR: 'true' } };
-  const runCheck = () => { if (!check) return { ok: true }; try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); return { ok: true }; } catch (e) { return { ok: false, output: String((e.stdout || '') + (e.stderr || '')).slice(-3000) }; } };
+  const baselines = new Map(); // main commit -> its check output ('' = passed)
+  const runCheck = start => {
+    if (!check) return { ok: true };
+    const o = runCheckCmd(check); if (o === null) return { ok: true };
+    if (!baselines.has(start)) { const here = git(['rev-parse', 'HEAD']); git(['checkout', '-q', '--detach', start]); baselines.set(start, runCheckCmd(check) || ''); git(['checkout', '-q', '--detach', here]); }
+    const fresh = baselines.get(start) && newErrors(baselines.get(start), o);
+    return fresh && !fresh.length ? { ok: true, note: 'no new errors (main already fails this check)' } : { ok: false, output: o.slice(-3000) };
+  };
   // stack entries on the current main; returns the ones that went on cleanly
   const stack = entries => {
     const start = git(['rev-parse', m]), on = [];
@@ -383,12 +454,12 @@ function leadBatch(batch, m, myBranch) {
   try {
     const r = stack(batch);
     if (r.on.length) {
-      const c = runCheck();
+      const c = runCheck(r.start);
       if (c.ok) landed(r, r.on.length);
       else if (r.on.length === 1) qwrite({ ...r.on[0].e, status: 'refused', steps: [{ step: `checks: ${check}`, ok: false, output: c.output }], next: 'the combined code fails the checks: run weft sync, fix, commit, land again' });
       else for (const one of r.on) { // the batch failed: find the culprit by landing one at a time
         const r1 = stack([one.e]); if (!r1.on.length) continue;
-        const c1 = runCheck();
+        const c1 = runCheck(r1.start);
         if (c1.ok) landed(r1, 1); else qwrite({ ...one.e, status: 'refused', steps: [{ step: `checks: ${check}`, ok: false, output: c1.output }], next: 'the combined code fails the checks: run weft sync, fix, commit, land again' });
       }
     }
@@ -418,11 +489,13 @@ function autoCheck() {
 const finish = (report, code) => { report.ok = code === 0; out(report); process.exitCode = code; };
 
 const [cmd, ...rest] = process.argv.slice(2);
-const cmds = { install, off, diary, setup, status, sync, commit: () => commit(rest), land: () => land(rest), rename: () => rename(rest), hook: () => { try { hook(); } catch {} } /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
+const cmds = { install: () => install(rest), off, notes: () => console.log(AGENT_NOTE.replace(/<!-- weft:(start|end) -->\n?/g, '').trim()), diary, setup, status, sync, commit: () => commit(rest), land: () => land(rest), rename: () => rename(rest), hook: () => { try { hook(); } catch {} } /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
 if (!cmds[cmd]) {
   out(`usage: weft <command>
-  install   turn on for every git repo on this Mac (undo: weft off)
-  off       back to plain git everywhere
+  install   turn on for every git repo on this Mac, plus Claude Code's warning hook and agent
+            notes (--git-only for just git). Undo: weft off
+  off       back to plain git everywhere (and removes the Claude Code hook and notes)
+  notes     print the agent instructions, to paste into AGENTS.md for other agents
   diary     every merge weft made in this repo, and how it went
   setup     turn on for this repo only
   status    where am I, and which other agents are editing the same functions

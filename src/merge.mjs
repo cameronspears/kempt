@@ -41,9 +41,9 @@ export function lineDepths(text, jsx = false, onIdent = null) {
       i++; } return false; };
   // React (JSX): inside <tags>text</tags> an apostrophe is just a letter, and {...} is code again.
   const nl = () => out.push({ depth, inside: true });
-  const ident = () => { // at the first letter of a name: report it, leave i on its last letter
+  const ident = (jsxSlot = false) => { // at the first letter of a name: report it, leave i on its last letter
     let j = i + 1; while (j < n && /[\w$]/.test(text[j])) j++;
-    if (onIdent) onIdent(i, j); i = j - 1; };
+    if (onIdent) onIdent(i, j, jsxSlot); i = j - 1; }; // jsxSlot: directly inside a JSX {…} value, where {x} is not an object
   const startsName = () => /[A-Za-z_$]/.test(text[i]) && !/[\w$]/.test(text[i - 1] || '');
   const skipExpr = () => { // at '{': skip to its matching '}'
     let d = 0;
@@ -54,11 +54,12 @@ export function lineDepths(text, jsx = false, onIdent = null) {
       else if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; }
       else if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') nl(); i++; } i++; }
       else if (c === '<' && jsxStart()) skipJsx();
-      else if (startsName()) ident();
+      else if (startsName()) ident(d === 1);
       else if (c === '{') d++;
       else if (c === '}' && --d === 0) return;
     } };
   const tag = () => { // at '<' of an opening tag; returns true if self-closing (<br/>)
+    if (/[A-Za-z_$]/.test(text[i + 1] || '')) { i++; ident(); while (text[i + 1] === '.' && /[A-Za-z_$]/.test(text[i + 2] || '')) { i += 2; ident(); } } // the tag's name (a component)
     for (i++; i < n; i++) { const c = text[i];
       if (c === '\n') nl();
       else if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; }
@@ -73,7 +74,7 @@ export function lineDepths(text, jsx = false, onIdent = null) {
     for (let nest = 1, k = i + 1; k < n; k++) { i = k; const c = text[i];
       if (c === '\n') nl();
       else if (c === '{') { skipExpr(); k = i; }
-      else if (c === '<' && text[i + 1] === '/') { while (i < n && text[i] !== '>') i++; k = i; if (--nest === 0) return; }
+      else if (c === '<' && text[i + 1] === '/') { i += 2; if (startsName()) ident(); while (i < n && text[i] !== '>') i++; k = i; if (--nest === 0) return; }
       else if (c === '<' && /[A-Za-z>]/.test(text[i + 1])) { if (!tag()) nest++; k = i; }
     } };
   const jsxStart = () => jsx && /[A-Za-z>]/.test(text[i + 1] || '') && !/^<[\w$.]+\s*(,|extends\b)/.test(text.slice(i, i + 40)) &&

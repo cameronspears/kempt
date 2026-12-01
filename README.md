@@ -55,44 +55,22 @@ npm install -g github:cameronspears/weft
 weft install
 ```
 
-`weft install` turns weft on for every git repo on your machine. It only adds weft's own entries to your global git config and git's default global attributes file, and it runs from a frozen copy in `~/.local/share/weft`, so updating the source never changes what git runs until you `weft install` again.
+That's the whole setup. `weft install`:
+
+1. turns weft on for every git repo on your machine (it only adds weft's own entries to your global git config and git's default global attributes file),
+2. adds the pre-edit warning hook to Claude Code (`~/.claude/settings.json`; nothing else there is touched),
+3. tells your agents how to use weft, in a marked section of `~/.claude/CLAUDE.md`.
+
+It runs from a frozen copy in `~/.local/share/weft`, so updating the source never changes what git runs until you `weft install` again. Running it twice changes nothing.
 
 ```bash
 weft off
 ```
 
-puts everything back to plain git. Prefer one repo at a time? Run `weft setup` inside it instead.
+takes all three out again. Prefer only the git part? `weft install --git-only`. Only one repo? `weft setup` inside it.
 
-### Tell your agents
+For other agents (Cursor, Codex, Aider…), the commands work the same: `weft notes >> AGENTS.md` adds the agent instructions to your repo. (This repo is also a Claude Code plugin: see [`hooks/hooks.json`](hooks/hooks.json).)
 
-For **Claude Code**, add the pre-edit warning hook to `~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit",
-        "hooks": [ { "type": "command", "command": "node \"$HOME/.local/share/weft/src/cli.mjs\" hook", "timeout": 10 } ] }
-    ]
-  }
-}
-```
-
-(This repo is also a Claude Code plugin: see [`hooks/hooks.json`](hooks/hooks.json).)
-
-Then tell your agents how to land. Paste this into your `CLAUDE.md` or `AGENTS.md`:
-
-```markdown
-## Git with several agents (weft)
-- Before starting work in a worktree, and before landing: `weft sync`. If it's stuck, it names
-  the function and what each side was doing: keep both intents.
-- To put finished work on main: `weft land` (`--push` to push too). Don't merge or push to main
-  by hand. If `land` refuses, fix what it names, commit, and land again.
-- If a hook says another agent is changing the same function, change something else if you can,
-  keep the edit small, and land soon.
-```
-
-Works with any agent that can run a shell command; the hook is Claude Code–specific today.
 
 ---
 
@@ -100,12 +78,14 @@ Works with any agent that can run a shell command; the hook is Claude Code–spe
 
 | Command | What it does |
 |---|---|
-| `weft install` / `weft off` | Turn weft on or off for every repo on this machine |
+| `weft install` / `weft off` | Turn weft on or off for every repo on this machine, Claude Code hook and agent notes included |
+| `weft notes` | Print the agent instructions (for `AGENTS.md`) |
 | `weft setup` | Turn it on for the current repo only |
 | `weft status` | Where am I, how far behind main, and which other worktrees are changing the **same functions** |
 | `weft sync` | Catch up with main. If truly stuck: which function, plus what each side's commits say they were doing |
 | `weft land [--push]` | Put my branch on main through a local merge queue: batch everyone waiting → breaks-together check → checks once → move main |
 | `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging (a classic silent trap) |
+| `weft rename <old> <new>` | Rename a function, method, class, type or constant everywhere it's used, and nothing else; checked, all or nothing |
 | `weft diary` | Every merge weft made in this repo and how it went |
 | `weft hook` | The Claude Code pre-edit hook (reads the tool call on stdin) |
 
@@ -138,14 +118,31 @@ The bug that worries people most about parallel agents is the one git calls a cl
 
 If the only problems are **exact renames** meeting the other side's new code (the function's body is unchanged apart from its name, ignoring spacing), weft rewrites just those new lines to the new name and commits that as its own step. Anything else is refused with a plain explanation.
 
-Then it runs the project's own checks on the combined code: `git config weft.check "npm test"`, or by default the first of the `check`, `typecheck`, `type-check` and `lint` scripts that `package.json` defines.
+Then it runs the project's own checks on the combined code: `git config weft.check "npm test"`, or by default the first of the `check`, `typecheck`, `type-check` and `lint` scripts that `package.json` defines. If main already fails that check, the bar is no new errors (compared by file and message, since line numbers move).
 
 ### 3. Land in batches
 `weft land` is a local merge queue. Every agent that runs it joins the queue; whoever holds the lock (shared by all worktrees, stale locks cleared) takes **everyone waiting**, stacks each branch on main in turn (code-aware merge, breaks-together check, rename carry), runs your checks **once** on the result, and moves main once, only if it hasn't moved since. If a batch fails its checks, it falls back to one branch at a time so one bad change can't block the rest. Main never gets a combination nobody tested. No server, no PRs required.
 
 With a one-second check, 48 agents landing at the same instant take 12.4 s with batches against 62.8 s one at a time ([`bench/landrush.sh`](bench/landrush.sh)). Two renames on one line, and a rename next to another agent's new code, now merge too.
 
-### 4. Warn before the collision
+### 4. Rename everywhere, safely
+Renaming is the slowest thing an agent does: one edit per call site, often dozens. It's also where parallel agents break each other. `weft rename placeAt placeAtCell` does it in one step:
+
+- **Only real code.** The same scanner the merger uses skips strings, comments and JSX text, and does see JSX component tags and template-string `${…}` code.
+- **Only that thing.** It works out what the name is: a method of one class, or a top-level function, class, type or constant. For a method it renames `x.old(...)` calls and the definition, not a same-named field on some other object. For a top-level name it follows imports, re-exports, index files and whole-module imports, and turns `{ old }` shorthand into `{ old: new }` so object shapes don't change.
+- **Asks when unsure.** If `step` is a method on three classes, it refuses and suggests the exact command (`--in Game`). Then it renames every plausible use and lets the type checker sort out which belong to other classes.
+- **Checked, all or nothing.** It runs your check afterwards. Where the type checker points at a spot weft got wrong (the new name on another object, or the old name reached some other way), weft fixes just that spot and checks again. If the check still fails, every file goes back exactly as it was. On projects whose check already fails, the bar is "no new errors".
+
+On 220 random renames in two real projects ([`bench/renames.mjs`](bench/renames.mjs)), 218 were done automatically and 2 were undone; **none left a project broken**:
+
+| Project | Renames | Done | Undone | Broken |
+|---|---|---|---|---|
+| TypeScript game (one 7,700-line file) | 180 | 178 | 2 | 0 |
+| React app (1,900 files, check already failing) | 40 | 40 | 0 | 0 |
+
+In the live trials, agents took 7 to 40 turns for the same renames by hand; with `weft rename` the rename agents took 3 to 6.
+
+### 5. Warn before the collision
 The Claude Code hook runs before every edit. It works out which function the edit touches and whether any other worktree has unlanded changes to that same function, then hands the agent a note (it never blocks the edit):
 
 > Heads up from weft: another agent is changing the same part of game.ts. agent-A (worktree …/A) has unlanded changes to Game.placeAt. Edits to different functions merge cleanly; edits to the same lines will clash…
@@ -265,6 +262,7 @@ node bench/split.mjs ~/code/repo-a 300      # two agents, exact right answers: w
 node bench/stuck.mjs ~/code/repo-a 300      # where git gets stuck: same-spot, neighbouring lines, true clashes
 node bench/roundtrip.mjs ~/code/repo-a HEAD
 node bench/diff3check.mjs ~/code/repo-a src/big-file.ts 200
+node bench/renames.mjs ~/copy-of-repo 60      # random renames on a copy with weft.check set: renamed / refused / undone / broken
 ```
 
 ## License
