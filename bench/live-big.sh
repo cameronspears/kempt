@@ -1,7 +1,9 @@
 #!/bin/bash
 # Bigger live trial: up to 48 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
 # project (one ~7,700-line file everyone touches). Plain git vs weft. Read-only on the source.
-# Usage: bench/live-big.sh <workdir> <plain|weft> <source-repo> [model] [budget-per-agent-usd]
+# Usage: bench/live-big.sh <workdir> <plain|weft|mergiraf|weave> <source-repo> [model] [budget-per-agent-usd]
+# Peer arms: mergiraf = plain git landing with Mergiraf as the merge driver; weave = Weave set up for
+# the repo, landing with `weave land --onto main --verify-cmd <check>` (Weave's own workflow).
 # The source repo must have node_modules installed and `npx tsc --noEmit` passing.
 # The tasks below are written for one public TypeScript game repo (a big Game class with
 # placeAt/danger0 methods, TENETS.md, CLAUDE.md, README.md). Rewrite T=( ) for your own repo.
@@ -10,7 +12,7 @@ W=$1; ARM=$2; SRC=$3; MODEL=${4:-sonnet}; BUDGET=${5:-0.8}
 WEFT_CLI="$HOME/.local/share/weft/src/cli.mjs"
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
-[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
+[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ] || [ "$ARM" = mergiraf ] || [ "$ARM" = weave ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
 case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
 # Only ever wipe a folder this script made itself (it leaves a .weft-trial tag inside).
 [ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
@@ -19,11 +21,20 @@ set -e
 rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/xdg"
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n' > "$GIT_CONFIG_GLOBAL"
-[ "$ARM" = plain ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
+[ "$ARM" != weft ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
 git clone -q --no-hardlinks "$SRC" main && cd main && git checkout -q -B main && git remote remove origin
 CHECK="node_modules/.bin/tsc --noEmit"
 ln -s "$SRC/node_modules" node_modules; echo node_modules >> .git/info/exclude  # never commit the shared packages link
 if [ "$ARM" = weft ]; then node "$WEFT_CLI" setup >/dev/null; git config weft.check "$CHECK"; fi
+if [ "$ARM" = mergiraf ]; then # per mergiraf.org/usage: driver in git config, file types in attributes
+  git config merge.mergiraf.name mergiraf
+  git config merge.mergiraf.driver 'mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P -l %L'
+  for x in ts tsx js jsx mjs cjs css scss md json; do echo "*.$x merge=mergiraf" >> .git/info/attributes; done
+fi
+if [ "$ARM" = weave ]; then # per Weave's README: this repo merges through weave; weave land publishes to a remote
+  weave setup --local >/dev/null
+  git init -q --bare "$W/origin.git" && git remote add origin "$W/origin.git" && git push -q origin main && git fetch -q origin
+fi
 
 # Each task and the check that proves it landed (run in main afterwards; exit 0 = it's there).
 T=(
@@ -126,7 +137,11 @@ C=(
   'grep -q '\''Agent T:'\'' CLAUDE.md'
   'grep -q '\''Third parallel note:'\'' README.md'
 )
-if [ "$ARM" = weft ]; then
+if [ "$ARM" = weave ]; then
+  LAND="When the task is done and the check passes, commit your work, then run: weave land --onto origin/main --verify-cmd '$CHECK'
+If it refuses, do what it says (fix, commit) and run it again until it accepts and publishes."
+  SETTINGS='{}'
+elif [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
 If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true.
 To rename a function, method, class or constant everywhere, use: weft rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
@@ -150,16 +165,16 @@ for ((i = 0; i < N; i++)); do
 Your task: ${T[$i]}
 The check is: $CHECK   (it must pass before you land; it takes about a second)
 ${LAND//BRANCH/agent-$i}
-Keep the change minimal. Work only in this folder (and use git -C ../main only as told). There is no 'weft' tool unless the instructions above mention it. Don't ask questions; finish the task." \
+Keep the change minimal. Work only in this folder (and use git -C ../main only as told). Use only the tools the instructions above mention (no 'weft' tool unless they say so). Don't ask questions; finish the task." \
     --model "$MODEL" --output-format json --max-budget-usd "$BUDGET" --setting-sources project,local --settings "$SETTINGS" \
     --permission-mode acceptEdits --no-session-persistence --add-dir "$W/main" \
-    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash(weft *)" "Bash(weft:*)" \
+    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash(weft *)" "Bash(weft:*)" "Bash(weave *)" "Bash(weave:*)" "Bash(mergiraf *)" "Bash(mergiraf:*)" \
     > "../result-$i.json" 2> "../stderr-$i.txt" ) &
 done
 wait
 secs=$(( $(date +%s) - start ))
 
-cd "$W/main" || exit 1; git checkout -q -f main
+cd "$W/main" || exit 1; if [ "$ARM" = weave ]; then git fetch -q origin && git checkout -q -f origin/main; else git checkout -q -f main; fi
 check=$($CHECK >/dev/null 2>&1 && echo pass || echo FAIL)
 done_=0; missing=""
 for ((i = 0; i < N; i++)); do if bash -c "${C[$i]}" 2>/dev/null; then done_=$((done_ + 1)); else missing="$missing $i"; fi; done

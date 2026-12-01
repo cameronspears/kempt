@@ -8,14 +8,16 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { merge, lineMerge, lineDepths } from '../src/merge.mjs';
+import { lineMerge, lineDepths } from '../src/merge.mjs';
+import { mergeWith, available } from './tools.mjs';
+const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available[t]); // which merge tools to score
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const show = process.argv.includes('--show');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
 const KIND = /\.(m?[jt]sx?|cjs|md|s?css)$/;
 const L = t => t.split(/(?<=\n)/);
 const splice = (lines, at, del, add) => { const o = [...lines]; o.splice(at, del, ...add); return o.join(''); };
-const blank = () => ({ cases: 0, git: { stuck: 0, right: 0, wrong: 0 }, weft: { stuck: 0, right: 0, wrong: 0 } });
+const blank = () => ({ cases: 0, ...Object.fromEntries(TOOLS.map(t => [t, { stuck: 0, right: 0, wrong: 0 }])) });
 const res = { 'same-spot': blank(), neighbours: blank(), 'true-clash': blank() }, wrongs = [];
 
 // where can an inserted block be cut into two complete parts?
@@ -30,7 +32,7 @@ function cutPoint(lines, file) {
 
 function score(kind, f, C, vp, x, y, truth) {
   const r = res[kind]; r.cases++;
-  for (const [who, m] of [['git', lineMerge(x, vp, y)], ['weft', merge(f, vp, x, y)]]) {
+  for (const [who, m] of TOOLS.map(t => [t, mergeWith(t, f, vp, x, y)])) {
     const v = m.conflict ? 'stuck' : m.text === truth ? 'right' : 'wrong'; r[who][v]++;
     if (who === 'weft' && v === 'wrong') {
       const blankOnly = m.text.replace(/\n\s*\n/g, '\n') === truth.replace(/\n\s*\n/g, '\n');
@@ -59,7 +61,8 @@ for (const C of commits) {
       if (b >= 1 && d >= 1 && b === d) { // true clash: both rewrite the same lines differently. Only right answer: stuck.
         const at = a - 1, other = pl.slice(at, at + b).map(l => l.replace(/\n$/, '') + ' // other agent\n');
         const r = res['true-clash']; r.cases++;
-        for (const [who, mm] of [['git', lineMerge(splice(pl, at, b, added), vp, splice(pl, at, b, other))], ['weft', merge(f, vp, splice(pl, at, b, added), splice(pl, at, b, other))]]) {
+        const xa = splice(pl, at, b, added), yo = splice(pl, at, b, other);
+        for (const [who, mm] of TOOLS.map(t => [t, mergeWith(t, f, vp, xa, yo)])) {
           r[who][mm.conflict ? 'right' : 'wrong']++; // here "right" means: correctly stopped
           if (who === 'weft' && !mm.conflict) wrongs.push({ kind: 'true-clash', commit: C.slice(0, 9), f, how: mm.how });
         }
@@ -76,7 +79,7 @@ const pct = (n, t) => `${(100 * n / Math.max(1, t)).toFixed(1)}%`.padStart(6);
 console.log(`${repo.split('/').pop()}: from ${commits.length} real commits`);
 for (const [kind, r] of Object.entries(res)) {
   console.log(`  ${kind} (${r.cases} cases)${kind === 'true-clash' ? '  [right = correctly stopped; WRONG = merged a real disagreement]' : ''}`);
-  for (const who of ['git', 'weft']) { const s = r[who]; console.log(`    ${who.padEnd(5)} right ${pct(s.right, r.cases)}  stuck ${pct(s.stuck, r.cases)}  WRONG ${pct(s.wrong, r.cases)}`); }
+  for (const who of TOOLS) { const s = r[who]; console.log(`    ${who.padEnd(5)} right ${pct(s.right, r.cases)}  stuck ${pct(s.stuck, r.cases)}  WRONG ${pct(s.wrong, r.cases)}`); }
 }
 for (const w of wrongs.slice(0, 20)) console.log('  wrong:', w.kind, w.commit, w.f, w.how, w.blankOnly ? '(blank lines only)' : '');
 console.log('JSON', JSON.stringify({ repo: repo.split('/').pop(), res, wrongs }));

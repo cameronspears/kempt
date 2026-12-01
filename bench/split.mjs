@@ -5,7 +5,8 @@
 // Scores: stuck (conflict), right (== real commit), wrong (finished but != real commit).
 // Usage: node bench/split.mjs <repo> [maxCommits] [--show-wrong]
 import { execFileSync } from 'node:child_process';
-import { merge, lineMerge } from '../src/merge.mjs';
+import { mergeWith, available } from './tools.mjs';
+const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available[t]); // which merge tools to score
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const showWrong = process.argv.includes('--show-wrong');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -27,7 +28,8 @@ function apply(P, C, hs) { // apply chosen hunks of P->C to P
   return out.join('');
 }
 
-const score = { git: { stuck: 0, right: 0, wrong: 0 }, weft: { stuck: 0, right: 0, wrong: 0 } };
+const zero = () => ({ stuck: 0, right: 0, wrong: 0 }), perTool = () => Object.fromEntries(TOOLS.map(t => [t, zero()]));
+const score = perTool();
 const byKind = {}, wrongs = [];
 let cases = 0;
 const commits = git('rev-list', '--no-merges', '--first-parent', '-n', String(max), 'HEAD').trim().split('\n');
@@ -41,8 +43,8 @@ for (const C of commits) {
     if (apply(vp, vc, hs) !== vc) continue; // our hunk replay must reproduce the commit
     cases++;
     const kind = f.match(KIND)[1].replace(/^m?([jt])sx?$/, '$1s').replace('cjs', 'js');
-    const k = byKind[kind] ??= { cases: 0, git: { stuck: 0, right: 0, wrong: 0 }, weft: { stuck: 0, right: 0, wrong: 0 } }; k.cases++;
-    for (const [who, r] of [['git', lineMerge(x, vp, y)], ['weft', merge(f, vp, x, y)]]) {
+    const k = byKind[kind] ??= { cases: 0, ...perTool() }; k.cases++;
+    for (const [who, r] of TOOLS.map(t => [t, mergeWith(t, f, vp, x, y)])) {
       const v = r.conflict ? 'stuck' : r.text === vc ? 'right' : 'wrong';
       score[who][v]++; k[who][v]++;
       if (who === 'weft' && v === 'wrong') wrongs.push({ commit: C.slice(0, 9), f, how: r.how });
@@ -51,7 +53,7 @@ for (const C of commits) {
 }
 const pct = (n, d) => `${(100 * n / Math.max(1, d)).toFixed(1)}%`;
 console.log(`${repo.split('/').pop()}: ${cases} two-agent cases from ${commits.length} real commits`);
-for (const who of ['git', 'weft']) { const s = score[who]; console.log(`  ${who.padEnd(5)} right ${pct(s.right, cases).padStart(6)}  stuck ${pct(s.stuck, cases).padStart(6)}  WRONG ${pct(s.wrong, cases).padStart(6)}   (${s.right}/${s.stuck}/${s.wrong})`); }
-for (const [kind, k] of Object.entries(byKind)) console.log(`    .${kind.padEnd(4)} ${String(k.cases).padStart(5)} cases   git right ${pct(k.git.right, k.cases)}  weft right ${pct(k.weft.right, k.cases)}  weft wrong ${k.weft.wrong}`);
+for (const who of TOOLS) { const s = score[who]; console.log(`  ${who.padEnd(5)} right ${pct(s.right, cases).padStart(6)}  stuck ${pct(s.stuck, cases).padStart(6)}  WRONG ${pct(s.wrong, cases).padStart(6)}   (${s.right}/${s.stuck}/${s.wrong})`); }
+for (const [kind, k] of Object.entries(byKind)) console.log(`    .${kind.padEnd(4)} ${String(k.cases).padStart(5)} cases   ` + TOOLS.map(t => `${t} right ${pct(k[t].right, k.cases)}`).join('  '));
 if (showWrong) for (const w of wrongs.slice(0, 30)) console.log('  wrong:', w.commit, w.f, w.how);
 console.log('JSON', JSON.stringify({ repo: repo.split('/').pop(), cases, score, wrongs }));
