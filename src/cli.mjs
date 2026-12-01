@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { merge, splitCode, splitCss } from './merge.mjs';
-import { breaksTogether } from './semantic.mjs';
+import { breaksTogether, carryRenames } from './semantic.mjs';
 
 const ME = fileURLToPath(import.meta.url);
 const git = (args, opts = {}) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trimEnd();
@@ -286,7 +286,14 @@ function land(args) {
       catch { tryGit(['rebase', '--abort']); step('catch up with main', false, { why: 'same lines changed on both sides', next: 'run: weft sync   (it shows exactly where)' }); return finish(report, 1); }
     } else step('catch up with main', true, { note: 'already up to date' });
     // 2. passes alone, breaks together?
-    const problems = breaksTogether('.', base, mineBefore, before);
+    let problems = breaksTogether('.', base, mineBefore, before);
+    // An exact rename meeting the other side's new code is mechanical: carry it over, then let the checks judge.
+    if (problems.length && problems.every(p => p.fix)) {
+      const n = carryRenames('.', base, before, problems.map(p => p.fix));
+      if (n && tryGit(['commit', '-q', '-am', `weft: carry renames into new code (${problems.map(p => `${p.fix.from} → ${p.fix.to}`).join(', ')})`]) !== null) {
+        step('carry renames', true, { renames: problems.map(p => `${p.fix.from} → ${p.fix.to}`), linesChanged: n }); problems = [];
+      }
+    }
     step('breaks-together check', !problems.length, problems.length ? { problems } : {});
     if (problems.length && !anyway) { report.next = 'fix these (your branch is now on top of main), commit, and land again; or `weft land --anyway` if they are false alarms'; return finish(report, 1); }
     // 3. the project's own checks on the combined code

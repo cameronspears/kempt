@@ -3,6 +3,7 @@
 // adds a new use of the old name. Git can't see it; this checks for it in a second or so.
 import { execFileSync } from 'node:child_process';
 import { splitCode } from './merge.mjs';
+import * as require_fs from 'node:fs';
 
 const CODE = /\.(m?[jt]sx?|cjs)$/;
 const git = (repo, args) => { try { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return e.status === 1 ? '' : null; } };
@@ -25,13 +26,17 @@ function defined(text, file) {
 const changedFiles = (repo, a, b) => (git(repo, ['diff', '--name-only', a, b]) || '').split('\n').filter(f => CODE.test(f));
 const addedLines = (repo, a, b) => (git(repo, ['diff', '-U0', a, b, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs']) || '')
   .split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1));
+const word = n => new RegExp(`(?<![\\w$])${n.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
 const stripStrings = l => l.replace(/\/\/.*$/, '').replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""');
 
 // What one side removed and what it changed the shape of, between `from` and `to`.
 function shapeChanges(repo, from, to) {
-  const removed = new Set(), resig = new Map(), edited = new Set();
+  const removed = new Set(), resig = new Map(), edited = new Set(), renamed = new Map();
   for (const f of changedFiles(repo, from, to)) {
     const before = defined(git(repo, ['show', `${from}:${f}`]), f), after = defined(git(repo, ['show', `${to}:${f}`]), f);
+    const gone = [...before.keys()].filter(n => !after.has(n)), fresh = [...after.keys()].filter(n => !before.has(n));
+    const flat = t => t.replace(/\s+/g, ''); // spacing slips don't make it a different function
+    for (const x of gone) for (const y of fresh) if (flat(before.get(x).body.replace(word(x), y)) === flat(after.get(y).body)) { renamed.set(x, y); break; }
     for (const [name, { sig, body }] of before) {
       const a = after.get(name);
       if (!a) { removed.add(name); continue; }
@@ -52,7 +57,7 @@ function shapeChanges(repo, from, to) {
     const count = defs.split('\n').reduce((a, l) => a + (Number(l.split(':').pop()) || 0), 0);
     if (count > 1) resig.delete(name);
   }
-  return { removed, resig, edited };
+  return { removed, resig, edited, renamed };
 }
 
 const uses = (lines, name, call) => lines.some(l => { const s = stripStrings(l); return call ? new RegExp(`(^|[^\\w$])${name.replace('$', '\\$')}\\s*\\(`).test(s) : new RegExp(`(^|[^\\w$])${name.replace('$', '\\$')}([^\\w$]|$)`).test(s); });
@@ -64,9 +69,31 @@ export function breaksTogether(repo, base, mine, main) {
   const myNew = addedLines(repo, base, mine), theirNew = addedLines(repo, base, main);
   for (const n of theirs.removed) if (uses(myNew, n)) problems.push(ours.edited.has(n)
     ? { kind: 'edited what main deleted', name: n, detail: `main deleted \`${n}\`, which your branch still has and changed; decide whether it should come back` }
-    : { kind: 'uses removed name', name: n, detail: `main removed or renamed \`${n}\`, and your new code still uses it` });
-  for (const n of ours.removed) if (uses(theirNew, n)) problems.push({ kind: 'uses removed name', name: n, detail: `you removed or renamed \`${n}\`, and new code on main still uses it` });
+    : { kind: 'uses removed name', name: n, detail: `main removed or renamed \`${n}\`, and your new code still uses it`, ...(theirs.renamed.has(n) && { fix: { from: n, to: theirs.renamed.get(n), in: 'mine' } }) });
+  for (const n of ours.removed) if (uses(theirNew, n)) problems.push({ kind: 'uses removed name', name: n, detail: `you removed or renamed \`${n}\`, and new code on main still uses it`, ...(ours.renamed.has(n) && { fix: { from: n, to: ours.renamed.get(n), in: 'main' } }) });
   for (const [n, [was, now]] of theirs.resig) if (uses(myNew, n, true) && !ours.resig.has(n)) problems.push({ kind: 'changed signature', name: n, detail: `main changed \`${n}(${was})\` to \`${n}(${now})\`; check your new calls to it` });
   for (const [n, [was, now]] of ours.resig) if (uses(theirNew, n, true) && !theirs.resig.has(n)) problems.push({ kind: 'changed signature', name: n, detail: `you changed \`${n}(${was})\` to \`${n}(${now})\`; new code on main calls it` });
   return problems;
 }
+
+// Carry exact renames into the other side's new code, in the working tree (which is my
+// branch rebased onto main). in 'main': lines main added since base; in 'mine': lines I added
+// on top of main. Only whole-word uses on those lines change. Returns how many lines changed.
+export function carryRenames(repo, base, mainTip, fixes) {
+  const { readFileSync, writeFileSync } = require_fs; let changed = 0;
+  for (const fx of fixes) {
+    const range = fx.in === 'main' ? [base, mainTip] : [mainTip, 'HEAD'];
+    let file = null; const added = new Map();
+    for (const l of (git(repo, ['diff', '-U0', '--no-color', ...range]) || '').split('\n')) {
+      if (l.startsWith('+++ ')) { file = l.slice(6); continue; }
+      if (file && l.startsWith('+') && word(fx.from).test(l)) { (added.get(file) ?? added.set(file, new Set()).get(file)).add(l.slice(1)); word(fx.from).lastIndex = 0; }
+    }
+    for (const [f, lines] of added) {
+      const path = `${repo}/${f}`, text = readFileSync(path, 'utf8');
+      const out = text.split('\n').map(l => lines.has(l) ? (changed++, l.replace(word(fx.from), fx.to)) : l).join('\n');
+      if (out !== text) writeFileSync(path, out);
+    }
+  }
+  return changed;
+}
+

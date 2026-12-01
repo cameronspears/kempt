@@ -39,9 +39,10 @@ And the case git can't see at all. Agent D renames `placeAt` everywhere. Agent E
 ```
 plain git: merges D and E cleanly (the result calls a function that no longer exists)
 D lands: True
-E lands: False
-  refused at: breaks-together check - main removed or renamed `placeAt`, and your new code still uses it
+E lands: True     ← weft carried the rename into E's new code: "weft: carry renames into new code (placeAt → placeAtCell)"
 ```
+
+When the rename is exact (same body, new name), weft carries it over itself and lets your checks confirm. Anything else that breaks together (a removed function, a changed signature) is refused with a plain explanation.
 
 ---
 
@@ -135,6 +136,8 @@ The bug that worries people most about parallel agents is the one git calls a cl
 - main **changed a function's parameters** and you added calls to it (only for names defined once, so `render` in a React app doesn't cry wolf),
 - main **deleted** a function your branch edited.
 
+If the only problems are **exact renames** meeting the other side's new code (the function's body is unchanged apart from its name, ignoring spacing), weft rewrites just those new lines to the new name and commits that as its own step. Anything else is refused with a plain explanation.
+
 Then it runs the project's own checks on the combined code: `git config weft.check "npm test"`, or by default the first of the `check`, `typecheck`, `type-check` and `lint` scripts that `package.json` defines.
 
 ### 3. Land one at a time
@@ -165,7 +168,18 @@ Agents are good enough to untangle git conflicts themselves, so plain git still 
 
 One more difference showed up: plain git's landing step reaches into the main checkout, which sandboxed agents may not be allowed to touch (one agent was blocked by its own permissions). `weft land` runs from the agent's own worktree.
 
-Small project, few rounds: treat the exact numbers as indicative.
+**Twelve agents on a real project.** The same setup on a copy of a real TypeScript game (one 7,700-line file everyone touches), 12 tasks at once: four agents adding code at the same two spots, two renames each paired with an agent that starts calling the old name, two agents appending to the same list, two editing other docs. Checked by the project's own type check. ([`bench/live-big.sh`](bench/live-big.sh))
+
+| Average per round, 12 agents | plain git (2 rounds) | weft (2 rounds) |
+|---|---|---|
+| Tasks on main, type check passing | 12 of 12 | 12 of 12 |
+| Wall time | 41 s | **26 s** |
+| Cost | $2.27 | **$1.61** |
+| Agent turns | 176 | **76** |
+
+The first weft rounds here (29 s, $1.67, 94 turns) showed where agents still lost time: a rename agent refused at landing, going back to fix another agent's new call. weft now carries exact renames over itself; in the two rounds above it did so for both renames, every time.
+
+Few rounds on one project: treat the exact numbers as indicative, not as a guarantee.
 
 ### Merging, scored against the right answer
 Most merge benchmarks only count "did it finish". A merge that finishes *wrong* is worse than one that stops, so weft is measured against exact right answers built from real history ([`bench/split.mjs`](bench/split.mjs), [`bench/stuck.mjs`](bench/stuck.mjs)). Take a real commit and give part of it to one "agent" and part to another, both starting from the commit's parent. The real commit is the right answer. 20,427 cases from 604 real commits in three repos (TypeScript, React, JavaScript, CSS, Markdown, JSON):
@@ -225,6 +239,7 @@ bench/e2e.sh /tmp/w-weft weft      # same edits with weft
 bench/e2e-land.sh /tmp/w-land      # breaks-together + simultaneous landing
 bench/live.sh /tmp/live-plain plain # six real Claude Code agents (costs about $1 a run)
 bench/live.sh /tmp/live-weft weft
+bench/live-big.sh /tmp/big weft ~/code/your-ts-repo   # 12 agents on a copy of your repo (about $2 a run)
 ```
 
 Point the others at your own repos (read-only):
