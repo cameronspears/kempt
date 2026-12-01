@@ -1,0 +1,98 @@
+[
+ {
+  "scenario": "Edit different spots of a file",
+  "cases": 3468,
+  "git": {
+   "right": 3465,
+   "stuck": 3,
+   "wrong": 0
+  },
+  "weft": {
+   "right": 3467,
+   "stuck": 1,
+   "wrong": 0
+  },
+  "mergiraf": {
+   "right": 3463,
+   "stuck": 4,
+   "wrong": 1
+  },
+  "weave": {
+   "right": 3123,
+   "stuck": 322,
+   "wrong": 23
+  }
+ },
+ {
+  "scenario": "Each add new code at the same spot",
+  "cases": 1211,
+  "git": {
+   "right": 3,
+   "stuck": 1189,
+   "wrong": 19
+  },
+  "weft": {
+   "right": 1167,
+   "stuck": 24,
+   "wrong": 20
+  },
+  "mergiraf": {
+   "right": 132,
+   "stuck": 767,
+   "wrong": 312
+  },
+  "weave": {
+   "right": 73,
+   "stuck": 706,
+   "wrong": 432
+  }
+ },
+ {
+  "scenario": "Change neighbouring lines",
+  "cases": 1467,
+  "git": {
+   "right": 0,
+   "stuck": 1467,
+   "wrong": 0
+  },
+  "weft": {
+   "right": 1457,
+   "stuck": 10,
+   "wrong": 0
+  },
+  "mergiraf": {
+   "right": 427,
+   "stuck": 1025,
+   "wrong": 15
+  },
+  "weave": {
+   "right": 242,
+   "stuck": 1208,
+   "wrong": 17
+  }
+ },
+ {
+  "scenario": "Change the same lines differently (should stop)",
+  "cases": 10623,
+  "git": {
+   "right": 0,
+   "stuck": 10623,
+   "wrong": 0
+  },
+  "weft": {
+   "right": 0,
+   "stuck": 10622,
+   "wrong": 1
+  },
+  "mergiraf": {
+   "right": 0,
+   "stuck": 6744,
+   "wrong": 3879
+  },
+  "weave": {
+   "right": 0,
+   "stuck": 10555,
+   "wrong": 68
+  }
+ }
+]

@@ -30,10 +30,10 @@ function cutPoint(lines, file) {
   return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
 }
 
-function score(kind, f, C, vp, x, y, truth) {
+function score(kind, f, C, vp, x, y, truth, alsoRight = null) {
   const r = res[kind]; r.cases++;
   for (const [who, m] of TOOLS.map(t => [t, mergeWith(t, f, vp, x, y)])) {
-    const v = m.conflict ? 'stuck' : m.text === truth ? 'right' : 'wrong'; r[who][v]++;
+    const v = m.conflict ? 'stuck' : m.text === truth || m.text === alsoRight ? 'right' : 'wrong'; r[who][v]++;
     if (who === 'weft' && v === 'wrong') {
       const blankOnly = m.text.replace(/\n\s*\n/g, '\n') === truth.replace(/\n\s*\n/g, '\n');
       wrongs.push({ kind, commit: C.slice(0, 9), f, how: m.how, blankOnly });
@@ -56,10 +56,15 @@ for (const C of commits) {
       if (b === 0 && d >= 2) { // pure insertion after line a
         const k = cutPoint(added, f); if (k < 1) continue;
         const truth = splice(pl, a, 0, added);
-        score('same-spot', f, C, vp, splice(pl, a, 0, added.slice(0, k)), splice(pl, a, 0, added.slice(k)), truth);
+        score('same-spot', f, C, vp, splice(pl, a, 0, added.slice(0, k)), splice(pl, a, 0, added.slice(k)), truth, splice(pl, a, 0, [...added.slice(k), ...added.slice(0, k)])); // either order is right
       }
       if (b >= 1 && d >= 1 && b === d) { // true clash: both rewrite the same lines differently. Only right answer: stuck.
-        const at = a - 1, other = pl.slice(at, at + b).map(l => l.replace(/\n$/, '') + ' // other agent\n');
+        const at = a - 1, other = pl.slice(at, at + b).map((bl, i) => {
+          const ol = added[i]; if (bl === ol) return bl;
+          let p = 0; while (p < bl.length && p < ol.length && bl[p] === ol[p]) p++;
+          let q = 0; while (q < bl.length - p && q < ol.length - p && bl[bl.length - 1 - q] === ol[ol.length - 1 - q]) q++;
+          return bl.slice(0, p) + 'otherAgent' + bl.slice(bl.length - q); // same span, different edit
+        });
         const r = res['true-clash']; r.cases++;
         const xa = splice(pl, at, b, added), yo = splice(pl, at, b, other);
         for (const [who, mm] of TOOLS.map(t => [t, mergeWith(t, f, vp, xa, yo)])) {

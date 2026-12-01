@@ -271,8 +271,10 @@ function mergePieces(B, O, T, opts) {
 function mergeText(base, ours, theirs, opts) {
   const m = diff3(ours, base, theirs);
   if (m.conflict && opts.prose) {
-    const keepBoth = m.text.replace(/<<<<<<< .*\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> .*\n/g, '$1$2');
-    if (onlyAdds(base, ours) && onlyAdds(base, theirs)) return { text: keepBoth, conflict: 0 };
+    let shared = false; // the two additions must be independent: no line in both (else keeping both duplicates it)
+    const keepBoth = m.text.replace(/<<<<<<< .*\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> .*\n/g, (_, o, t) => {
+      const ol = new Set(o.split('\n').filter(l => l.trim())); if (t.split('\n').some(l => l.trim() && ol.has(l))) shared = true; return o + t; });
+    if (!shared && onlyAdds(base, ours) && onlyAdds(base, theirs)) return { text: keepBoth, conflict: 0 };
   }
   return { text: m.text, conflict: m.conflict ? 1 : 0 };
 }
@@ -349,6 +351,15 @@ export function merge(file, base, ours, theirs) {
   const split = kind === 'code' ? t => splitCode(t, file) : kind === 'css' ? splitCss : splitMarkdown;
   const [B, O, T] = [base, ours, theirs].map(split);
   if (!B || !O || !T) return stuck;
+  if (kind === 'prose') { // a heading both sides removed, while its text lives on in both: they both rewrote it
+    const keys = side => new Set(side.map(p => p.key));
+    const ko = keys(O), kt = keys(T);
+    for (const p of B) {
+      if (p.key === '<top>' || ko.has(p.key) || kt.has(p.key)) continue;
+      const body = p.text.split('\n').slice(1).join('\n').trim();
+      if (body && ours.includes(body) && theirs.includes(body)) return stuck;
+    }
+  }
   const r = mergePieces(B, O, T, { prose: kind === 'prose' });
   const text = r.pieces.map(render).join('');
   const R = split(text);

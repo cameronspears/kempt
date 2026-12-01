@@ -94,6 +94,22 @@ const roundedBar = (x, y, w, h, rl, rr) => `M${x + rl},${y} H${x + w - rr} ${rr 
 const save = (name, make) => { for (const [mode, t] of Object.entries(THEMES)) writeFileSync(`${OUT}/${name}${mode === 'dark' ? '-dark' : ''}.svg`, make(t)); console.log('wrote', name); };
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 
+// Horizontal bars, one per category (a single measure): neutral bars, weft's in its colour,
+// every bar labelled with its value.
+function hbars(t, { title, subtitle, rows, fmt, desc, note }) {
+  const w = 720, L = 150, Rm = 160, T = 84, barH = 22, gap = 14, pw = w - L - Rm;
+  const h = T + rows.length * (barH + gap) + (note ? 40 : 20), max = Math.max(...rows.map(r => r.value));
+  let g = '';
+  rows.forEach((r, i) => {
+    const y = T + i * (barH + gap), bw = Math.max(2, (r.value / max) * pw);
+    g += `<text x="24" y="${y + barH / 2 + 4}" font-family="${FONT}" font-size="13" font-weight="${r.highlight ? 600 : 400}" fill="${t.ink}">${esc(r.label)}</text>`;
+    g += `<path d="${roundedBar(L, y, bw, barH, 0, 4)}" fill="${r.highlight ? t.weft : t.muted}"><title>${esc(r.label)}: ${esc(fmt(r.value))}</title></path>`;
+    g += `<text x="${L + bw + 8}" y="${y + barH / 2 + 4}" font-family="${FONT}" font-size="12" font-weight="${r.highlight ? 600 : 400}" fill="${t.ink2}" style="font-variant-numeric: tabular-nums">${esc(fmt(r.value))}${r.extra ? ` <tspan fill="${t.muted}">${esc(r.extra)}</tspan>` : ''}</text>`;
+  });
+  if (note) g += `<text x="24" y="${h - 16}" font-family="${FONT}" font-size="11" fill="${t.muted}">${esc(note)}</text>`;
+  return frame(t, w, h, title, subtitle, g, desc);
+}
+
 // ---- 0: how weft works (a flow diagram, not data) ----
 function howItWorks(t) {
   const w = 720, h = 330;
@@ -164,6 +180,34 @@ if (existsSync(R('merge.json'))) {
   const rows = d.flatMap(s => [{ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'plain git', values: s.git, note: note(s.git) }, { group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'weft', values: s.weft, note: note(s.weft) }]);
   save('merge', t => statusBars(t, { title: 'Merges scored against the right answer', subtitle: 'Two "agents" each do part of a real commit; the real commit is the right answer. 3 repos, 604 commits.',
     rows, keys, desc: d.map(s => `${s.scenario}: git right ${s.git.right}, stuck ${s.git.stuck}, wrong ${s.git.wrong}; weft right ${s.weft.right}, stuck ${s.weft.stuck}, wrong ${s.weft.wrong}`).join('. ') }));
+}
+
+// ---- peers: merge benchmark with every tool ----
+if (existsSync(R('peers-merge.json'))) {
+  const d = JSON.parse(readFileSync(R('peers-merge.json'), 'utf8')), names = { git: 'plain git', weft: 'weft', mergiraf: 'Mergiraf', weave: 'Weave' };
+  const keys = [{ key: 'right', name: 'Right', color: 'good' }, { key: 'stuck', name: 'Stopped', color: 'warning' }, { key: 'wrong', name: 'Wrong (silently)', color: 'critical' }];
+  const rows = d.flatMap(s => Object.keys(names).filter(k => s[k]).map(k => ({ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: names[k], values: s[k], note: s[k].wrong ? `${s[k].wrong} silently wrong` : undefined })));
+  save('peers-merge', t => statusBars(t, { title: 'weft, Mergiraf and Weave on the same merges', subtitle: 'Same real cases, same right answers; each tool run the way git runs a merge driver.',
+    rows, keys, desc: d.map(s => `${s.scenario}: ` + Object.keys(names).filter(k => s[k]).map(k => `${names[k]} right ${s[k].right}, stopped ${s[k].stuck}, wrong ${s[k].wrong}`).join('; ')).join('. ') }));
+}
+
+// ---- peers: live trial with every tool ----
+if (existsSync(R('live.jsonl'))) {
+  const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const arms = ['plain', 'mergiraf', 'weave', 'weft'], names = { plain: 'plain git', mergiraf: 'git + Mergiraf', weave: 'Weave', weft: 'weft' };
+  const n = Math.max(0, ...all.filter(r => r.arm === 'mergiraf' || r.arm === 'weave').map(r => r.agents)); // size the peer runs used
+  const v = [...all.filter(r => r.agents === n && r.arm === 'weave')].sort((a, b) => (a.at < b.at ? 1 : -1))[0]?.weft;
+  const runs = all.filter(r => r.agents === n && r.weft === v);
+  if (n && arms.every(a => runs.some(r => r.arm === a))) {
+    const avg = (a, f) => mean(runs.filter(r => r.arm === a).map(f));
+    for (const [name, f, fmt, what] of [['peers-turns', r => r.turns, x => `${Math.round(x)}`, 'Agent turns per round'], ['peers-cost', r => r.costUsd, x => `$${x.toFixed(2)}`, 'Cost per round'], ['peers-time', r => r.seconds, x => `${Math.round(x)} s`, 'Seconds per round']]) {
+      const rows = arms.map(a => ({ label: names[a], value: avg(a, f), highlight: a === 'weft' }));
+      const base = rows[0].value;
+      rows.forEach(r => { if (r.label !== 'plain git') r.extra = `${Math.round(100 * (r.value / base - 1)) > 0 ? '+' : ''}${Math.round(100 * (r.value / base - 1))}% vs git`; });
+      save(name, t => hbars(t, { title: `${what}, ${n} agents at once`, subtitle: `Same ${n} tasks on the same project; each tool used its own way. Average of ${runs.filter(r => r.arm === 'weft').length} rounds each.`,
+        rows, fmt, desc: rows.map(r => `${r.label}: ${fmt(r.value)}`).join('; '), note: `Tasks landed per round: ${arms.map(a => `${names[a]} ${runs.filter(r => r.arm === a).map(r => r.tasksOnMain.split(' ')[0]).join('/')}`).join(', ')}.` }));
+    }
+  }
 }
 
 // ---- 5: renames ----
