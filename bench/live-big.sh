@@ -1,14 +1,22 @@
 #!/bin/bash
-# Bigger live trial: 12 real Claude Code agents at once on a copy of a real TypeScript
+# Bigger live trial: up to 24 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
 # project (one ~7,700-line file everyone touches). Plain git vs weft. Read-only on the source.
 # Usage: bench/live-big.sh <workdir> <plain|weft> <source-repo> [model] [budget-per-agent-usd]
 # The source repo must have node_modules installed and `npx tsc --noEmit` passing.
-# The 12 tasks below are written for one public TypeScript game repo (a big Game class with
+# The tasks below are written for one public TypeScript game repo (a big Game class with
 # placeAt/danger0 methods, TENETS.md, CLAUDE.md, README.md). Rewrite T=( ) for your own repo.
 set -u
 W=$1; ARM=$2; SRC=$3; MODEL=${4:-sonnet}; BUDGET=${5:-0.8}
 WEFT_CLI="$HOME/.local/share/weft/src/cli.mjs"
-rm -rf "$W"; mkdir -p "$W"; cd "$W"
+# Refuse to run with missing inputs, and stop at the first setup error: this script must never
+# run git anywhere except inside its own work folder.
+[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
+case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
+# Only ever wipe a folder this script made itself (it leaves a .weft-trial tag inside).
+[ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
+set -e
+[ -d "${SRC:-}/.git" ] || { echo "source repo not found: ${SRC:-}" >&2; exit 2; }
+rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/xdg"
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n' > "$GIT_CONFIG_GLOBAL"
 [ "$ARM" = plain ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
@@ -17,19 +25,58 @@ CHECK="node_modules/.bin/tsc --noEmit"
 ln -s "$SRC/node_modules" node_modules; echo node_modules >> .git/info/exclude  # never commit the shared packages link
 if [ "$ARM" = weft ]; then node "$WEFT_CLI" setup >/dev/null; git config weft.check "$CHECK"; fi
 
+# Each task and the check that proves it landed (run in main afterwards; exit 0 = it's there).
 T=(
-  "In src/game.ts, add a method unitsOf(team: number) to the Game class that returns this.units.filter((u) => u.team === team). Put it directly above the placeAt method (and its comment)."
-  "In src/game.ts, add a method bldsOf(team: number) to the Game class that returns this.blds.filter((b) => b.team === team). Put it directly above the placeAt method (and its comment)."
-  "Rename the Game method placeAt to placeAtCell everywhere in src/ (its definition and every call)."
-  "In src/game.ts, add a method canPlaceHere(d: BuildDef): boolean to the Game class that returns this.placeAt(d)[2]. Put it directly below the placeAt method."
-  "Rename the Game method danger0 to dangerNear everywhere in src/ (its definition and every call)."
-  "In src/game.ts, add a method enemyDangerAt(x: number, y: number): number to the Game class that returns this.danger0(x, y). Put it directly below the danger0 method."
-  "In TENETS.md, add the line '- Agent G: every screen answers one question.' as the last item of the list under '## The tenets' (before the next heading)."
-  "In TENETS.md, add the line '- Agent H: nothing moves without a reason.' as the last item of the list under '## The tenets' (before the next heading)."
-  "In src/game.ts, add 'export const VERSION_TAG = \"trial\";' on its own line directly after the last import line at the top of the file."
-  "In src/game.ts, add 'export const BUILD_NOTE = \"agents\";' on its own line directly after the last import line at the top of the file."
-  "At the end of CLAUDE.md, add a new line: 'Agent K: keep notes short.'"
-  "At the end of README.md, add a new line: 'Agent L: built by many hands.'"
+  'In src/game.ts, add a method unitsOf(team: number) to the Game class that returns this.units.filter((u) => u.team === team). Put it directly above the placeAt method (and its comment).'
+  'In src/game.ts, add a method bldsOf(team: number) to the Game class that returns this.blds.filter((b) => b.team === team). Put it directly above the placeAt method (and its comment).'
+  'Rename the Game method placeAt to placeAtCell everywhere in src/ (its definition and every call).'
+  'In src/game.ts, add a method canPlaceHere(d: BuildDef): boolean to the Game class that returns this.placeAt(d)[2]. Put it directly below the placeAt method.'
+  'Rename the Game method danger0 to dangerNear everywhere in src/ (its definition and every call).'
+  'In src/game.ts, add a method enemyDangerAt(x: number, y: number): number to the Game class that returns this.danger0(x, y). Put it directly below the danger0 method.'
+  'In TENETS.md, add the line '\''- Agent G: every screen answers one question.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In TENETS.md, add the line '\''- Agent H: nothing moves without a reason.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In src/game.ts, add the line: export const VERSION_TAG = '\''trial'\''; on its own line directly after the last import line at the top of the file.'
+  'In src/game.ts, add the line: export const BUILD_NOTE = '\''agents'\''; on its own line directly after the last import line at the top of the file.'
+  'At the end of CLAUDE.md, add a new line: '\''Agent K: keep notes short.'\'''
+  'At the end of README.md, add a new line: '\''Agent L: built by many hands.'\'''
+  'In src/game.ts, add a method armyStrength(team: number): number to the Game class that returns the number of units on that team (this.units with u.team === team). Put it directly above the placeAt method (and its comment).'
+  'In src/game.ts, add a method baseCount(team: number): number to the Game class that returns the number of buildings on that team (this.blds with b.team === team). Put it directly above the placeAt method (and its comment).'
+  'Rename the Game method spot to canSee everywhere in src/ (its definition and every call, in every file).'
+  'In src/game.ts, add a method seenEnemies(): Unit[] to the Game class that returns this.units.filter((u) => this.hostile(0, u.team) && this.spot(u)). Put it directly below the spot method.'
+  'In TENETS.md, add the line '\''- Agent I: the map tells the story.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In TENETS.md, add the line '\''- Agent J: one click, one result.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In src/game.ts, add the line: export const TRIAL_ID = 24; on its own line directly after the last import line at the top of the file.'
+  'In src/game.ts, add the line: export const RUN_MODE = '\''live'\''; on its own line directly after the last import line at the top of the file.'
+  'In src/hud.ts, add a method hudName(): string to the Hud class that returns '\''hud'\''. Put it directly above the findFronts method.'
+  'In src/hud.ts, add a method hudVersion(): number to the Hud class that returns 1. Put it directly above the findFronts method.'
+  'At the end of CLAUDE.md, add a new line: '\''Agent M: test before you trust.'\'''
+  'At the end of README.md, add a new line: '\''Agent N: made in parallel.'\'''
+)
+C=(
+  'grep -q '\''unitsOf('\'' src/game.ts'
+  'grep -q '\''bldsOf('\'' src/game.ts'
+  'grep -q '\''placeAtCell('\'' src/game.ts && ! grep -rq '\''placeAt('\'' src'
+  'grep -q '\''canPlaceHere('\'' src/game.ts'
+  'grep -q '\''dangerNear('\'' src/game.ts && ! grep -rq '\''danger0('\'' src'
+  'grep -q '\''enemyDangerAt('\'' src/game.ts'
+  'grep -q '\''Agent G:'\'' TENETS.md'
+  'grep -q '\''Agent H:'\'' TENETS.md'
+  'grep -q '\''VERSION_TAG'\'' src/game.ts'
+  'grep -q '\''BUILD_NOTE'\'' src/game.ts'
+  'grep -q '\''Agent K:'\'' CLAUDE.md'
+  'grep -q '\''Agent L:'\'' README.md'
+  'grep -q '\''armyStrength('\'' src/game.ts'
+  'grep -q '\''baseCount('\'' src/game.ts'
+  'grep -q '\''canSee('\'' src/game.ts && ! grep -rqE '\''[.]spot[(]|^  spot[(]'\'' src'
+  'grep -q '\''seenEnemies('\'' src/game.ts'
+  'grep -q '\''Agent I:'\'' TENETS.md'
+  'grep -q '\''Agent J:'\'' TENETS.md'
+  'grep -q '\''TRIAL_ID'\'' src/game.ts'
+  'grep -q '\''RUN_MODE'\'' src/game.ts'
+  'grep -q '\''hudName('\'' src/hud.ts'
+  'grep -q '\''hudVersion('\'' src/hud.ts'
+  'grep -q '\''Agent M:'\'' CLAUDE.md'
+  'grep -q '\''Agent N:'\'' README.md'
 )
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
@@ -43,10 +90,11 @@ else
 If step 3 fails because main moved on, go back to step 1. Stop when step 3 succeeds."
   SETTINGS='{}'
 fi
-N=${#T[@]}; [ -n "${SMOKE:-}" ] && N=1
+N=${AGENTS:-${#T[@]}}; [ -n "${SMOKE:-}" ] && N=1
 for ((i = 0; i < N; i++)); do git worktree add -q "../agent-$i" -b "agent-$i"; ln -s "$SRC/node_modules" "../agent-$i/node_modules"; done
 git checkout -q --detach 2>/dev/null; git checkout -q main  # main stays checked out in ./main
 
+set +e
 start=$(date +%s)
 for ((i = 0; i < N; i++)); do
   ( cd "../agent-$i" && claude -p "You are one of $N agents working on this repo at the same time, each in its own git worktree. Your folder is this one; main is checked out in ../main.
@@ -62,14 +110,11 @@ done
 wait
 secs=$(( $(date +%s) - start ))
 
-cd "$W/main"; git checkout -q -f main
+cd "$W/main" || exit 1; git checkout -q -f main
 check=$($CHECK >/dev/null 2>&1 && echo pass || echo FAIL)
-has() { grep -qF -- "$2" "$1" && echo 1 || echo 0; }
-none() { grep -rqF -- "$1" src && echo 0 || echo 1; }
-done_=$(( $(has src/game.ts 'unitsOf(') + $(has src/game.ts 'bldsOf(') + $( [ "$(has src/game.ts 'placeAtCell(')$(none 'placeAt(')" = 11 ] && echo 1 || echo 0) \
-  + $(has src/game.ts 'canPlaceHere(') + $( [ "$(has src/game.ts 'dangerNear(')$(none 'danger0(')" = 11 ] && echo 1 || echo 0) + $(has src/game.ts 'enemyDangerAt(') \
-  + $(has TENETS.md 'Agent G:') + $(has TENETS.md 'Agent H:') + $(has src/game.ts 'VERSION_TAG') + $(has src/game.ts 'BUILD_NOTE') + $(has CLAUDE.md 'Agent K:') + $(has README.md 'Agent L:') ))
+done_=0; missing=""
+for ((i = 0; i < N; i++)); do if bash -c "${C[$i]}" 2>/dev/null; then done_=$((done_ + 1)); else missing="$missing $i"; fi; done
 node -e "
 const fs=require('fs'); let cost=0, turns=0, ok=0, errs=[], worst=0;
 for (let i=0;i<$N;i++){ try{ const r=JSON.parse(fs.readFileSync('$W/result-'+i+'.json','utf8')); cost+=r.total_cost_usd||0; turns+=r.num_turns||0; worst=Math.max(worst,r.num_turns||0); if(!r.is_error) ok++; else errs.push(i+':'+(r.subtype||'error')); }catch(e){ errs.push(i+':no result'); } }
-console.log(JSON.stringify({ arm:'$ARM', agents:$N, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of 12', agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"
+console.log(JSON.stringify({ arm:'$ARM', agents:$N, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of $N', missing:'$missing'.trim(), agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"

@@ -5,7 +5,14 @@
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; ARM=$2; MODEL=${3:-sonnet}; BUDGET=${4:-0.75}
 WEFT_CLI="$HOME/.local/share/weft/src/cli.mjs"
-rm -rf "$W"; mkdir -p "$W"; cd "$W"
+# Refuse to run with missing inputs, and stop at the first setup error: this script must never
+# run git anywhere except inside its own work folder.
+[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
+case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
+# Only ever wipe a folder this script made itself (it leaves a .weft-trial tag inside).
+[ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
+set -e
+rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
 # Isolate git from any global setup (including a global weft install) in both arms
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/xdg"
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
@@ -59,6 +66,7 @@ fi
 for i in "${!TASKS[@]}"; do git worktree add -q "../agent-$i" -b "agent-$i"; done
 
 # ---- all six agents at once ----
+set +e
 start=$(date +%s)
 for i in "${!TASKS[@]}"; do
   ( cd "../agent-$i" && claude -p "You are one of six agents working on this repo at the same time, each in its own git worktree. Your folder is this one; main is checked out in ../main.
@@ -74,7 +82,7 @@ wait
 secs=$(( $(date +%s) - start ))
 
 # ---- score main ----
-cd "$W/main"; git checkout -q -f main 2>/dev/null
+cd "$W/main" || exit 1; git checkout -q -f main 2>/dev/null
 tests=$(npm test --silent >/dev/null 2>&1 && echo pass || echo FAIL)
 has() { grep -qF -- "$2" "$1" && echo 1 || echo 0; }
 landed=$(( $(has game.mjs 'rangeOf(') + $(has game.mjs 'armorOf(') + $(has game.mjs 'canPlace(') + $(grep -q 'placeAtCell(' game.mjs && ! grep -q 'placeAt(' game.mjs && echo 1 || echo 0) + $(has NOTES.md 'Agent E:') + $(has NOTES.md 'Agent F:') ))
