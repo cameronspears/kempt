@@ -36,7 +36,9 @@ function shapeChanges(repo, from, to) {
     const before = defined(git(repo, ['show', `${from}:${f}`]), f), after = defined(git(repo, ['show', `${to}:${f}`]), f);
     const gone = [...before.keys()].filter(n => !after.has(n)), fresh = [...after.keys()].filter(n => !before.has(n));
     const flat = t => t.replace(/\s+/g, ''); // spacing slips don't make it a different function
-    for (const x of gone) for (const y of fresh) if (flat(before.get(x).body.replace(word(x), y)) === flat(after.get(y).body)) { renamed.set(x, y); break; }
+    const call = n => new RegExp(`(?<![\\w$])${n.replace(/\$/g, '\\$')}(?=\\s*[(<])`, 'g'); // the name where it's defined or called
+    const same = (x, y) => [word(x), call(x)].some(re => flat(before.get(x).body.replace(re, y)) === flat(after.get(y).body)); // comments may keep the old word
+    for (const x of gone) for (const y of fresh) if (same(x, y)) { renamed.set(x, y); break; }
     for (const [name, { sig, body }] of before) {
       const a = after.get(name);
       if (!a) { removed.add(name); continue; }
@@ -73,7 +75,8 @@ export function breaksTogether(repo, base, mine, main) {
   if (!touchesDefs(repo, base, mine) && !touchesDefs(repo, base, main)) return problems;
   const theirs = shapeChanges(repo, base, main), ours = shapeChanges(repo, base, mine);
   const myNew = addedLines(repo, base, mine), theirNew = addedLines(repo, base, main);
-  for (const n of theirs.removed) if (uses(myNew, n)) problems.push(ours.edited.has(n)
+  // A function main renamed (not deleted) that I edited is fine: the merge carries my edit into the renamed function.
+  for (const n of theirs.removed) if (uses(myNew, n) && !(ours.edited.has(n) && theirs.renamed.has(n))) problems.push(ours.edited.has(n)
     ? { kind: 'edited what main deleted', name: n, detail: `main deleted \`${n}\`, which your branch still has and changed; decide whether it should come back` }
     : { kind: 'uses removed name', name: n, detail: `main removed or renamed \`${n}\`, and your new code still uses it`, ...(theirs.renamed.has(n) && { fix: { from: n, to: theirs.renamed.get(n), in: 'mine' } }) });
   for (const n of ours.removed) if (uses(theirNew, n)) problems.push({ kind: 'uses removed name', name: n, detail: `you removed or renamed \`${n}\`, and new code on main still uses it`, ...(ours.renamed.has(n) && { fix: { from: n, to: ours.renamed.get(n), in: 'main' } }) });
