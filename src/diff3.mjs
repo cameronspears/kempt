@@ -101,19 +101,41 @@ export function combineSeparate(ro, rb, rt) {
 // value, an added argument) is not this shape, and stays a conflict.
 const TOKENS = /[A-Za-z_$][\w$]*|\s+|[^\sA-Za-z_$]/g, NAME = /^[A-Za-z_$][\w$]*$/;
 export function combineRenames(ro, rb, rt) {
-  if (ro.length !== rb.length || rt.length !== rb.length || !rb.length) return null;
-  const out = [];
-  for (let i = 0; i < rb.length; i++) {
-    const b = rb[i].match(TOKENS) || [], o = ro[i].match(TOKENS) || [], t = rt[i].match(TOKENS) || [];
-    if (o.length !== b.length || t.length !== b.length) return null;
-    const line = [];
-    for (let k = 0; k < b.length; k++) {
-      const co = o[k] !== b[k], ct = t[k] !== b[k];
-      if (co && ct && o[k] !== t[k]) return null;                       // both changed the same spot
-      if ((co || ct) && !(NAME.test(b[k]) && NAME.test(co ? o[k] : t[k]))) return null; // not a name swap
-      line.push(co ? o[k] : ct ? t[k] : b[k]);
+  if (!rb.length) return null;
+  // Line each side up with the base, treating lines that differ only by swapped names as the
+  // same line. Then every side change is: a renamed line, an inserted line, or a deleted line.
+  const shape = l => (l.match(TOKENS) || []).map(t => (NAME.test(t) ? '\u0001' : t)).join('');
+  const ids = new Map(), id = l => { const k = shape(l); let v = ids.get(k); if (v === undefined) ids.set(k, v = ids.size); return v; };
+  const align = side => { // base index -> side line (or null if deleted), and lines inserted before each base index
+    const at = new Array(rb.length), ins = Array.from({ length: rb.length + 1 }, () => []);
+    let bi = 0, si = 0;
+    for (const [b0, b1, s0, s1] of [...diff(rb.map(id), side.map(id)), [rb.length, rb.length, side.length, side.length]]) {
+      while (bi < b0) at[bi++] = side[si++];
+      if (b1 > b0 && s1 > s0) return null; // a real rewrite, not renames + insertions
+      for (; bi < b1; bi++) at[bi] = null;
+      ins[b0].push(...side.slice(s0, s1)); si = s1;
     }
-    out.push(line.join(''));
+    return { at, ins };
+  };
+  const O = align(ro), T = align(rt); if (!O || !T) return null;
+  const out = [];
+  const line = (b, o, t) => { // token-level merge of one line both sides kept
+    const bt = b.match(TOKENS) || [], ot = o.match(TOKENS) || [], tt = t.match(TOKENS) || [], res = [];
+    if (ot.length !== bt.length || tt.length !== bt.length) return null;
+    for (let k = 0; k < bt.length; k++) {
+      const co = ot[k] !== bt[k], ct = tt[k] !== bt[k];
+      if (co && ct && ot[k] !== tt[k]) return null;
+      res.push(co ? ot[k] : ct ? tt[k] : bt[k]);
+    }
+    return res.join('');
+  };
+  for (let i = 0; i <= rb.length; i++) {
+    if (O.ins[i].length && T.ins[i].length) return null; // both inserted at the same point: ambiguous
+    out.push(...O.ins[i], ...T.ins[i]);
+    if (i === rb.length) break;
+    const o = O.at[i], t = T.at[i];
+    if (o === null || t === null) { if ((o === null && t !== null && t !== rb[i]) || (t === null && o !== null && o !== rb[i])) return null; continue; } // deleted vs changed
+    const l = line(rb[i], o, t); if (l === null) return null; out.push(l);
   }
   return out;
 }
