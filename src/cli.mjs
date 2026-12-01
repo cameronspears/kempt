@@ -116,17 +116,21 @@ function mergeDriver([O, A, B, P]) {
 }
 
 // ---------- which functions/sections did a change touch? ----------
+// Every named piece of a file (functions, methods as Class.method, CSS rules, Markdown
+// sections) with its text, or null if the file can't be split.
+function namedPieces(file, text) {
+  if (text == null || !/\.(m?[jt]sx?|cjs|md|s?css)$/.test(file)) return null;
+  const ps = /\.md$/.test(file) ? mdHeads(text) : /\.s?css$/.test(file) ? splitCss(text) : splitCode(text, file);
+  const flat = (list, pre = '') => list.flatMap(p => p.kids ? [[pre + p.key, p.head + p.tail], ...flat(p.kids, short(p.key) + '.')] : [[pre + p.key, p.text]]);
+  return ps ? new Map(flat(ps).map(([k, v]) => [short(k), v])) : null;
+}
 function changedPieces(file, before, after) {
   if (after == null) return ['(deleted)'];
   if (before == null) return ['(new file)'];
-  if (!/\.(m?[jt]sx?|cjs|md|s?css)$/.test(file)) return ['(whole file)'];
-  const split = /\.md$/.test(file) ? mdHeads : /\.s?css$/.test(file) ? splitCss : t => splitCode(t, file);
-  const flat = (ps, pre = '') => ps ? ps.flatMap(p => p.kids ? [[pre + p.key, p.head + p.tail], ...flat(p.kids, short(p.key) + '.')] : [[pre + p.key, p.text]]) : null;
-  const b = flat(split(before)), a = flat(split(after));
-  if (!b || !a) return ['(whole file)'];
-  const bm = new Map(b), am = new Map(a), keys = new Set([...bm.keys(), ...am.keys()]);
+  const bm = namedPieces(file, before), am = namedPieces(file, after);
+  if (!bm || !am) return ['(whole file)'];
   const same = (x, y) => x != null && y != null && x.trimEnd() === y.trimEnd(); // blank lines at the end don't count
-  return [...keys].filter(k => !same(bm.get(k), am.get(k)) && k !== '<end>' && !k.endsWith('.<end>')).map(short);
+  return [...new Set([...bm.keys(), ...am.keys()])].filter(k => !same(bm.get(k), am.get(k)) && k !== '<end>' && !k.endsWith('.<end>'));
 }
 const short = k => k.replace(/^(m|var|function\*?|class|interface|type|enum|namespace|css):/, '').replace(/^(\w+\.)(m|var):/, '$1').replace(/^text:(.{0,40}).*/, '"$1…"');
 const mdHeads = text => { const out = []; let cur = { key: '<top>', text: '' };
@@ -135,11 +139,19 @@ const mdHeads = text => { const out = []; let cur = { key: '<top>', text: '' };
 
 // Abandoned copies (no commit and no edit to this file in 3 days) don't count as "another agent".
 const STALE_MS = 3 * 864e5;
-const isStale = (wt, file) => {
-  const t = Number(tryGit(['-C', wt, 'log', '-1', '--format=%ct']) || 0) * 1000;
+const isStale = (wt, file) => { // no git needed: the file's and the branch tip's modification times
   let m = 0; try { m = statSync(join(wt, file)).mtimeMs; } catch {}
-  return Date.now() - Math.max(t, m) > STALE_MS;
+  return Date.now() - Math.max(headTime(wt), m) > STALE_MS;
 };
+// When a worktree's branch last moved, from its ref file's modification time (commits and resets touch it).
+function headTime(wt) {
+  try {
+    let gd = join(wt, '.git'); const st = readFileSync(gd, 'utf8').match(/^gitdir: (.*)$/m); if (st) gd = resolve(wt, st[1].trim());
+    const head = readFileSync(join(gd, 'HEAD'), 'utf8').trim(); if (!head.startsWith('ref: ')) return statSync(join(gd, 'HEAD')).mtimeMs;
+    const common = existsSync(join(gd, 'commondir')) ? resolve(gd, readFileSync(join(gd, 'commondir'), 'utf8').trim()) : gd;
+    try { return statSync(join(common, head.slice(5))).mtimeMs; } catch { return statSync(join(gd, 'HEAD')).mtimeMs; }
+  } catch { return Date.now(); } // unsure: treat as active
+}
 
 // What a worktree has changed since it left main, including uncommitted edits.
 // What a worktree has changed since it left main, including uncommitted edits. With `only`,
@@ -277,10 +289,14 @@ function hook() {
   const cacheFile = process.env.WEFT_CACHE || join(git(['rev-parse', '--git-common-dir']), 'weft-hook-cache.json'), upSha = git(['rev-parse', up]);
   let cache = {}, dirty = false; try { cache = JSON.parse(readFileSync(cacheFile, 'utf8')); } catch {}
   const blob = buf => createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+  // Main's exact text of the pieces I'm about to edit: a worktree whose copy still contains all of
+  // it verbatim hasn't touched them, so it's skipped with a text search instead of git.
+  const mainPieces = mine && mine.length ? namedPieces(rel, tryGit(['show', `${up}:${rel}`])) : null;
+  const untouched = text => mainPieces && mine.every(n => { const t = mainPieces.get(n); return t && text.includes(t.trim()); });
   for (const wt of wts) {
     if (wt === resolve(top)) continue;
     let buf; try { buf = readFileSync(join(wt, rel)); } catch { continue; }
-    const id = blob(buf); if (onMain.has(id) || isStale(wt, rel)) continue;
+    const id = blob(buf); if (onMain.has(id) || untouched(buf.toString('utf8')) || isStale(wt, rel)) continue;
     const key = `${wt}|${headOf(wt)}|${upSha}|${id}`;
     let theirs = cache[key];
     if (!theirs) {
