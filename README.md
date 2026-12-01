@@ -114,16 +114,18 @@ Everything prints JSON, because the main reader is an agent.
 
 ## How it works
 
-### 1. Merge by function, not by line
-Git merges line by line, so two agents adding different methods at the same spot "conflict". weft is a [git merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver): every `merge`, `rebase`, `pull` and `cherry-pick` goes through it for `*.ts *.tsx *.js *.jsx *.mjs *.cjs *.md *.json`.
+### 1. Git first, then weft where git gives up
+weft is a [git merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver): every `merge`, `rebase`, `pull` and `cherry-pick` goes through it for `*.ts *.tsx *.js *.jsx *.mjs *.cjs *.css *.scss *.md *.json`. It runs in a strict order:
 
-- **Code** is split into named pieces: top-level functions, classes, types, and each method inside a class. A small dependency-free scanner handles strings, template literals, regexes, comments and JSX.
-- Pieces merge **by name**. Different pieces never conflict. A piece moved by one side and edited by the other still merges.
-- Only two edits to the *same* piece fall back to a three-way line merge, run in-process (it agrees with `git merge-file` on 597 of 600 real cases and is 2–50× faster).
-- **Markdown** merges by section; when both sides only *added* lines to a section, both are kept.
-- **JSON** merges setting by setting, so two agents adding different dependencies to `package.json` is fine. Lock files are left to git.
+1. **Git's own merge first.** If git merges a file cleanly, that result is used untouched. So weft can't change a merge git already gets right.
+2. **Only where git stops**, weft tries resolutions it can check:
+   - **Both sides added new, complete blocks at the same spot** (two agents adding a method next to the same anchor, two rules appended to the same list): keep both, in place.
+   - **Each side changed different lines that merely touch**: apply both, the same rule as JetBrains' "resolve simple conflicts". Two edits to the same line, or two insertions at the same point, still stop.
+   - **Merge by named piece**: code is split into functions, classes, types and each method inside a class (a small dependency-free scanner that understands strings, template literals, regexes, comments and JSX). CSS splits by rule (and inside `@media` blocks). Markdown splits by section. A piece renamed on one side keeps its identity, so two edits to it are a clash, not a duplicate. The result is only used if it keeps every piece from both sides in that side's order and its brackets still balance.
+   - **JSON** merges setting by setting (two agents adding different dependencies). Lock files are left to git.
+3. **Otherwise it stops** and hands back the conflict, with smaller, function-sized conflict blocks when it has them.
 
-Safety nets: if a file can't be read cleanly, or the merged code comes out with unbalanced brackets, weft hands the file to git's normal merge. If weft itself crashes, the driver falls back to `git merge-file`. **It is never worse than plain git** at finishing a merge.
+If weft itself crashes, the driver falls back to `git merge-file`, so a bug can't leave a half-merged file.
 
 ### 2. Catch "passes alone, breaks together"
 The bug that worries people most about parallel agents is the one git calls a clean merge. Before `weft land` moves main, it compares what main changed with what your branch changed:
@@ -149,13 +151,27 @@ It's fast enough to run on every edit. A worktree whose copy of the file matches
 
 ## Results
 
-On **real agent branches** from seven private repos (TypeScript/React apps and a 7,700-line game file), re-merged read-only with [`bench/branches.mjs`](bench/branches.mjs):
+### Merging, scored against the right answer
+Most merge benchmarks only count "did it finish". A merge that finishes *wrong* is worse than one that stops, so weft is measured against exact right answers built from real history ([`bench/split.mjs`](bench/split.mjs), [`bench/stuck.mjs`](bench/stuck.mjs)). Take a real commit and give part of it to one "agent" and part to another, both starting from the commit's parent. The real commit is the right answer. 20,427 cases from 604 real commits in three repos (TypeScript, React, JavaScript, CSS, Markdown, JSON):
 
-| | plain git | weft |
-|---|---|---|
-| Recent branches (≤50 commits behind main): merges stuck | 33 of 81 | **27 of 81** |
-| Conflicting files resolved automatically | – | **26 of 90** |
-| Files the splitter reads losslessly | – | **2,294 of 2,299** (the rest fall back to git) |
+| Two agents… | Cases | plain git right | weft right | weft stuck | weft wrong |
+|---|---|---|---|---|---|
+| edit different spots of a file | 3,449 | 99.9% | **100.0%** | 0.0% | 0 |
+| each add a new block at the same spot | 1,753 | 0.2% | **97.2%** | 1.7% | 20 ¹ |
+| change neighbouring lines | 1,863 | 0.0% | **99.5%** | 0.5% | 0 |
+| change the same lines differently (must stop) | 13,362 | 100% stopped | **100.0% stopped** | – | 2 ² |
+
+¹ 19 of these are cases where git itself merges cleanly but differently from the real commit; weft passes git's clean result through unchanged, so plain git gets the same 19 wrong. One is weft's own (CSS, where the added block began mid-rule).
+² Both are edge cases: two sides replacing the same blank line with different text, and one test case that wasn't valid CSS.
+
+So weft made **3 wrong merges of its own in 20,427** cases.
+
+The benchmark found real bugs in earlier versions of weft: statements reordered in a script, duplicated functions when both sides renamed one, blank lines lost. All three were fixed and re-measured. That's why git now runs first.
+
+On real agent branches, most remaining conflicts are genuine: two agents renaming the same design token differently, or one adding an argument another removed. No merger should guess those. weft stops on them and its pre-edit warning exists to stop them happening.
+
+### Real agent branches
+On real agent branches from seven private repos (TypeScript/React apps and a 7,700-line game file), re-merged read-only with [`bench/branches.mjs`](bench/branches.mjs), plain git and weft both stopped on 33 of 71 recent merges. Every remaining conflict there was a genuine disagreement (above), so stopping was right. The splitter reads 2,294 of 2,299 JS/TS files and all 98 CSS files losslessly; the rest fall back to git.
 
 The breaks-together check ([`bench/semantic.mjs`](bench/semantic.mjs)) flagged 3 of 50 recent real branches. The flags checked by hand were real bugs: for example, a branch still using a component that main had deleted, which would have broken the page.
 
@@ -167,7 +183,7 @@ Honest notes: function-level merge helps most on fresh parallel work. Long-aband
 
 | | Function-level merge | Pre-edit warnings | Catches "breaks together" | Local landing queue |
 |---|---|---|---|---|
-| **weft** | ✓ JS/TS/JSX, Markdown, JSON | ✓ function level | ✓ static check + your checks | ✓ across worktrees |
+| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON | ✓ function level | ✓ static check + your checks | ✓ across worktrees |
 | [Mergiraf](https://codeberg.org/mergiraf/mergiraf) | ✓ 33 languages (tree-sitter) | – | – | – |
 | [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ entity level | claims/locks via MCP | – | – |
 | Merge queues (GitHub, Mergify, Graphite…) | – | – | ✓ by running CI | server-side, per PR |
@@ -179,7 +195,7 @@ If you only need a better merge for many languages, Mergiraf is excellent. weft 
 
 ## Limitations
 
-- **Languages**: code-aware merge covers JavaScript/TypeScript (incl. JSX), Markdown and JSON. Everything else uses git's normal merge.
+- **Languages**: code-aware merge covers JavaScript/TypeScript (incl. JSX), CSS, Markdown and JSON. Everything else uses git's normal merge.
 - **The breaks-together check is static and name-based.** It catches the common shapes, not every semantic conflict. That's why `land` also runs your checks.
 - **Clean ≠ correct**: an automatic merge is only as right as its inputs. weft keeps a diary (`weft diary`) so every merge it made can be traced.
 - **The pre-edit hook is Claude Code only** for now. Every other command works with any agent or human.
@@ -198,6 +214,8 @@ Point the others at your own repos (read-only):
 ```bash
 MAIN_ONLY=1 MAX_BEHIND=50 node bench/branches.mjs ~/code/repo-a ~/code/repo-b
 MAX_BEHIND=50 node bench/semantic.mjs ~/code/repo-a
+node bench/split.mjs ~/code/repo-a 300      # two agents, exact right answers: weft must never be worse than git
+node bench/stuck.mjs ~/code/repo-a 300      # where git gets stuck: same-spot, neighbouring lines, true clashes
 node bench/roundtrip.mjs ~/code/repo-a HEAD
 node bench/diff3check.mjs ~/code/repo-a src/big-file.ts 200
 ```

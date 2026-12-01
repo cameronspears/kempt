@@ -6,15 +6,15 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { diff3 } from './diff3.mjs';
+import { diff3, combineSeparate } from './diff3.mjs';
 import { join } from 'node:path';
 
 const tmp = mkdtempSync(join(tmpdir(), 'merge-'));
 
 // Plain git line merge. Returns { text, conflict }.
-export function lineMerge(ours, base, theirs) {
+export function lineMerge(ours, base, theirs, style = []) {
   const p = ['o', 'b', 't'].map((n, i) => { const f = join(tmp, n); writeFileSync(f, [ours, base, theirs][i]); return f; });
-  try { return { text: execFileSync('git', ['merge-file', '-p', ...p], { encoding: 'utf8', maxBuffer: 1 << 28 }), conflict: false }; }
+  try { return { text: execFileSync('git', ['merge-file', '-p', ...style, ...p], { encoding: 'utf8', maxBuffer: 1 << 28 }), conflict: false }; }
   catch (e) { if (e.status > 0 && e.status < 128) return { text: e.stdout, conflict: true }; throw e; }
 }
 
@@ -123,7 +123,7 @@ function cut(lines, depths, from, to, depth, indent, keyOf) {
     const e = k + 1 < starts.length ? starts[k + 1] : to;
     const text = lines.slice(s, e).join('');
     const firstCode = lines.slice(s, e).find(isCodeStart)?.trim() ?? '';
-    let key = (k === 0 && !isCodeStart(lines[s]) && s === from && !firstCode) ? '<lead>' : keyOf(firstCode) ?? `text:${text.replace(/\s+/g, ' ').trim()}`;
+    let key = (k === 0 && !isCodeStart(lines[s]) && s === from && !firstCode) ? '<lead>' : keyOf(firstCode) ?? `text:${firstCode.replace(/\s+/g, ' ')}` /* first line: survives edits to the body */;
     const c = seen.get(key) || 0; seen.set(key, c + 1); if (c) key += `#${c}`;
     out.push({ key, s, e, text, firstCode });
   });
@@ -165,6 +165,32 @@ function splitMarkdown(text) {
   return out;
 }
 
+// CSS: one piece per rule (keyed by its selector or @-rule); blocks that hold rules
+// (@media, @supports, native nesting) are split again inside. Comments travel with the
+// rule below them. Returns null if braces don't balance.
+export function splitCss(text) {
+  const out = [], seen = new Map(), n = text.length; let depth = 0, start = 0, open = -1;
+  const piece = (s, e, o) => {
+    const t = text.slice(s, e), head = (o >= 0 ? text.slice(s, o) : t).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
+    let key = head ? `css:${head.replace(/;$/, '')}` : '<end>';
+    const k = seen.get(key) || 0; seen.set(key, k + 1); if (k) key += `#${k}`;
+    const close = t.lastIndexOf('}'), inner = o >= 0 ? text.slice(o + 1, s + close) : '';
+    if (o >= 0 && inner.includes('{')) { const kids = splitCss(inner); if (kids) return { key, head: text.slice(s, o + 1), kids, tail: t.slice(close) }; }
+    return { key, text: t };
+  };
+  for (let i = 0; i < n; i++) {
+    const c = text[i];
+    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 1; continue; }
+    if (c === '"' || c === "'") { i++; while (i < n && text[i] !== c && text[i] !== '\n') { if (text[i] === '\\') i++; i++; } continue; }
+    if (c === '{') { if (depth++ === 0) open = i; }
+    else if (c === '}') { if (--depth < 0) return null; if (depth === 0) { let e = i + 1; while (e < n && text[e] !== '\n' && /\s/.test(text[e])) e++; if (text[e] === '\n') e++; out.push(piece(start, e, open)); start = e; open = -1; i = e - 1; } }
+    else if (c === ';' && depth === 0) { let e = i + 1; if (text[e] === '\n') e++; out.push(piece(start, e, -1)); start = e; i = e - 1; }
+  }
+  if (depth) return null;
+  out.push({ key: '<end>', text: text.slice(start) });
+  return out;
+}
+
 const render = p => p.text ?? p.head + p.kids.map(render).join('') + p.tail;
 
 // ---------- merging pieces ----------
@@ -176,6 +202,8 @@ const sameOrder = (x, y) => { const ys = new Set(y.map(p => p.key)), xs = new Se
   return a.every((k, i) => k === b[i]); };
 function order(b, o, t) {
   if (sameOrder(b, o) && !sameOrder(b, t)) [o, t] = [t, o];
+  const inB = new Set(b.map(p => p.key)), inT = new Set(t.map(p => p.key));
+  const newIn = (side, key) => !inB.has(key) && !inT.has(key) && side.some(p => p.key === key);
   const res = o.map(p => p.key), have = new Set(res);
   t.forEach((p, i) => {
     if (have.has(p.key)) return;
@@ -183,13 +211,31 @@ function order(b, o, t) {
     for (let j = i - 1; j >= 0 && at < 0; j--) { const ix = res.indexOf(t[j].key); if (ix >= 0) at = ix + 1; }
     for (let j = i + 1; j < t.length && at < 0; j++) { const ix = res.indexOf(t[j].key); if (ix >= 0) at = ix; } // else: just before its next neighbour
     if (at < 0) at = res.length;
+    while (at < res.length && newIn(o, res[at])) at++; // both added at one spot: ours first, like keepBothAdds
     if (at === res.length && res[res.length - 1] === '<end>') at--; // never after the file's end
     res.splice(at, 0, p.key); have.add(p.key);
   });
   return res;
 }
 
+// A piece that vanished from one side while a new one appeared in exactly its spot is the
+// same piece renamed (e.g. a changed function signature or heading). Give it back its old
+// name, so two edits to it are seen as two edits to one thing, not two new things.
+function remapRenames(B, S) {
+  const inB = new Set(B.map(p => p.key)), inS = new Set(S.map(p => p.key)), used = new Set();
+  const pos = new Map(S.map((p, i) => [p.key, i])), out = S.map(p => ({ ...p }));
+  B.forEach((r, i) => {
+    if (inS.has(r.key)) return;
+    let lo = -1, hi = S.length;
+    for (let j = i - 1; j >= 0; j--) if (pos.has(B[j].key)) { lo = pos.get(B[j].key); break; }
+    for (let j = i + 1; j < B.length; j++) if (pos.has(B[j].key)) { hi = pos.get(B[j].key); break; }
+    for (let k = lo + 1; k < hi; k++) if (!inB.has(S[k].key) && !used.has(k)) { used.add(k); out[k].key = r.key; break; }
+  });
+  return out;
+}
+
 function mergePieces(B, O, T, opts) {
+  O = remapRenames(B, O); T = remapRenames(B, T);
   const b = new Map(B.map(p => [p.key, p])), o = new Map(O.map(p => [p.key, p])), t = new Map(T.map(p => [p.key, p]));
   let conflicts = 0; const out = [];
   for (const key of order(B, O, T)) {
@@ -225,7 +271,7 @@ const onlyAdds = (base, side) => { const s = new Set(side.split('\n')); return b
 
 // ---------- entry point ----------
 
-const CODE = /\.(m?[jt]sx?|cjs)$/, PROSE = /\.(md|markdown|txt)$/i;
+const CODE = /\.(m?[jt]sx?|cjs)$/, PROSE = /\.(md|markdown|txt)$/i, CSS = /\.(css|scss)$/i;
 
 // JSON (package.json, tsconfig, settings): merge setting by setting. Two agents adding
 // different dependencies is the classic case git can't handle.
@@ -251,21 +297,51 @@ function mergeJson(base, ours, theirs) {
   return { text: JSON.stringify(r, null, indent) + (ours.endsWith('\n') ? '\n' : ''), conflict: false, how: 'json' };
 }
 
+// Both sides added new, complete blocks at the same spot (git's most common needless stop):
+// keep both, in place, ours first. Needs git's view of the base to know nothing was replaced.
+function keepBothAdds(ours, base, theirs, kind, file) {
+  const whole = lines => { const t = lines.join(''); if (!t.trim()) return false; if (kind === 'prose') return true;
+    if (kind === 'css') return !/^\s*}/.test(t) && !!splitCss(t);
+    const d = lineDepths(t, /\.[jt]sx$/.test(file)), last = d[d.length - 1];
+    return last.depth === 0 && !last.inside && !/^\s*[)\]}.,?:]/.test(t); };
+  // only regions where neither side replaced anything (base empty), and each side's addition is complete
+  let how = 'both-added';
+  const r = diff3(ours, base, theirs, undefined, (ro, rb, rt) => {
+    if (!rb.length) return whole(ro) && whole(rt) ? [...ro, ...rt] : null; // truly nothing replaced, not even a blank line
+    const c = combineSeparate(ro, rb, rt); if (c) how = 'separate-lines'; return c; // neighbours: different lines changed
+  });
+  if (r.conflict) return null;
+  if ((kind === 'code' && !splitCode(r.text, file)) || (kind === 'css' && !splitCss(r.text))) return null; // brackets must still balance
+  return { text: r.text, conflict: false, how };
+}
+
+// Did the merge keep each side's pieces in that side's order? (A misplaced statement in a
+// script is a silent bug, so a merge that reorders anything is not trusted.)
+const keysOf = ps => ps.flatMap(p => p.kids ? [p.key, ...p.kids.map(k => p.key + '/' + k.key)] : [p.key]);
+function keepsOrder(side, result) {
+  const pos = new Map(keysOf(result).map((k, i) => [k, i])); let last = -1;
+  for (const k of keysOf(side)) { const i = pos.get(k); if (i === undefined) continue; if (i < last) return false; last = i; }
+  return true;
+}
+
 export function merge(file, base, ours, theirs) {
   base ??= ''; // both sides added the file: merge as if it started empty
-  const plain = () => ({ ...lineMerge(ours, base, theirs), how: 'line' });
-  if (/\.json$/i.test(file)) return mergeJson(base, ours, theirs) || plain();
-  let split;
-  if (CODE.test(file)) split = t => splitCode(t, file);
-  else if (PROSE.test(file)) split = splitMarkdown;
-  else return plain();
+  // 1. Git first. If git merges it cleanly, that's the answer: weft can't make a merge git
+  //    gets right come out differently.
+  const line = lineMerge(ours, base, theirs);
+  if (!line.conflict) return { ...line, how: 'line' };
+  // 2. Git is stuck. Do better only with results we can check; otherwise hand back git's conflict.
+  const kind = /\.json$/i.test(file) ? 'json' : CODE.test(file) ? 'code' : CSS.test(file) ? 'css' : PROSE.test(file) ? 'prose' : null;
+  const stuck = { ...line, how: 'line' };
+  if (!kind) return stuck;
+  if (kind === 'json') return mergeJson(base, ours, theirs) || stuck;
+  const both = keepBothAdds(ours, base, theirs, kind, file); if (both) return both;
+  const split = kind === 'code' ? t => splitCode(t, file) : kind === 'css' ? splitCss : splitMarkdown;
   const [B, O, T] = [base, ours, theirs].map(split);
-  if (!B || !O || !T) return plain();
-  const r = mergePieces(B, O, T, { prose: PROSE.test(file) });
+  if (!B || !O || !T) return stuck;
+  const r = mergePieces(B, O, T, { prose: kind === 'prose' });
   const text = r.pieces.map(render).join('');
-  // Safety net: well-formed code in, broken brackets out = a bad merge. Don't trust it.
-  if (!r.conflicts && !(CODE.test(file) && !splitCode(text, file))) return { text, conflict: false, how: 'pieces' };
-  // Stuck (e.g. one side split a function the other edited): never do worse than git.
-  const p = plain();
-  return p.conflict && r.conflicts ? { text, conflict: true, how: 'pieces' } : p;
+  const R = split(text);
+  if (!r.conflicts && R && keepsOrder(O, R) && keepsOrder(T, R)) return { text, conflict: false, how: 'pieces' };
+  return r.conflicts && R ? { text, conflict: true, how: 'pieces' } : stuck; // smaller, named conflicts when we have them
 }

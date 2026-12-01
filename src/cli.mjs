@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { merge, splitCode } from './merge.mjs';
+import { merge, splitCode, splitCss } from './merge.mjs';
 import { breaksTogether } from './semantic.mjs';
 
 const ME = fileURLToPath(import.meta.url);
@@ -17,7 +17,7 @@ const tryGit = (args, opts) => { try { return git(args, opts); } catch { return 
 const out = (o) => console.log(typeof o === 'string' ? o : JSON.stringify(o, null, 1));
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 
-const FILES = ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.md', '*.json'];
+const FILES = ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.md', '*.json', '*.css', '*.scss'];
 const mainBranch = () => ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])) || die('no main or master branch');
 const upstream = () => { const m = mainBranch(); return tryGit(['rev-parse', '-q', '--verify', `origin/${m}`]) ? `origin/${m}` : m; };
 
@@ -75,8 +75,8 @@ function mergeDriver([O, A, B, P]) {
 function changedPieces(file, before, after) {
   if (after == null) return ['(deleted)'];
   if (before == null) return ['(new file)'];
-  if (!/\.(m?[jt]sx?|cjs|md)$/.test(file)) return ['(whole file)'];
-  const split = /\.md$/.test(file) ? mdHeads : t => splitCode(t, file);
+  if (!/\.(m?[jt]sx?|cjs|md|s?css)$/.test(file)) return ['(whole file)'];
+  const split = /\.md$/.test(file) ? mdHeads : /\.s?css$/.test(file) ? splitCss : t => splitCode(t, file);
   const flat = (ps, pre = '') => ps ? ps.flatMap(p => p.kids ? [[pre + p.key, p.head + p.tail], ...flat(p.kids, short(p.key) + '.')] : [[pre + p.key, p.text]]) : null;
   const b = flat(split(before)), a = flat(split(after));
   if (!b || !a) return ['(whole file)'];
@@ -84,7 +84,7 @@ function changedPieces(file, before, after) {
   const same = (x, y) => x != null && y != null && x.trimEnd() === y.trimEnd(); // blank lines at the end don't count
   return [...keys].filter(k => !same(bm.get(k), am.get(k)) && k !== '<end>' && !k.endsWith('.<end>')).map(short);
 }
-const short = k => k.replace(/^(m|var|function\*?|class|interface|type|enum|namespace):/, '').replace(/^(\w+\.)(m|var):/, '$1').replace(/^text:(.{0,40}).*/, '"$1…"');
+const short = k => k.replace(/^(m|var|function\*?|class|interface|type|enum|namespace|css):/, '').replace(/^(\w+\.)(m|var):/, '$1').replace(/^text:(.{0,40}).*/, '"$1…"');
 const mdHeads = text => { const out = []; let cur = { key: '<top>', text: '' };
   for (const l of text.split(/(?<=\n)/)) { if (/^#{1,6} /.test(l)) { out.push(cur); cur = { key: l.trim(), text: '' }; } cur.text += l; }
   out.push(cur); return out; };
@@ -183,13 +183,13 @@ function commit(args) {
 // Claude Code PreToolUse hook for Edit/Write. Reads the tool call on stdin; if another worktree
 // has unlanded changes to the same function, the agent gets a note (the edit is not blocked).
 function pieceAt(file, text, needle) {
-  if (!/\.(m?[jt]sx?|cjs|md)$/.test(file) || text == null) return null;
-  const ps = /\.md$/.test(file) ? mdHeads(text) : splitCode(text, file); if (!ps) return null;
+  if (!/\.(m?[jt]sx?|cjs|md|s?css)$/.test(file) || text == null) return null;
+  const ps = /\.md$/.test(file) ? mdHeads(text) : /\.s?css$/.test(file) ? splitCss(text) : splitCode(text, file); if (!ps) return null;
   const at = needle ? text.indexOf(needle) : -1; if (needle && at < 0) return null;
   let pos = 0; const found = [];
   const walk = (list, pre) => { for (const p of list) {
     if (p.kids) { const s = pos; pos += p.head.length; walk(p.kids, short(p.key) + '.'); pos += p.tail.length; if (!found.length && at >= s && at < pos) found.push(pre + p.key); }
-    else { const s = pos; pos += p.text.length; if (at >= s && at < pos + (needle?.length || 0) && at + needle.length > s) found.push(pre + p.key); } } };
+    else { const s = pos; pos += p.text.length; if (at < pos && at + needle.length > s) found.push(pre + p.key); } } }; // the edit overlaps this piece
   walk(ps, '');
   return found.map(short);
 }

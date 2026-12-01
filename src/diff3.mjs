@@ -2,7 +2,7 @@
 // is one function call instead of hundreds of git processes.
 
 // Myers diff on arrays of numbers. Returns change hunks: [aStart, aEnd, bStart, bEnd).
-function diff(a, b) {
+export function diff(a, b) {
   // trim the common start and end first: most real edits are small
   let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let ea = a.length, eb = b.length; while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
@@ -41,7 +41,8 @@ function diff(a, b) {
 
 const splitLines = t => t.length ? t.split(/(?<=\n)/) : [];
 
-export function diff3(ours, base, theirs, labels = ['ours', 'theirs']) {
+// resolve(ro, rb, rt): optional; given a conflicting region's raw lines, return lines to use instead, or null.
+export function diff3(ours, base, theirs, labels = ['ours', 'theirs'], resolve = null) {
   const O = splitLines(ours), B = splitLines(base), T = splitLines(theirs);
   const ids = new Map(), id = l => { let v = ids.get(l); if (v === undefined) ids.set(l, v = ids.size); return v; };
   const o = O.map(id), b = B.map(id), t = T.map(id);
@@ -63,8 +64,9 @@ export function diff3(ours, base, theirs, labels = ['ours', 'theirs']) {
     };
     if (who !== 3) out.push(...region(who === 1 ? 0 : 1));
     else {
-      const ro = region(0), rt = region(1);
+      const ro = region(0), rt = region(1), fix = resolve && resolve(ro, B.slice(lo, hi), rt);
       if (ro.join('') === rt.join('')) out.push(...ro);
+      else if (fix) out.push(...fix);
       else { // trim lines both sides agree on, to keep the conflict small (git's "zealous" mode)
         let p = 0; while (p < ro.length && p < rt.length && ro[p] === rt[p]) p++;
         let q = 0; while (q < ro.length - p && q < rt.length - p && ro[ro.length - 1 - q] === rt[rt.length - 1 - q]) q++;
@@ -79,3 +81,18 @@ export function diff3(ours, base, theirs, labels = ['ours', 'theirs']) {
   for (let k = at; k < B.length; k++) out.push(B[k]);
   return { text: out.join(''), conflict };
 }
+
+// Inside a conflicting region: if each side changed different base lines (touching is fine,
+// overlapping is not, and two insertions at the same point are ambiguous), apply both.
+// The same rule as JetBrains' "resolve simple conflicts".
+export function combineSeparate(ro, rb, rt) {
+  const ids = new Map(), id = l => { let v = ids.get(l); if (v === undefined) ids.set(l, v = ids.size); return v; };
+  const b = rb.map(id), ho = diff(b, ro.map(id)).map(h => [...h, ro]), ht = diff(b, rt.map(id)).map(h => [...h, rt]);
+  for (const [a0, a1] of ho) for (const [b0, b1] of ht)
+    if ((a0 < b1 && b0 < a1) || (a0 === b0 && (a0 === a1 || b0 === b1))) return null;
+  const all = [...ho, ...ht].sort((x, y) => x[0] - y[0]), out = []; let at = 0;
+  for (const [a0, a1, s0, s1, side] of all) { out.push(...rb.slice(at, a0), ...side.slice(s0, s1)); at = a1; }
+  out.push(...rb.slice(at));
+  return out;
+}
+
