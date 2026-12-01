@@ -104,7 +104,7 @@ Works with any agent that can run a shell command; the hook is Claude Code–spe
 | `weft setup` | Turn it on for the current repo only |
 | `weft status` | Where am I, how far behind main, and which other worktrees are changing the **same functions** |
 | `weft sync` | Catch up with main. If truly stuck: which function, plus what each side's commits say they were doing |
-| `weft land [--push]` | Put my branch on main: lock → catch up → breaks-together check → project checks → move main → unlock |
+| `weft land [--push]` | Put my branch on main through a local merge queue: batch everyone waiting → breaks-together check → checks once → move main |
 | `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging (a classic silent trap) |
 | `weft diary` | Every merge weft made in this repo and how it went |
 | `weft hook` | The Claude Code pre-edit hook (reads the tool call on stdin) |
@@ -140,8 +140,10 @@ If the only problems are **exact renames** meeting the other side's new code (th
 
 Then it runs the project's own checks on the combined code: `git config weft.check "npm test"`, or by default the first of the `check`, `typecheck`, `type-check` and `lint` scripts that `package.json` defines.
 
-### 3. Land one at a time
-`weft land` takes a lock shared by all worktrees of the repo (stale locks from dead processes are cleared), rebases onto main, runs the checks, and moves main only if it hasn't moved since: a compare-and-swap on the ref, or a fast-forward of the checkout that has main. Main never gets a combination nobody tested. No server, no PRs required.
+### 3. Land in batches
+`weft land` is a local merge queue. Every agent that runs it joins the queue; whoever holds the lock (shared by all worktrees, stale locks cleared) takes **everyone waiting**, stacks each branch on main in turn (code-aware merge, breaks-together check, rename carry), runs your checks **once** on the result, and moves main once, only if it hasn't moved since. If a batch fails its checks, it falls back to one branch at a time so one bad change can't block the rest. Main never gets a combination nobody tested. No server, no PRs required.
+
+With a one-second check, 48 agents landing at the same instant take 12.4 s with batches against 62.8 s one at a time ([`bench/landrush.sh`](bench/landrush.sh)). Two renames on one line, and a rename next to another agent's new code, now merge too.
 
 ### 4. Warn before the collision
 The Claude Code hook runs before every edit. It works out which function the edit touches and whether any other worktree has unlanded changes to that same function, then hands the agent a note (it never blocks the edit):
@@ -178,6 +180,17 @@ One more difference showed up: plain git's landing step reaches into the main ch
 | Agent turns | 176 | **76** |
 
 The first weft rounds here (29 s, $1.67, 94 turns) showed where agents still lost time: a rename agent refused at landing, going back to fix another agent's new call. weft now carries exact renames over itself; in the two rounds above it did so for both renames, every time.
+
+**Twenty-four agents.** The same project with twice the tasks: four agents adding code at the same two spots of the big class, two more adding to another class, three renames (one of a name that's also an everyday word all over the comments) each paired with an agent that starts calling the old name, four agents appending to the same list, and so on.
+
+| Average per round, 24 agents | plain git (2 rounds) | weft (2 rounds) |
+|---|---|---|
+| Tasks on main, type check passing | 24 of 24 | 24 of 24 |
+| Wall time | 58.5 s | **45 s** |
+| Cost | $5.00 | **$3.18** |
+| Agent turns | 422 | **170** |
+
+Turns saved grow with the number of agents: 48% at 6, 57% at 12, 60% at 24. Each trial round also turned up something to fix, fixed before the rounds above: a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it.
 
 Few rounds on one project: treat the exact numbers as indicative, not as a guarantee.
 
@@ -239,7 +252,8 @@ bench/e2e.sh /tmp/w-weft weft      # same edits with weft
 bench/e2e-land.sh /tmp/w-land      # breaks-together + simultaneous landing
 bench/live.sh /tmp/live-plain plain # six real Claude Code agents (costs about $1 a run)
 bench/live.sh /tmp/live-weft weft
-bench/live-big.sh /tmp/big weft ~/code/your-ts-repo   # 12 agents on a copy of your repo (about $2 a run)
+AGENTS=24 bench/live-big.sh /tmp/big weft ~/code/your-ts-repo   # up to 24 agents on a copy of your repo
+bench/landrush.sh /tmp/rush 48 1   # 48 simultaneous landings, no AI
 ```
 
 Point the others at your own repos (read-only):
