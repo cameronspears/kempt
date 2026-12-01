@@ -14,17 +14,41 @@ The usual way to run agents in parallel is to give each one its own copy of the 
 2. **It doesn't stop when it should.** If one agent renames a function while another agent adds a new call to the old name, both changes merge without a single conflict, and main no longer works. Each change was fine on its own; together they're broken.
 3. **The untangling costs you.** Agents can usually sort conflicts out themselves: rebase, fix, re-run the checks, try again. Every one of those steps is a *turn* (an action the agent takes), and every turn costs time and money. Renames are worst of all: agents do them by hand, one call site at a time. The more agents you run, the more of their effort goes into untangling each other's work instead of doing yours.
 
-## What weft does
+## How weft works
 
-weft adds five things to git, each aimed at one of those failures:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/how-dark.svg">
+  <img alt="Three agents, each working in its own copy, send their work through weft, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone's work on main together. Main always works." src="docs/charts/how.svg" width="720">
+</picture>
 
-| | What it does | Which problem it solves |
+Think of a team of writers working on one book. Each writer takes a copy, writes their part, then hands it back to be stitched into the master copy. Git does the stitching by comparing the copies **line by line**. It has no idea what the lines mean. So it panics when two writers add new paragraphs on the same page, and it happily stitches in a scene about a character another writer just renamed.
+
+weft is the editor who sits next to git and actually reads the book. It does five things:
+
+1. **Warns before two writers clash.** Just before a writer starts on a chapter, weft checks whether someone else is already rewriting that same chapter, and says so. Most collisions never happen.
+2. **Renames things everywhere, safely.** Renaming a character is the slowest, most error-prone job: every mention has to change, and none of the other people who happen to share the name. weft does it in one step, then re-reads the book to make sure nothing broke. If anything did, it puts every page back exactly as it was.
+3. **Combines changes by meaning, not by line.** Two writers each added a new paragraph in the same place? weft keeps both. Two writers edited different paragraphs that happen to sit side by side? weft keeps both. Only when two writers changed the *same sentence* in different ways does it stop and ask, because nobody should guess which one is right.
+4. **Checks the pieces still fit.** Before anything goes into the master copy, weft reads the combined result: is anyone still writing about a character who was renamed or written out? A simple rename it fixes itself. Anything else it sends back with a plain note saying what's wrong. Then your own checks run on the combined book.
+5. **Stitches everyone in together.** When several writers finish at once, weft adds all their work in one go and checks it once, instead of making them queue and re-check one by one.
+
+In code: the *book* is your repository, the *writers* are AI agents, the *master copy* is your main branch, *paragraphs and chapters* are functions and files, and *characters* are the names of functions, methods and constants.
+
+### What weft never does
+
+- **It never guesses.** When two agents genuinely disagree, it stops and says where.
+- **It never second-guesses git.** If git can combine a file on its own, weft leaves git's result untouched.
+- **It never puts unchecked work on main.** Everything is checked together first.
+- **It never locks you in.** It's plain git underneath, and `weft off` removes it in one command.
+
+### Each step, in git terms
+
+| Step | What runs | |
 |---|---|---|
-| **Warns before a collision** | Just before an agent edits a function, weft checks whether another agent is already changing that same function, and tells it. | Stops collisions before they happen. |
-| **Merges by function, not by line** | When git stops, weft looks at *what* changed: two new functions side by side, or edits to different functions that happen to be close, are combined automatically. Real disagreements (two different edits to the same line) still stop. | Fewer false conflicts. |
-| **Renames safely, in one step** | `weft rename old new` renames a function or method everywhere it's used, and only real uses of it, then runs your checks and undoes everything if they fail. | Turns the most expensive agent task into one command, and removes the most common cause of breakage. |
-| **Catches "passes alone, breaks together"** | Before work reaches main, weft checks whether it clashes with what other agents just landed: a renamed function still being called, a deleted one still being used. Simple cases (an exact rename) it fixes itself; the rest it refuses with a plain explanation. Then your own checks run on the combined code. | Main stays working. |
-| **Lands work in batches** | `weft land` is a merge queue on your own machine. When several agents finish at once, weft combines all their work, checks it once and puts it on main together, instead of making them queue one by one. | Agents don't wait in line. |
+| 1. Warn | a Claude Code hook before every edit | automatic |
+| 2. Rename | `weft rename old new` | the agent runs it |
+| 3. Combine | a git merge driver, used by every `merge`, `rebase` and `pull` | automatic |
+| 4. Check | part of `weft land` (and `weft sync`) | the agent runs it |
+| 5. Stitch in | `weft land`: a merge queue on your own machine | the agent runs it |
 
 ## Why it's worth it
 
@@ -158,7 +182,7 @@ The benchmarks earned their keep by finding weft's own bugs, all fixed and re-me
 
 Everything prints JSON, because the main reader is an agent.
 
-## How it works
+## Under the hood
 
 **Merge by function, git first.** weft is a [git merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver) for `*.ts *.tsx *.js *.jsx *.mjs *.cjs *.css *.scss *.md *.json`, so every `merge`, `rebase`, `pull` and `cherry-pick` goes through it. Git's own merge runs first. Only where git stops does weft try resolutions it can check: complete blocks added at the same spot (keep both), separate edits to neighbouring lines (apply both), renames of different names on one line (apply both), and merging by named piece (functions, classes, each method, CSS rules, Markdown sections, JSON settings). A result is only used if every piece keeps its order and the brackets balance. Otherwise it stops, with function-sized conflicts. If weft itself crashes, git's plain merge takes over.
 

@@ -94,6 +94,27 @@ const roundedBar = (x, y, w, h, rl, rr) => `M${x + rl},${y} H${x + w - rr} ${rr 
 const save = (name, make) => { for (const [mode, t] of Object.entries(THEMES)) writeFileSync(`${OUT}/${name}${mode === 'dark' ? '-dark' : ''}.svg`, make(t)); console.log('wrote', name); };
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 
+// ---- 0: how weft works (a flow diagram, not data) ----
+function howItWorks(t) {
+  const w = 720, h = 330;
+  const box = (x, y, bw, bh, stroke, fill = t.surface, sw = 1.5) => `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+  const txt = (x, y, s, size = 13, weight = 400, color = t.ink, anchor = 'start') => `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="${weight}" fill="${color}" text-anchor="${anchor}">${esc(s)}</text>`;
+  const arrow = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2 - 6}" y2="${y2}" stroke="${t.muted}" stroke-width="1.5"/><path d="M${x2},${y2} l-8,-4.5 v9 z" fill="${t.muted}"/>`;
+  let g = '';
+  // agents
+  const ay = [104, 170, 236];
+  ['Agent 1', 'Agent 2', 'Agent 3'].forEach((a, i) => { g += box(24, ay[i] - 24, 128, 48, t.axis) + txt(88, ay[i] - 3, a, 13, 600, t.ink, 'middle') + txt(88, ay[i] + 14, 'its own copy', 11, 400, t.ink2, 'middle') + arrow(152, ay[i], 196, ay[i]); });
+  // weft
+  g += box(196, 80, 352, 236, t.weft, t.surface, 2) + txt(214, 104, 'weft', 15, 700, t.ink);
+  const steps = ['Warns before two agents clash', 'Renames things everywhere, safely', 'Combines changes by function, not by line', 'Checks the combined pieces still fit', 'Puts everyone’s work on main together'];
+  steps.forEach((s, i) => { const y = 132 + i * 38; g += `<circle cx="226" cy="${y - 4}" r="11" fill="${t.weft}"/>` + txt(226, y, String(i + 1), 12, 700, t.onFill, 'middle') + txt(246, y, s, 13, 400, t.ink); });
+  // main
+  g += arrow(548, 198, 592, 198) + box(592, 158, 104, 80, t.good, t.surface, 2) + txt(644, 192, 'main', 15, 700, t.ink, 'middle') + txt(644, 211, 'always works', 11, 400, t.ink2, 'middle');
+  return frame(t, w, h, 'How weft works', 'Each agent works alone. weft sits between them and main, the shared copy everyone builds on.', g,
+    'Three agents, each working in its own copy, send their work through weft, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone’s work on main together. Main always works.');
+}
+save('how', howItWorks);
+
 // ---- 1, 2: live scaling (real agents) ----
 if (existsSync(R('live.jsonl')) && readFileSync(R('live.jsonl'), 'utf8').trim()) {
   const runs = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
