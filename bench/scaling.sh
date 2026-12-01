@@ -1,0 +1,19 @@
+#!/bin/bash
+# The live scaling matrix: N real agents at once on a copy of a real TypeScript project, plain
+# git vs weft, two rounds each, arms alternated (plain, weft, weft, plain) so neither always goes
+# first. Every result is appended to bench/results/live.jsonl, which the charts are drawn from.
+# Usage: bench/scaling.sh <source-repo> [sizes="6 12 24 36"] [model=sonnet]
+set -u
+HERE=$(cd "$(dirname "$0")/.." && pwd); SRC=$1; SIZES=${2:-"6 12 24 36"}; MODEL=${3:-sonnet}
+WORK=${TMPDIR:-/tmp}/weft-scaling; OUT="$HERE/bench/results/live.jsonl"; mkdir -p "$HERE/bench/results"
+VERSION=$(git -C "$HERE" rev-parse --short HEAD)
+for n in $SIZES; do
+  for arm in plain weft weft plain; do
+    line=$(AGENTS=$n "$HERE/bench/live-big.sh" "$WORK/run-$n-$arm" "$arm" "$SRC" "$MODEL" 0.8 2>&1 | tail -1)
+    if echo "$line" | grep -q '"arm"'; then
+      echo "$line" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); r.weft='$VERSION'; r.at=new Date().toISOString(); console.log(JSON.stringify(r))" >> "$OUT"
+      echo "$n $arm: $line"
+    else echo "$n $arm: FAILED: $line" >&2; fi
+    rm -rf "$WORK/run-$n-$arm"
+  done
+done

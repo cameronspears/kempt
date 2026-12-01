@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bigger live trial: up to 24 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
+# Bigger live trial: up to 36 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
 # project (one ~7,700-line file everyone touches). Plain git vs weft. Read-only on the source.
 # Usage: bench/live-big.sh <workdir> <plain|weft> <source-repo> [model] [budget-per-agent-usd]
 # The source repo must have node_modules installed and `npx tsc --noEmit` passing.
@@ -51,6 +51,18 @@ T=(
   'In src/hud.ts, add a method hudVersion(): number to the Hud class that returns 1. Put it directly above the findFronts method.'
   'At the end of CLAUDE.md, add a new line: '\''Agent M: test before you trust.'\'''
   'At the end of README.md, add this exact line: '\''Parallel note: made in parallel.'\'''
+  'In src/ai.ts, add a method waveSize(): number to the AI class that returns this.wave ? this.wave.units.length : 0. Put it directly above the update method.'
+  'In src/ai.ts, add a method isIdle(): boolean to the AI class that returns !this.wave. Put it directly above the update method.'
+  'Rename the Game method hostile to isEnemy everywhere in src/ (its definition and every call, in every file).'
+  'In src/game.ts, add a method enemiesOf(team: number): Unit[] to the Game class that returns this.units.filter((u) => this.hostile(team, u.team)). Put it directly above the placeAt method (and its comment).'
+  'In src/terrain.ts, add a method terrainName(): string to the Terrain class that returns '\''terrain'\''. Put it directly above the step method.'
+  'In src/terrain.ts, add a method terrainVersion(): number to the Terrain class that returns 1. Put it directly above the step method.'
+  'In TENETS.md, add the line '\''- Agent O: show, don'\''t tell.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In TENETS.md, add the line '\''- Agent P: every sound means something.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In src/game.ts, add the line: export const SEASON = '\''winter'\''; on its own line directly after the last import line at the top of the file.'
+  'In src/game.ts, add the line: export const ARENA = 7; on its own line directly after the last import line at the top of the file.'
+  'At the end of CLAUDE.md, add a new line: '\''Agent Q: small steps, often.'\'''
+  'At the end of README.md, add this exact line: '\''Second parallel note: still in parallel.'\'''
 )
 C=(
   'grep -q '\''unitsOf('\'' src/game.ts'
@@ -77,6 +89,18 @@ C=(
   'grep -q '\''hudVersion('\'' src/hud.ts'
   'grep -q '\''Agent M:'\'' CLAUDE.md'
   'grep -q '\''Parallel note:'\'' README.md'
+  'grep -q '\''waveSize('\'' src/ai.ts'
+  'grep -q '\''isIdle('\'' src/ai.ts'
+  'grep -q '\''isEnemy('\'' src/game.ts && ! grep -rqE '\''[.]hostile[(]|^  hostile[(]'\'' src'
+  'grep -q '\''enemiesOf('\'' src/game.ts'
+  'grep -q '\''terrainName('\'' src/terrain.ts'
+  'grep -q '\''terrainVersion('\'' src/terrain.ts'
+  'grep -q '\''Agent O:'\'' TENETS.md'
+  'grep -q '\''Agent P:'\'' TENETS.md'
+  'grep -q '\''SEASON'\'' src/game.ts'
+  'grep -q '\''ARENA'\'' src/game.ts'
+  'grep -q '\''Agent Q:'\'' CLAUDE.md'
+  'grep -q '\''Second parallel note:'\'' README.md'
 )
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
