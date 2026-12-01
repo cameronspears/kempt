@@ -2,21 +2,42 @@
 
 **Git for many AI agents working on one repo at once.**
 
+weft is a small, free command-line tool that sits on top of git. It makes it practical to run many AI coding agents (Claude Code, Cursor, Codex and others) on the same codebase at the same time, without them tripping over each other, wasting your money, or breaking your main branch.
+
+You keep using git exactly as before. weft plugs into it and handles the part git was never designed for: lots of agents changing the same code at once and all trying to put their work into main.
+
+## The problem
+
+The usual way to run agents in parallel is to give each one its own copy of the repo (a git *worktree*) and a task. Each agent works alone. The trouble starts when they finish and try to combine their work into main. Git was built for a few humans merging a few times a day. With many agents, it fails in three ways:
+
+1. **It stops when it shouldn't.** Git compares files line by line. If two agents each add a new, unrelated function in the same spot, git sees two edits to the same lines, calls it a conflict and stops. Someone has to untangle it.
+2. **It doesn't stop when it should.** If one agent renames a function while another agent adds a new call to the old name, both changes merge without a single conflict, and main no longer works. Each change was fine on its own; together they're broken.
+3. **The untangling costs you.** Agents can usually sort conflicts out themselves: rebase, fix, re-run the checks, try again. Every one of those steps is a *turn* (an action the agent takes), and every turn costs time and money. Renames are worst of all: agents do them by hand, one call site at a time. The more agents you run, the more of their effort goes into untangling each other's work instead of doing yours.
+
+## What weft does
+
+weft adds five things to git, each aimed at one of those failures:
+
+| | What it does | Which problem it solves |
+|---|---|---|
+| **Warns before a collision** | Just before an agent edits a function, weft checks whether another agent is already changing that same function, and tells it. | Stops collisions before they happen. |
+| **Merges by function, not by line** | When git stops, weft looks at *what* changed: two new functions side by side, or edits to different functions that happen to be close, are combined automatically. Real disagreements (two different edits to the same line) still stop. | Fewer false conflicts. |
+| **Renames safely, in one step** | `weft rename old new` renames a function or method everywhere it's used, and only real uses of it, then runs your checks and undoes everything if they fail. | Turns the most expensive agent task into one command, and removes the most common cause of breakage. |
+| **Catches "passes alone, breaks together"** | Before work reaches main, weft checks whether it clashes with what other agents just landed: a renamed function still being called, a deleted one still being used. Simple cases (an exact rename) it fixes itself; the rest it refuses with a plain explanation. Then your own checks run on the combined code. | Main stays working. |
+| **Lands work in batches** | `weft land` is a merge queue on your own machine. When several agents finish at once, weft combines all their work, checks it once and puts it on main together, instead of making them queue one by one. | Agents don't wait in line. |
+
+## Why it's worth it
+
+We tested it with real Claude Code agents working on a real TypeScript project, from 6 up to 36 agents at once, with and without weft. Every task got done either way. The difference is how much effort it took:
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/turns-dark.svg">
   <img alt="Agent turns to land every task, by number of agents working at once: plain git 62, 112, 336, 639; weft 25, 51, 114, 165." src="docs/charts/turns.svg" width="720">
 </picture>
 
-Give 36 coding agents 36 tasks on one repo and git turns into the bottleneck. They collide in the same files, stop on conflicts that aren't really conflicts, rebase, retry, and sometimes land code that compiles alone but breaks together. Agents are good enough to untangle most of it themselves. That untangling is what you pay for.
+At 36 agents, weft cut the agents' work by **74%**, the cost by **43%** and the time by **40%**. Without weft, the wasted effort grows faster than the team; with weft it grows in step with the work. All the measurements, and how to repeat them, are in [The proof](#the-proof) below.
 
-With weft, the same 36 real Claude Code agents on the same real TypeScript project needed **74% fewer turns**, cost **43% less** and finished **40% sooner**. Every task landed either way. The gap grows with every agent you add.
-
-```
- warn before editing  →  rename safely  →  merge by function  →  catch "breaks together"  →  land in batches
-  (Claude Code hook)    (weft rename)    (git merge driver)       (before main sees it)     (local merge queue)
-```
-
-It's plain git underneath. Agents keep using the git commands they already know. No server, no account, no dependencies: about 1,300 lines of JavaScript. One command sets it up and one takes it out.
+It's plain git underneath: agents keep using the git commands they already know, and nothing changes for you unless several agents are actually touching the same code. No server, no account, no dependencies, about 1,300 lines of JavaScript. One command sets it up and one takes it out.
 
 ## Install
 
@@ -28,6 +49,14 @@ weft install
 ```
 
 `weft install` turns weft on for every git repo on your machine, adds a pre-edit warning hook to Claude Code, and tells your agents how to use it (a marked section of `~/.claude/CLAUDE.md`). `weft off` takes all of it out again. For other agents (Cursor, Codex, Aider), `weft notes >> AGENTS.md` adds the same instructions to your repo.
+
+**Day to day, you don't do anything differently.** Start your agents as usual, each in its own worktree. They use three commands, and weft does the rest:
+
+- `weft sync` to catch up with what the other agents have finished,
+- `weft rename old new` instead of renaming by hand,
+- `weft land` to put their finished work on main.
+
+Merges that git used to stop on just happen, the warning hook nudges agents away from each other's code, and main only ever receives work that has been checked together.
 
 ---
 
