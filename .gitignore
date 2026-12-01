@@ -1,0 +1,4 @@
+# private notes and results from running the benchmarks on your own repos
+MARKET.md
+bench/*.out
+node_modules/

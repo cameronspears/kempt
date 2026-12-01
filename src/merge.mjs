@@ -1,0 +1,271 @@
+// Code-aware three-way merge.
+// Git merges line by line, so two agents touching neighbouring lines, or adding
+// things at the same spot, "conflict" even when their work is independent.
+// Here a file is split into named pieces (functions, methods, types, sections).
+// Pieces merge by name; only two edits to the *same* piece fall back to git's line merge.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { diff3 } from './diff3.mjs';
+import { join } from 'node:path';
+
+const tmp = mkdtempSync(join(tmpdir(), 'merge-'));
+
+// Plain git line merge. Returns { text, conflict }.
+export function lineMerge(ours, base, theirs) {
+  const p = ['o', 'b', 't'].map((n, i) => { const f = join(tmp, n); writeFileSync(f, [ours, base, theirs][i]); return f; });
+  try { return { text: execFileSync('git', ['merge-file', '-p', ...p], { encoding: 'utf8', maxBuffer: 1 << 28 }), conflict: false }; }
+  catch (e) { if (e.status > 0 && e.status < 128) return { text: e.stdout, conflict: true }; throw e; }
+}
+
+// ---------- splitting files into named pieces ----------
+// A piece: { key, text } or, for a class, { key, head, kids, tail } (kids are pieces).
+
+// For JS/TS: a small scanner (no dependencies). It tracks brackets, strings, template
+// literals, comments and regexes, and notes the bracket depth at the start of every line.
+// A piece starts on a line at the right depth and indent that begins real code; comment
+// and decorator lines just above it travel with it.
+export function lineDepths(text, jsx = false) {
+  const out = [{ depth: 0, inside: false }]; let depth = 0, i = 0, prev = '';
+  const stack = []; // template literal nesting: depth at which each ${ opened
+  const n = text.length;
+  const skipString = q => { i++; while (i < n && text[i] !== q) { if (text[i] === '\\') i++; else if (text[i] === '\n') { i--; break; } i++; } }; // unterminated: let the main loop see the newline
+  const skipTemplate = () => { // returns true if we stopped at ${
+    i++; while (i < n) { const c = text[i];
+      if (c === '\\') { i += 2; continue; }
+      if (c === '`') return false;
+      if (c === '$' && text[i + 1] === '{') { i++; return true; }
+      if (c === '\n') out.push({ depth, inside: true });
+      i++; } return false; };
+  // React (JSX): inside <tags>text</tags> an apostrophe is just a letter, and {...} is code again.
+  const nl = () => out.push({ depth, inside: true });
+  const skipExpr = () => { // at '{': skip to its matching '}'
+    let d = 0;
+    for (; i < n; i++) { const c = text[i];
+      if (c === '\n') nl();
+      else if (c === '"' || c === "'") skipString(c);
+      else if (c === '`') { while (++i < n && text[i] !== '`') { if (text[i] === '\\') i++; else if (text[i] === '\n') nl(); } }
+      else if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; }
+      else if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') nl(); i++; } i++; }
+      else if (c === '<' && jsxStart()) skipJsx();
+      else if (c === '{') d++;
+      else if (c === '}' && --d === 0) return;
+    } };
+  const tag = () => { // at '<' of an opening tag; returns true if self-closing (<br/>)
+    for (i++; i < n; i++) { const c = text[i];
+      if (c === '\n') nl();
+      else if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; }
+      else if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') nl(); i++; } i++; }
+      else if (c === '"' || c === "'") { const q = c; while (++i < n && text[i] !== q) if (text[i] === '\n') nl(); }
+      else if (c === '{') skipExpr();
+      else if (c === '/' && text[i + 1] === '>') { i++; return true; }
+      else if (c === '>') return false;
+    } return true; };
+  const skipJsx = () => {
+    if (tag()) return;
+    for (let nest = 1, k = i + 1; k < n; k++) { i = k; const c = text[i];
+      if (c === '\n') nl();
+      else if (c === '{') { skipExpr(); k = i; }
+      else if (c === '<' && text[i + 1] === '/') { while (i < n && text[i] !== '>') i++; k = i; if (--nest === 0) return; }
+      else if (c === '<' && /[A-Za-z>]/.test(text[i + 1])) { if (!tag()) nest++; k = i; }
+    } };
+  const jsxStart = () => jsx && /[A-Za-z>]/.test(text[i + 1] || '') && !/^<[\w$.]+\s*(,|extends\b)/.test(text.slice(i, i + 40)) &&
+    (!prev || /[(,=:[!&|?{};>]/.test(prev) || /\b(return|default|yield|await)$/.test(text.slice(Math.max(0, i - 8), i).trimEnd()));
+  for (; i < n; i++) {
+    const c = text[i];
+    if (c === '\n') { out.push({ depth, inside: false }); continue; }
+    if (c === '<' && jsxStart()) { skipJsx(); prev = 'x'; continue; }
+    if (c === ' ' || c === '\t' || c === '\r') continue;
+    if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; continue; }
+    if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') out.push({ depth, inside: true }); i++; } i++; continue; }
+    if (c === '"' || c === "'") { skipString(c); prev = 'x'; continue; }
+    if (c === '`') { if (skipTemplate()) { stack.push(depth); depth++; } prev = 'x'; continue; }
+    if (c === '/' && (!prev || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /\b(return|typeof|case|do|else|in|of|void|yield|await)$/.test(text.slice(Math.max(0, i - 7), i).trimEnd()))) {
+      i++; let cls = false; while (i < n && text[i] !== '\n') { const d = text[i]; if (d === '\\') i++; else if (d === '[') cls = true; else if (d === ']') cls = false; else if (d === '/' && !cls) break; i++; }
+      if (text[i] === '\n') i--; // not a regex after all: let the main loop see the newline
+      prev = 'x'; continue;
+    }
+    if (c === '{' || c === '(' || c === '[') depth++;
+    else if (c === '}' || c === ')' || c === ']') {
+      depth--;
+      if (c === '}' && stack.length && stack[stack.length - 1] === depth) { stack.pop(); if (skipTemplate()) { stack.push(depth); depth++; } }
+    }
+    // `x!` (TypeScript's non-null mark) ends an expression, unlike a leading `!`
+    prev = /[A-Za-z0-9_$]/.test(c) || (c === '!' && /[x)\]]/.test(prev)) ? 'x' : c;
+  }
+  return out;
+}
+
+const TOP_NAME = [
+  [/^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\*?|class|interface|type|enum|namespace)\s+([\w$]+)/, m => `${m[1]}:${m[2]}`],
+  [/^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])/, m => `var:${m[1]}`],
+  [/^import\b[\s\S]*?from\s*(['"][^'"]+['"])|^import\s*(['"][^'"]+['"])/, m => `import:${m[1] || m[2]}`],
+  [/^export\s*(?:type\s*)?\{[\s\S]*?\}\s*from\s*(['"][^'"]+['"])/, m => `export:${m[1]}`],
+];
+const MEMBER_NAME = /^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|static|readonly|async|override|declare|abstract|accessor)\s+)*(get\s+|set\s+)?\*?\s*(#?[\w$]+|\[[^\]]+\]|'[^']*'|"[^"]*")/;
+const isCodeStart = l => l.trim() && !/^\s*(\/\/|\/\*|\*|\}|\)|\]|\.|\?|:|&&|\|\||\+|,)/.test(l);
+const isLead = l => /^\s*(\/\/|\/\*|\*|@)/.test(l) || !l.trim();
+
+function cut(lines, depths, from, to, depth, indent, keyOf) {
+  // Find piece start lines within [from, to), then pull leading comments/blank lines along.
+  const starts = [];
+  for (let i = from; i < to; i++) {
+    const d = depths[i], l = lines[i];
+    if (d.inside || d.depth !== depth || !isCodeStart(l) || l.length - l.trimStart().length !== indent) continue;
+    let s = i; while (s > from && (starts.length ? s - 1 > starts[starts.length - 1] : true) && isLead(lines[s - 1]) && !depths[s - 1].inside) s--;
+    // a blank line separates: keep only the comment block directly above
+    while (s < i && !lines[s].trim()) s++;
+    starts.push(s);
+  }
+  if (!starts.length || starts[0] !== from) starts.unshift(from);
+  const seen = new Map(), out = [];
+  starts.forEach((s, k) => {
+    const e = k + 1 < starts.length ? starts[k + 1] : to;
+    const text = lines.slice(s, e).join('');
+    const firstCode = lines.slice(s, e).find(isCodeStart)?.trim() ?? '';
+    let key = (k === 0 && !isCodeStart(lines[s]) && s === from && !firstCode) ? '<lead>' : keyOf(firstCode) ?? `text:${text.replace(/\s+/g, ' ').trim()}`;
+    const c = seen.get(key) || 0; seen.set(key, c + 1); if (c) key += `#${c}`;
+    out.push({ key, s, e, text, firstCode });
+  });
+  return out;
+}
+
+export function splitCode(text, file = '') {
+  const lines = text.split(/(?<=\n)/), depths = lineDepths(text, /\.[jt]sx$/.test(file));
+  if (depths[depths.length - 1].depth !== 0 && text.endsWith('\n')) return null; // unbalanced: don't be clever
+  const topKey = l => { for (const [re, f] of TOP_NAME) { const m = l.match(re); if (m) return f(m); } return null; };
+  return cut(lines, depths, 0, lines.length, 0, 0, topKey).map(p => {
+    if (!/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b/.test(p.firstCode)) return { key: p.key, text: p.text };
+    // Class: head line(s) up to the line that opens the body, members, closing line(s).
+    let open = p.s; while (open < p.e && depths[open + 1]?.depth !== 1) open++;
+    let close = p.e - 1; while (close > open && !/^\}/.test(lines[close])) close--;
+    if (close <= open + 1) return { key: p.key, text: p.text };
+    const body = lines.slice(open + 1, close), first = body.find(isCodeStart);
+    if (!first) return { key: p.key, text: p.text };
+    const indent = first.length - first.trimStart().length;
+    const memberKey = l => { const m = l.match(MEMBER_NAME); return m ? `m:${m[1] ? m[1].trim() + ' ' : ''}${m[2]}` : null; };
+    const kids = cut(lines, depths, open + 1, close, 1, indent, memberKey).map(k => ({ key: k.key, text: k.text }));
+    return { key: p.key, head: lines.slice(p.s, open + 1).join(''), kids, tail: lines.slice(close, p.e).join('') };
+  });
+}
+
+// Markdown: one piece per heading section; text before the first heading is its own piece.
+function splitMarkdown(text) {
+  const out = [], seen = new Map(); let cur = { key: '<top>', text: '' }, fence = false;
+  for (const line of text.split(/(?<=\n)/)) {
+    if (/^(```|~~~)/.test(line)) fence = !fence;
+    if (!fence && /^#{1,6} /.test(line)) {
+      out.push(cur);
+      let key = line.trim(); const k = seen.get(key) || 0; seen.set(key, k + 1); if (k) key += `#${k}`;
+      cur = { key, text: '' };
+    }
+    cur.text += line;
+  }
+  out.push(cur);
+  return out;
+}
+
+const render = p => p.text ?? p.head + p.kids.map(render).join('') + p.tail;
+
+// ---------- merging pieces ----------
+
+// Order: follow the side that moved things (if only one did); slot the other side's new
+// pieces in after their nearest earlier neighbour.
+const sameOrder = (x, y) => { const ys = new Set(y.map(p => p.key)), xs = new Set(x.map(p => p.key));
+  const a = x.map(p => p.key).filter(k => ys.has(k)), b = y.map(p => p.key).filter(k => xs.has(k));
+  return a.every((k, i) => k === b[i]); };
+function order(b, o, t) {
+  if (sameOrder(b, o) && !sameOrder(b, t)) [o, t] = [t, o];
+  const res = o.map(p => p.key), have = new Set(res);
+  t.forEach((p, i) => {
+    if (have.has(p.key)) return;
+    let at = -1;
+    for (let j = i - 1; j >= 0 && at < 0; j--) { const ix = res.indexOf(t[j].key); if (ix >= 0) at = ix + 1; }
+    for (let j = i + 1; j < t.length && at < 0; j++) { const ix = res.indexOf(t[j].key); if (ix >= 0) at = ix; } // else: just before its next neighbour
+    if (at < 0) at = res.length;
+    if (at === res.length && res[res.length - 1] === '<end>') at--; // never after the file's end
+    res.splice(at, 0, p.key); have.add(p.key);
+  });
+  return res;
+}
+
+function mergePieces(B, O, T, opts) {
+  const b = new Map(B.map(p => [p.key, p])), o = new Map(O.map(p => [p.key, p])), t = new Map(T.map(p => [p.key, p]));
+  let conflicts = 0; const out = [];
+  for (const key of order(B, O, T)) {
+    const pb = b.get(key), po = o.get(key), pt = t.get(key);
+    const rb = pb && render(pb), ro = po && render(po), rt = pt && render(pt);
+    if (ro === rt) { if (po) out.push(po); continue; }          // same on both sides (or both deleted)
+    if (rb === ro) { if (pt) out.push(pt); continue; }          // only theirs changed / added / deleted
+    if (rb === rt) { if (po) out.push(po); continue; }          // only ours changed / added / deleted
+    if (po && pt && po.kids && pt.kids && (!pb || pb.kids)) {    // both edited one class: go inside it
+      const inner = mergePieces(pb ? pb.kids : [], po.kids, pt.kids, opts);
+      const head = mergeText(pb ? pb.head : '', po.head, pt.head, opts), tail = mergeText(pb ? pb.tail : '', po.tail, pt.tail, opts);
+      conflicts += inner.conflicts + head.conflict + tail.conflict;
+      out.push({ key, head: head.text, kids: inner.pieces, tail: tail.text });
+      continue;
+    }
+    if (!po || !pt) { conflicts++; out.push({ key, text: `<<<<<<< ours\n${ro ?? ''}=======\n${rt ?? ''}>>>>>>> theirs (one side deleted this)\n` }); continue; }
+    const m = mergeText(rb ?? '', ro, rt, opts);
+    conflicts += m.conflict; out.push({ key, text: m.text });
+  }
+  return { pieces: out, conflicts };
+}
+
+// Two edits to the same piece. Prose sections where both sides only added lines keep both.
+function mergeText(base, ours, theirs, opts) {
+  const m = diff3(ours, base, theirs);
+  if (m.conflict && opts.prose) {
+    const keepBoth = m.text.replace(/<<<<<<< .*\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> .*\n/g, '$1$2');
+    if (onlyAdds(base, ours) && onlyAdds(base, theirs)) return { text: keepBoth, conflict: 0 };
+  }
+  return { text: m.text, conflict: m.conflict ? 1 : 0 };
+}
+const onlyAdds = (base, side) => { const s = new Set(side.split('\n')); return base.split('\n').every(l => s.has(l)); };
+
+// ---------- entry point ----------
+
+const CODE = /\.(m?[jt]sx?|cjs)$/, PROSE = /\.(md|markdown|txt)$/i;
+
+// JSON (package.json, tsconfig, settings): merge setting by setting. Two agents adding
+// different dependencies is the classic case git can't handle.
+function mergeJson(base, ours, theirs) {
+  let b, o, t; try { [b, o, t] = [base || '{}', ours, theirs].map(s => JSON.parse(s)); } catch { return null; }
+  let conflict = false;
+  const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const m = (b, o, t) => {
+    if (same(o, t)) return o; if (same(b, o)) return t; if (same(b, t)) return o;
+    if (isObj(o) && isObj(t)) {
+      const bb = isObj(b) ? b : {}, res = {};
+      for (const k of [...new Set([...Object.keys(o), ...Object.keys(t)])]) {
+        const v = m(bb[k], o[k], t[k]); if (v !== undefined) res[k] = v;
+      }
+      return res;
+    }
+    conflict = true; return o;
+  };
+  const r = m(b, o, t);
+  if (conflict) return null;
+  const indent = (ours.match(/\n([ \t]+)"/) || [, '  '])[1];
+  return { text: JSON.stringify(r, null, indent) + (ours.endsWith('\n') ? '\n' : ''), conflict: false, how: 'json' };
+}
+
+export function merge(file, base, ours, theirs) {
+  base ??= ''; // both sides added the file: merge as if it started empty
+  const plain = () => ({ ...lineMerge(ours, base, theirs), how: 'line' });
+  if (/\.json$/i.test(file)) return mergeJson(base, ours, theirs) || plain();
+  let split;
+  if (CODE.test(file)) split = t => splitCode(t, file);
+  else if (PROSE.test(file)) split = splitMarkdown;
+  else return plain();
+  const [B, O, T] = [base, ours, theirs].map(split);
+  if (!B || !O || !T) return plain();
+  const r = mergePieces(B, O, T, { prose: PROSE.test(file) });
+  const text = r.pieces.map(render).join('');
+  // Safety net: well-formed code in, broken brackets out = a bad merge. Don't trust it.
+  if (!r.conflicts && !(CODE.test(file) && !splitCode(text, file))) return { text, conflict: false, how: 'pieces' };
+  // Stuck (e.g. one side split a function the other edited): never do worse than git.
+  const p = plain();
+  return p.conflict && r.conflicts ? { text, conflict: true, how: 'pieces' } : p;
+}

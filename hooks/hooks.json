@@ -1,0 +1,9 @@
+{
+  "description": "Warn when another worktree is changing the same function",
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit",
+        "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/src/cli.mjs\" hook", "timeout": 10 } ] }
+    ]
+  }
+}
