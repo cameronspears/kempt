@@ -142,23 +142,24 @@ const isStale = (wt, file) => {
 };
 
 // What a worktree has changed since it left main, including uncommitted edits.
-function workOf(dir, up) {
+// What a worktree has changed since it left main, including uncommitted edits. With `only`,
+// work out which pieces changed just for those files (the expensive part).
+function workOf(dir, up, only) {
   const g = a => tryGit(['-C', dir, ...a]);
   const base = g(['merge-base', 'HEAD', up]); if (!base) return null;
-  const files = (g(['diff', '--name-only', base]) || '').split('\n').filter(Boolean)
-    .concat((g(['ls-files', '--others', '--exclude-standard']) || '').split('\n').filter(Boolean));
+  const files = new Set((g(['diff', '--name-only', base]) || '').split('\n').filter(Boolean)
+    .concat((g(['ls-files', '--others', '--exclude-standard']) || '').split('\n').filter(Boolean)));
   const res = {};
-  for (const f of new Set(files)) {
+  for (const f of files) {
+    if (only && !only.has(f)) { res[f] = null; continue; }
     const before = g(['show', `${base}:${f}`]);
     let after = null; try { after = readFileSync(join(dir, f), 'utf8'); } catch {}
     res[f] = changedPieces(f, before, after);
   }
   return { base, files: res };
 }
-
-// ---------- status: where am I, and who else is touching what I'm touching ----------
 function status() {
-  const up = upstream(); tryGit(['fetch', '-q']);
+  const up = upstream(); // no fetch here: status should be instant (sync fetches)
   const here = resolve(git(['rev-parse', '--show-toplevel']));
   const [behind, ahead] = (tryGit(['rev-list', '--left-right', '--count', `${up}...HEAD`]) || '0 0').split(/\s+/).map(Number);
   const mine = workOf(here, up) || { files: {} };
@@ -170,13 +171,15 @@ function status() {
   };
   // Other agents = other worktrees of this repo with work not yet on main.
   const wts = git(['worktree', 'list', '--porcelain']).split('\n').filter(l => l.startsWith('worktree ')).map(l => resolve(l.slice(9)));
+  const mineSet = new Set(Object.keys(mine.files));
   for (const wt of wts) {
+    if (!mineSet.size) break; // nothing of mine to collide with
     if (wt === here || !existsSync(wt)) continue;
-    const theirs = workOf(wt, up); if (!theirs) continue;
-    const tf = Object.keys(theirs.files); if (!tf.length) continue;
+    const theirs = workOf(wt, up, mineSet); if (!theirs) continue; // pieces only for files we share
+    const tf = Object.keys(theirs.files).filter(f => mineSet.has(f)); if (!tf.length) continue;
     if (tf.every(f => isStale(wt, f))) { s.abandoned = (s.abandoned || 0) + 1; continue; }
     for (const [f, pieces] of Object.entries(theirs.files)) {
-      if (!mine.files[f]) continue;
+      if (!mine.files[f] || !pieces) continue;
       const both = mine.files[f].filter(p => pieces.includes(p) || p.startsWith('(') || pieces.some(q => q.startsWith('(')));
       s.overlaps.push({ file: f, worktree: wt, branch: tryGit(['-C', wt, 'branch', '--show-current']), sameParts: both, risk: both.length ? 'same part: check before landing' : 'same file, different parts: will merge cleanly' });
     }
