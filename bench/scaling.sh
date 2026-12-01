@@ -11,7 +11,7 @@ for n in $SIZES; do
   for arm in plain weft weft plain; do
     line=$(AGENTS=$n "$HERE/bench/live-big.sh" "$WORK/run-$n-$arm" "$arm" "$SRC" "$MODEL" 0.8 2>&1 | tail -1)
     if echo "$line" | grep -q '"arm"'; then
-      echo "$line" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); r.weft='$VERSION'; r.at=new Date().toISOString(); console.log(JSON.stringify(r))" >> "$OUT"
+      echo "$line" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); r.weft='$VERSION'; r.at=new Date().toISOString(); for (const p of r.per || []) if (p.said) p.said = p.said.replace(/\/(private|Users|var|tmp|home)\/\S*/g, '<path>'); /* no local paths in public results */ console.log(JSON.stringify(r))" >> "$OUT"
       echo "$n $arm: $line"
     else echo "$n $arm: FAILED: $line" >&2; fi
     rm -rf "$WORK/run-$n-$arm"

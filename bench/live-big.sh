@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bigger live trial: up to 36 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
+# Bigger live trial: up to 48 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
 # project (one ~7,700-line file everyone touches). Plain git vs weft. Read-only on the source.
 # Usage: bench/live-big.sh <workdir> <plain|weft> <source-repo> [model] [budget-per-agent-usd]
 # The source repo must have node_modules installed and `npx tsc --noEmit` passing.
@@ -63,6 +63,18 @@ T=(
   'In src/game.ts, add the line: export const ARENA = 7; on its own line directly after the last import line at the top of the file.'
   'At the end of CLAUDE.md, add a new line: '\''Agent Q: small steps, often.'\'''
   'At the end of README.md, add this exact line: '\''Second parallel note: still in parallel.'\'''
+  'In src/audio.ts, add a method audioName(): string to the Audio class that returns '\''audio'\''. Put it directly above the tick method.'
+  'In src/audio.ts, add a method audioVersion(): number to the Audio class that returns 1. Put it directly above the tick method.'
+  'In src/build.ts, add a method queueName(): string to the Production class that returns '\''production'\''. Put it directly above the tick method.'
+  'In src/build.ts, add a method queueVersion(): number to the Production class that returns 1. Put it directly above the tick method.'
+  'Rename the Game method costOf to priceOf everywhere in src/ (its definition and every call, in every file).'
+  'In src/game.ts, add a method cheapest(team: number): number to the Game class that returns this.costOf('\''rifleman'\'', team). Put it directly above the placeAt method (and its comment).'
+  'Rename the Game method alive to isAlive everywhere in src/ (its definition and every call, in every file).'
+  'In src/game.ts, add a method aliveCount(): number to the Game class that returns this.units.filter((u) => this.alive(u)).length. Put it directly above the placeAt method (and its comment).'
+  'In TENETS.md, add the line '\''- Agent R: quiet until it matters.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'In TENETS.md, add the line '\''- Agent S: every unit earns its place.'\'' as the last item of the list under '\''## The tenets'\'' (before the next heading).'
+  'At the end of CLAUDE.md, add a new line: '\''Agent T: leave it better.'\'''
+  'At the end of README.md, add this exact line: '\''Third parallel note: many hands.'\'''
 )
 C=(
   'grep -q '\''unitsOf('\'' src/game.ts'
@@ -101,6 +113,18 @@ C=(
   'grep -q '\''ARENA'\'' src/game.ts'
   'grep -q '\''Agent Q:'\'' CLAUDE.md'
   'grep -q '\''Second parallel note:'\'' README.md'
+  'grep -q '\''audioName('\'' src/audio.ts'
+  'grep -q '\''audioVersion('\'' src/audio.ts'
+  'grep -q '\''queueName('\'' src/build.ts'
+  'grep -q '\''queueVersion('\'' src/build.ts'
+  'grep -q '\''priceOf('\'' src/game.ts && ! grep -rqE '\''[.]costOf[(]|^  costOf[(]'\'' src'
+  'grep -q '\''cheapest('\'' src/game.ts'
+  'grep -q '\''isAlive('\'' src/game.ts && ! grep -rqE '\''[.]alive[(]|^  alive[(]'\'' src'
+  'grep -q '\''aliveCount('\'' src/game.ts'
+  'grep -q '\''Agent R:'\'' TENETS.md'
+  'grep -q '\''Agent S:'\'' TENETS.md'
+  'grep -q '\''Agent T:'\'' CLAUDE.md'
+  'grep -q '\''Third parallel note:'\'' README.md'
 )
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
@@ -142,4 +166,5 @@ for ((i = 0; i < N; i++)); do if bash -c "${C[$i]}" 2>/dev/null; then done_=$((d
 node -e "
 const fs=require('fs'); let cost=0, turns=0, ok=0, errs=[], worst=0;
 for (let i=0;i<$N;i++){ try{ const r=JSON.parse(fs.readFileSync('$W/result-'+i+'.json','utf8')); cost+=r.total_cost_usd||0; turns+=r.num_turns||0; worst=Math.max(worst,r.num_turns||0); if(!r.is_error) ok++; else errs.push(i+':'+(r.subtype||'error')); }catch(e){ errs.push(i+':no result'); } }
-console.log(JSON.stringify({ arm:'$ARM', agents:$N, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of $N', missing:'$missing'.trim(), agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"
+const per=[]; for (let i=0;i<$N;i++){ try{ const r=JSON.parse(fs.readFileSync('$W/result-'+i+'.json','utf8')); per.push({ i, turns:r.num_turns, cost:+(r.total_cost_usd||0).toFixed(3), ms:r.duration_ms, said:String(r.result||'').replace(/\\s+/g,' ').slice(0,280) }); }catch(e){ per.push({ i, error:true }); } }
+console.log(JSON.stringify({ arm:'$ARM', agents:$N, per, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of $N', missing:'$missing'.trim(), agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"
