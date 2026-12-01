@@ -27,6 +27,6 @@ for ((i = 0; i < N; i++)); do ( cd "../a$i" && node "$CLI" land > "../land-$i.js
 end=$(python3 -c 'import time; print(time.time())')
 ok=$(grep -l '"ok": true' ../land-*.json | wc -l | tr -d ' ')
 onmain=$(git show main:game.ts | grep -c '// agent ')
-batches=$(cat ../land-*.json | grep -o '"landedTogether": [0-9]*' | sort | uniq -c | tr '\n' ';')
+batches=$(cat ../land-*.json | grep -o '"landedTogether": [0-9]*' | grep -o '[0-9]*$' | sort -n | uniq -c | awk '{printf "%s%s x%s", (NR > 1 ? ", " : ""), $2, $1}')
 secs=$(python3 -c "print(round($end - $start, 1))")
 echo "{\"n\": $N, \"seconds\": $secs, \"landed\": $ok, \"changesOnMain\": $onmain, \"batches\": \"$batches\"}"

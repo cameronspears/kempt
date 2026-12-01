@@ -1,0 +1,4 @@
+[
+ { "project": "TypeScript game (one 7,700-line file)", "tried": 180, "renamed": 178, "undone": 2, "broken": 0 },
+ { "project": "React app (1,900 files, type check already failing)", "tried": 40, "renamed": 40, "undone": 0, "broken": 0 }
+]
