@@ -96,3 +96,25 @@ export function combineSeparate(ro, rb, rt) {
   return out;
 }
 
+// Two renames on one line: each side only swapped whole names (identifier -> identifier), at
+// different places on the line. Apply both. Anything else on the line (a new comment, a changed
+// value, an added argument) is not this shape, and stays a conflict.
+const TOKENS = /[A-Za-z_$][\w$]*|\s+|[^\sA-Za-z_$]/g, NAME = /^[A-Za-z_$][\w$]*$/;
+export function combineRenames(ro, rb, rt) {
+  if (ro.length !== rb.length || rt.length !== rb.length || !rb.length) return null;
+  const out = [];
+  for (let i = 0; i < rb.length; i++) {
+    const b = rb[i].match(TOKENS) || [], o = ro[i].match(TOKENS) || [], t = rt[i].match(TOKENS) || [];
+    if (o.length !== b.length || t.length !== b.length) return null;
+    const line = [];
+    for (let k = 0; k < b.length; k++) {
+      const co = o[k] !== b[k], ct = t[k] !== b[k];
+      if (co && ct && o[k] !== t[k]) return null;                       // both changed the same spot
+      if ((co || ct) && !(NAME.test(b[k]) && NAME.test(co ? o[k] : t[k]))) return null; // not a name swap
+      line.push(co ? o[k] : ct ? t[k] : b[k]);
+    }
+    out.push(line.join(''));
+  }
+  return out;
+}
+

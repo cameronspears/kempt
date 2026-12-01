@@ -63,8 +63,14 @@ function shapeChanges(repo, from, to) {
 const uses = (lines, name, call) => lines.some(l => { const s = stripStrings(l); return call ? new RegExp(`(^|[^\\w$])${name.replace('$', '\\$')}\\s*\\(`).test(s) : new RegExp(`(^|[^\\w$])${name.replace('$', '\\$')}([^\\w$]|$)`).test(s); });
 
 // base: where my branch started. mine: my branch tip. main: what I'm landing onto.
+// Fast path: these problems need a definition removed, renamed or re-shaped on one side. If
+// neither side's diff touches a line that defines something, there is nothing to find.
+const DEF = /^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{/m;
+const touchesDefs = (repo, a, b) => DEF.test((git(repo, ['diff', '-U0', '--no-color', a, b, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs']) || '').split('\n').filter(l => l.startsWith('-') && !l.startsWith('---')).join('\n'));
+
 export function breaksTogether(repo, base, mine, main) {
   const problems = [];
+  if (!touchesDefs(repo, base, mine) && !touchesDefs(repo, base, main)) return problems;
   const theirs = shapeChanges(repo, base, main), ours = shapeChanges(repo, base, mine);
   const myNew = addedLines(repo, base, mine), theirNew = addedLines(repo, base, main);
   for (const n of theirs.removed) if (uses(myNew, n)) problems.push(ours.edited.has(n)

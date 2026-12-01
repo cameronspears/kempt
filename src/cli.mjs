@@ -3,7 +3,7 @@
 // Agents keep using plain git; `setup` makes git's own merges, rebases and pulls use the
 // code-aware merger. The other commands answer the questions agents keep asking git.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, appendFileSync, statSync, cpSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, appendFileSync, statSync, cpSync, rmSync, renameSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -250,9 +250,7 @@ function diary() {
   out({ merges: lines.length, solvedByAg: done.length, stuck: lines.filter(l => l.conflict).length, recent: lines.slice(-15) });
 }
 
-// ---------- land: one agent at a time, checked, onto main ----------
-// Lock -> catch up with main -> "breaks together" check -> project checks -> move main
-// (only if nobody moved it meanwhile) -> unlock. Main never gets a combination nobody tested.
+// ---------- land: checked, onto main, in batches ----------
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 function lock(file, who, waitMs) {
   const until = Date.now() + waitMs;
@@ -263,57 +261,104 @@ function lock(file, who, waitMs) {
       let held; try { held = JSON.parse(readFileSync(file, 'utf8')); } catch { held = {}; }
       if (held.pid && !alive(held.pid)) { try { unlinkSync(file); } catch {} continue; } // its owner died
       if (Date.now() > until) return held;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      sleep(300);
     }
   }
 }
 
+// Landing in batches (like a merge queue, but local): every agent that runs `weft land` joins
+// a queue. Whoever gets the lock lands everyone waiting at once: stack each branch on main in
+// turn (code-aware merge, breaks-together check, rename carry), run the checks once, move main
+// once. If the batch fails its checks, it falls back to one at a time so one bad change can't
+// block the rest. Queue time stops growing with the number of agents.
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const qdir = () => join(git(['rev-parse', '--git-common-dir']), 'weft-queue');
+const qfile = b => join(qdir(), b.replace(/[^\w.-]/g, '_') + '.json');
+const qread = b => { try { return JSON.parse(readFileSync(qfile(b), 'utf8')); } catch { return null; } };
+const qwrite = e => { mkdirSync(qdir(), { recursive: true }); const f = qfile(e.branch), t = f + '.' + process.pid; writeFileSync(t, JSON.stringify(e)); renameSync(t, f); };
+const qall = () => { try { return readdirSync(qdir()).filter(f => f.endsWith('.json')).map(f => { try { return JSON.parse(readFileSync(join(qdir(), f), 'utf8')); } catch { return null; } }).filter(Boolean); } catch { return []; } };
+
 function land(args) {
-  const anyway = args.includes('--anyway');
-  const m = mainBranch(), branch = tryGit(['branch', '--show-current']);
+  const anyway = args.includes('--anyway'), m = mainBranch(), branch = tryGit(['branch', '--show-current']);
   if (!branch || branch === m) die(`land from your own branch, not ${branch || 'a detached HEAD'}`);
   if (git(['status', '--porcelain', '--untracked-files=no'])) die('you have uncommitted changes: commit them first (weft commit -m "...")');
   const lockFile = join(git(['rev-parse', '--git-common-dir']), 'weft-land.lock');
-  const got = lock(lockFile, branch, 10 * 60e3);
-  if (got !== true) die(`another agent (${got.who}) has been landing for over 10 minutes; try again later`);
-  const report = { branch, onto: m, steps: [] }, step = (name, ok, more) => report.steps.push({ step: name, ok, ...more });
+  qwrite({ branch, head: git(['rev-parse', 'HEAD']), at: Date.now(), pid: process.pid, status: 'waiting', anyway });
+  const until = Date.now() + 10 * 60e3;
+  for (;;) { // wait for my turn, unless a leader lands (or refuses) me first
+    const e = qread(branch); if (e && e.status !== 'waiting') return settle(e, m, args);
+    if (lock(lockFile, branch, 0) === true) break;
+    if (Date.now() > until) die('the landing queue has been busy for over 10 minutes; try again later');
+    sleep(250);
+  }
   try {
-    const before = git(['rev-parse', m]);
-    // 1. catch up (uses the code-aware merger via git if `weft setup` ran)
-    const base = git(['merge-base', 'HEAD', m]), mineBefore = git(['rev-parse', 'HEAD']);
-    if (base !== before) {
-      try { git(['rebase', m], { env: { ...process.env, GIT_EDITOR: 'true' } }); step('catch up with main', true); }
-      catch { tryGit(['rebase', '--abort']); step('catch up with main', false, { why: 'same lines changed on both sides', next: 'run: weft sync   (it shows exactly where)' }); return finish(report, 1); }
-    } else step('catch up with main', true, { note: 'already up to date' });
-    // 2. passes alone, breaks together?
-    let problems = breaksTogether('.', base, mineBefore, before);
-    // An exact rename meeting the other side's new code is mechanical: carry it over, then let the checks judge.
-    if (problems.length && problems.every(p => p.fix)) {
-      const n = carryRenames('.', base, before, problems.map(p => p.fix));
-      if (n && tryGit(['commit', '-q', '-am', `weft: carry renames into new code (${problems.map(p => `${p.fix.from} → ${p.fix.to}`).join(', ')})`]) !== null) {
-        step('carry renames', true, { renames: problems.map(p => `${p.fix.from} → ${p.fix.to}`), linesChanged: n }); problems = [];
+    const e = qread(branch); if (e && e.status !== 'waiting') return settle(e, m, args);
+    const batch = qall().filter(x => x.status === 'waiting' && alive(x.pid)).sort((x, y) => x.at - y.at);
+    leadBatch(batch, m, branch);
+    return settle(qread(branch), m, args);
+  } finally { try { unlinkSync(lockFile); } catch {} }
+}
+
+// I hold the lock: land the whole batch, working in my own (clean) worktree so the project's
+// installed packages are there for the checks. My branch is restored afterwards.
+function leadBatch(batch, m, myBranch) {
+  const check = tryGit(['config', 'weft.check']) || autoCheck();
+  const ed = { env: { ...process.env, GIT_EDITOR: 'true' } };
+  const runCheck = () => { if (!check) return { ok: true }; try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); return { ok: true }; } catch (e) { return { ok: false, output: String((e.stdout || '') + (e.stderr || '')).slice(-3000) }; } };
+  // stack entries on the current main; returns the ones that went on cleanly
+  const stack = entries => {
+    const start = git(['rev-parse', m]), on = [];
+    git(['checkout', '-q', '--detach', start]);
+    for (const e of entries) {
+      const save = git(['rev-parse', 'HEAD']), base = git(['merge-base', e.head, start]);
+      const commits = git(['rev-list', '--reverse', '--no-merges', e.head, `^${start}`]).split('\n').filter(Boolean);
+      try { for (const c of commits) git(['cherry-pick', '--allow-empty', '--keep-redundant-commits', c], ed); }
+      catch { tryGit(['cherry-pick', '--abort']); git(['reset', '-q', '--hard', save]); qwrite({ ...e, status: 'refused', steps: [{ step: 'catch up with main', ok: false, why: 'same lines changed on both sides' }], next: 'run: weft sync   (it shows exactly where), then weft land' }); continue; }
+      let problems = breaksTogether('.', base, e.head, save), carried = [];
+      if (problems.length && problems.every(p => p.fix)) {
+        const n = carryRenames('.', base, save, problems.map(p => p.fix));
+        if (n && tryGit(['commit', '-q', '-am', `weft: carry renames into new code (${problems.map(p => `${p.fix.from} → ${p.fix.to}`).join(', ')})`]) !== null) { carried = problems.map(p => `${p.fix.from} → ${p.fix.to}`); problems = []; }
+      }
+      if (problems.length && !e.anyway) { git(['reset', '-q', '--hard', save]); qwrite({ ...e, status: 'refused', steps: [{ step: 'breaks-together check', ok: false, problems }], next: 'fix these (run weft sync first to get main\'s changes), commit, and land again; or `weft land --anyway` if they are false alarms' }); continue; }
+      on.push({ e, carried });
+    }
+    return { start, on };
+  };
+  const moveMain = (tip, before) => {
+    const where = git(['worktree', 'list', '--porcelain']).split('\n\n').find(b => b.includes(`branch refs/heads/${m}`));
+    if (where) git(['-C', where.match(/^worktree (.*)$/m)[1], 'merge', '--ff-only', '-q', tip]);
+    else git(['update-ref', `refs/heads/${m}`, tip, before]);
+  };
+  const landed = (r, size) => { const tip = git(['rev-parse', 'HEAD']); moveMain(tip, r.start);
+    for (const { e, carried } of r.on) qwrite({ ...e, status: 'landed', main: tip, batch: size, steps: [{ step: 'catch up with main', ok: true }, ...(carried.length ? [{ step: 'carry renames', ok: true, renames: carried }] : []), { step: 'breaks-together check', ok: true }, { step: check ? `checks: ${check}` : 'checks', ok: true, ...(check ? {} : { note: 'none set (git config weft.check "npm test")' }) }, { step: 'move main', ok: true, main: tip.slice(0, 8), landedTogether: size }] }); };
+  try {
+    const r = stack(batch);
+    if (r.on.length) {
+      const c = runCheck();
+      if (c.ok) landed(r, r.on.length);
+      else if (r.on.length === 1) qwrite({ ...r.on[0].e, status: 'refused', steps: [{ step: `checks: ${check}`, ok: false, output: c.output }], next: 'the combined code fails the checks: run weft sync, fix, commit, land again' });
+      else for (const one of r.on) { // the batch failed: find the culprit by landing one at a time
+        const r1 = stack([one.e]); if (!r1.on.length) continue;
+        const c1 = runCheck();
+        if (c1.ok) landed(r1, 1); else qwrite({ ...one.e, status: 'refused', steps: [{ step: `checks: ${check}`, ok: false, output: c1.output }], next: 'the combined code fails the checks: run weft sync, fix, commit, land again' });
       }
     }
-    step('breaks-together check', !problems.length, problems.length ? { problems } : {});
-    if (problems.length && !anyway) { report.next = 'fix these (your branch is now on top of main), commit, and land again; or `weft land --anyway` if they are false alarms'; return finish(report, 1); }
-    // 3. the project's own checks on the combined code
-    const check = tryGit(['config', 'weft.check']) || autoCheck();
-    if (check) {
-      try { execFileSync('sh', ['-c', check], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30 * 60e3 }); step(`checks: ${check}`, true); }
-      catch (e) { step(`checks: ${check}`, false, { output: String((e.stdout || '') + (e.stderr || '')).slice(-3000) }); report.next = 'the combined code fails the checks: fix, commit, land again'; return finish(report, 1); }
-    } else step('checks', true, { note: 'none set (git config weft.check "npm test")' });
-    // 4. move main forward, only if it's still where we found it
-    const tip = git(['rev-parse', 'HEAD']);
-    const where = git(['worktree', 'list', '--porcelain']).split('\n\n').find(b => b.includes(`branch refs/heads/${m}`));
-    if (where) { // main is checked out somewhere: fast-forward that checkout, so its files follow
-      const dir = where.match(/^worktree (.*)$/m)[1];
-      try { git(['-C', dir, 'merge', '--ff-only', '-q', tip]); }
-      catch { step('move main', false, { why: `the checkout of ${m} at ${dir} has local edits in the way` }); return finish(report, 1); }
-    } else git(['update-ref', `refs/heads/${m}`, tip, before]);
-    step('move main', true, { main: tip.slice(0, 8), commits: Number(git(['rev-list', '--count', `${before}..${tip}`])) });
-    if (args.includes('--push')) { try { git(['push', '-q', 'origin', `${m}`]); step('push', true); } catch (e) { step('push', false, { output: String(e.stderr).slice(-1000) }); } }
+  } finally {
+    tryGit(['cherry-pick', '--abort']); tryGit(['reset', '-q', '--hard']); git(['checkout', '-q', myBranch]);
+  }
+}
+
+// Report how my entry went; if it landed, bring my branch level with main.
+function settle(e, m, args) {
+  const report = { branch: e.branch, onto: m, steps: e.steps || [] };
+  if (e.next) report.next = e.next;
+  try { unlinkSync(qfile(e.branch)); } catch {}
+  if (e.status === 'landed') {
+    tryGit(['reset', '-q', '--keep', m]); // my work is on main now
+    if (args.includes('--push')) { try { git(['push', '-q', 'origin', m]); report.steps.push({ step: 'push', ok: true }); } catch (err) { report.steps.push({ step: 'push', ok: false, output: String(err.stderr).slice(-1000) }); } }
     return finish(report, 0);
-  } finally { try { unlinkSync(lockFile); } catch {} }
+  }
+  return finish(report, 1);
 }
 // No check set? Use the project's own quick check if package.json has one (not the full test suite).
 function autoCheck() {

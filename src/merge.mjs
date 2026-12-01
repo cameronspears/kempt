@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { diff3, combineSeparate } from './diff3.mjs';
+import { diff3, combineSeparate, combineRenames } from './diff3.mjs';
 import { join } from 'node:path';
 
 const tmp = mkdtempSync(join(tmpdir(), 'merge-'));
@@ -308,7 +308,8 @@ function keepBothAdds(ours, base, theirs, kind, file) {
   let how = 'both-added';
   const r = diff3(ours, base, theirs, undefined, (ro, rb, rt) => {
     if (!rb.length) return whole(ro) && whole(rt) ? [...ro, ...rt] : null; // truly nothing replaced, not even a blank line
-    const c = combineSeparate(ro, rb, rt); if (c) how = 'separate-lines'; return c; // neighbours: different lines changed
+    const c = combineSeparate(ro, rb, rt); if (c) { how = 'separate-lines'; return c; } // neighbours: different lines changed
+    const n = kind === 'code' && combineRenames(ro, rb, rt); if (n) how = 'renames'; return n || null; // two renames on one line
   });
   if (r.conflict) return null;
   if ((kind === 'code' && !splitCode(r.text, file)) || (kind === 'css' && !splitCss(r.text))) return null; // brackets must still balance
