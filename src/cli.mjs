@@ -20,7 +20,10 @@ const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 
 const FILES = ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.md', '*.json', '*.css', '*.scss'];
 const mainBranch = () => ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])) || die('no main or master branch');
-const upstream = () => { const m = mainBranch(); return tryGit(['rev-parse', '-q', '--verify', `origin/${m}`]) ? `origin/${m}` : m; };
+// What to catch up with: local main (where weft land puts work), unless the remote's main is ahead of it.
+const upstream = () => { const m = mainBranch(), o = `origin/${m}`;
+  if (!tryGit(['rev-parse', '-q', '--verify', o])) return m;
+  return tryGit(['merge-base', '--is-ancestor', o, m]) !== null ? m : tryGit(['merge-base', '--is-ancestor', m, o]) !== null ? o : m; };
 
 // ---------- setup: plug the merger into git (this clone only, nothing committed) ----------
 function setup() {
@@ -188,7 +191,14 @@ function sync() {
   const before = git(['rev-parse', 'HEAD']), base = git(['merge-base', 'HEAD', up]);
   try {
     git(['rebase', '--no-autosquash', up], { env: { ...process.env, GIT_EDITOR: 'true' } });
-    out({ ok: true, onTopOf: up, note: before === git(['rev-parse', 'HEAD']) ? 'already up to date' : `rebased onto ${up}` });
+    // Exact renames meeting the other side's new code get carried here too, not only at landing.
+    const res = { ok: true, onTopOf: up, note: before === git(['rev-parse', 'HEAD']) ? 'already up to date' : `rebased onto ${up}` };
+    const mainTip = git(['rev-parse', up]), problems = base === mainTip ? [] : breaksTogether('.', base, before, mainTip);
+    const fixes = problems.filter(p => p.fix);
+    if (fixes.length && carryRenames('.', base, mainTip, fixes.map(p => p.fix)) && tryGit(['commit', '-q', '-am', `weft: carry renames into new code (${fixes.map(p => `${p.fix.from} → ${p.fix.to}`).join(', ')})`]) !== null) res.carried = fixes.map(p => `${p.fix.from} → ${p.fix.to}`);
+    const rest = problems.filter(p => !p.fix);
+    if (rest.length) { res.heads_up = rest.map(p => p.detail); res.next = 'fix these before landing (weft land will refuse them otherwise)'; }
+    out(res);
   } catch {
     const files = (tryGit(['diff', '--name-only', '--diff-filter=U']) || '').split('\n').filter(Boolean);
     const where = files.map(f => {
@@ -253,7 +263,7 @@ function hook() {
   process.chdir(top);
   if (!tryGit(['config', 'merge.weft.driver'])) return; // weft is off for this repo: say nothing
   const m = ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])); if (!m) return; // never get in the way
-  const rel = file.slice(resolve(top).length + 1), up = tryGit(['rev-parse', '-q', '--verify', `origin/${m}`]) ? `origin/${m}` : m;
+  const rel = file.slice(resolve(top).length + 1), up = upstream();
   let current = null; try { current = readFileSync(file, 'utf8'); } catch {}
   const old = input.tool_input.old_string ?? input.tool_input.edits?.[0]?.old_string;
   const mine = old ? pieceAt(rel, current, old) : null; // Write = whole file

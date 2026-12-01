@@ -7,11 +7,13 @@ You give five coding agents five tasks. Each works in its own worktree. Then the
 weft fixes the whole loop, not just the merge:
 
 ```
- warn before editing  →  merge by function  →  catch "breaks together"  →  land one at a time
-   (Claude Code hook)      (git merge driver)      (before main sees it)      (checked, atomic)
+ warn before editing  →  rename safely  →  merge by function  →  catch "breaks together"  →  land in batches
+  (Claude Code hook)    (weft rename)    (git merge driver)       (before main sees it)     (local merge queue)
 ```
 
-It's plain git underneath. Agents keep using the git commands they already know; weft makes them work when many agents share a repo. No server, no account, no dependencies: about 750 lines of JavaScript.
+**Twenty-four real Claude Code agents, one real TypeScript project, all at once:** every task landed either way, but with weft the agents needed 72% fewer turns and cost 40% less. Agents still untangle git by hand without it; weft takes that work away. ([results](#results))
+
+It's plain git underneath. Agents keep using the git commands they already know; weft makes them work when many agents share a repo. No server, no account, no dependencies: about 1,300 lines of JavaScript. One command sets it up, one command takes it out.
 
 ---
 
@@ -180,14 +182,16 @@ The first weft rounds here (29 s, $1.67, 94 turns) showed where agents still los
 
 **Twenty-four agents.** The same project with twice the tasks: four agents adding code at the same two spots of the big class, two more adding to another class, three renames (one of a name that's also an everyday word all over the comments) each paired with an agent that starts calling the old name, four agents appending to the same list, and so on.
 
-| Average per round, 24 agents | plain git (2 rounds) | weft (2 rounds) |
+| Average per round, 24 agents | plain git (3 rounds) | weft with `weft rename` (2 rounds) |
 |---|---|---|
 | Tasks on main, type check passing | 24 of 24 | 24 of 24 |
-| Wall time | 58.5 s | **45 s** |
-| Cost | $5.00 | **$3.18** |
-| Agent turns | 422 | **170** |
+| Agent turns | 389 | **110** |
+| Cost | $4.74 | **$2.82** |
+| Wall time | 57–86 s | 57–89 s |
 
-Turns saved grow with the number of agents: 48% at 6, 57% at 12, 60% at 24. Each trial round also turned up something to fix, fixed before the rounds above: a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it.
+Wall time at this size is dominated by the machine (24 agents and their type checks on one laptop) and swung by 30 s between identical runs, so it doesn't settle anything here. Turns and cost don't depend on machine load.
+
+Turns saved grow with the number of agents: 48% at 6, 57% at 12, 72% at 24. Each trial round also turned up something to fix, fixed before the rounds above: a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it.
 
 Few rounds on one project: treat the exact numbers as indicative, not as a guarantee.
 
