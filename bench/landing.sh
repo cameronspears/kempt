@@ -16,3 +16,4 @@ for n in $SIZES; do
   printf ' { "n": %s, "single": %s, "batch": %s }' "$n" "$s" "$b" >> "$WORK/landing.json"; echo "$n agents: one at a time $s s, batches $b s"
 done
 printf '\n]\n' >> "$WORK/landing.json"; mkdir -p "$HERE/bench/results"; cp "$WORK/landing.json" "$HERE/bench/results/landing.json"
+node "$HERE/bench/measured.mjs" landing.json

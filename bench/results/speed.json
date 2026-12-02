@@ -1,0 +1,12 @@
+{
+ "about": "Best of the repeat runs of bench/speed.mjs: 24 agents in worktrees of a 7,700-line TypeScript file. The Node columns were measured together in one run, the Go columns together in a later one.",
+ "columns": ["Before (Node)", "Faster Node", "Go", "Go, tuned"],
+ "rows": [
+  { "command": "`weft status`", "values": ["2.5 s", "98 ms", "44 ms", "23 ms"] },
+  { "command": "Edit hook (before every edit)", "values": ["222 ms", "59 ms", "17 ms", "7 ms"] },
+  { "command": "`weft rename --dry-run`", "values": ["160 ms", "139 ms", "22 ms", "17 ms"] },
+  { "command": "Merge, one file git can't do", "values": ["88 ms", "68 ms", "17 ms", "7.5 ms"] },
+  { "command": "`weft sync` (already up to date)", "values": ["173 ms", "64 ms", "32 ms", "11 ms"] },
+  { "command": "24 agents run `weft land` at once", "values": ["26 s", "9.3 s", "1.7 s", "1.5 s"] }
+ ]
+}

@@ -1,0 +1,57 @@
+# How weft works
+
+[← Back to the README](../README.md)
+
+## The problem
+
+The usual way to run agents in parallel is to give each one its own copy of the repo (a git *worktree*) and a task. The trouble starts when they all try to put their work into main. Git was built for a few people merging a few times a day. With many agents, it fails in three ways:
+
+1. **It stops when it shouldn't.** Git compares files line by line. If two agents each add a new, unrelated function in the same spot, git calls it a conflict and stops.
+2. **It doesn't stop when it should.** If one agent renames a function while another adds a new call to the old name, both changes merge without a conflict, and main no longer works.
+3. **The untangling costs you.** Agents can sort conflicts out themselves: rebase, fix, re-run the checks, try again. Every step is a turn, and every turn costs time and money. Renames are worst: agents do them by hand, one call site at a time.
+
+## Each step, in git terms
+
+| Step | What runs | Who starts it |
+|---|---|---|
+| 1. Warn | a Claude Code hook before every edit | automatic |
+| 2. Rename | `weft rename old new` | the agent |
+| 3. Combine | a git merge driver, used by every `merge`, `rebase`, `pull` and `cherry-pick` | automatic |
+| 4. Check | part of `weft land` (and `weft sync`) | the agent |
+| 5. Land | `weft land`: a merge queue on your own machine | the agent |
+
+**Combine: by function, git first.** weft is a [git merge driver](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver) for `*.ts *.tsx *.js *.jsx *.mjs *.cjs *.css *.scss *.md *.json`. Git's own merge runs first, straight from the shell, so most merges never start weft at all. Only where git stops does weft try resolutions it can check: complete blocks added at the same spot (keep both), separate edits to neighbouring lines (apply both), renames of different names on one line (apply both), and merging by named piece (functions, classes, each method, CSS rules, Markdown sections, JSON settings). A result is only used if every piece keeps its order and the brackets balance. Otherwise it stops, with function-sized conflicts. If weft itself crashes, git's plain merge takes over.
+
+**Check: "passes alone, breaks together".** Before main moves, weft compares what main changed with what your branch changed: a removed or renamed name your new code still uses, a changed signature you call, a function main deleted that you edited. An exact rename meeting the other side's new code is carried over automatically. Anything else is refused with a plain explanation. Then your own checks run on the combined code (`git config weft.check "npm test"`, or your `check`, `typecheck` or `lint` script). If main already fails that check, the bar is "no new errors".
+
+**Land: in batches.** Every agent says it's coming as soon as it runs `weft land`. Whoever holds the lock waits for those on their way (at most 2 seconds), then lands everyone waiting: stacks each branch, runs the checks once, and moves main once (only if nobody moved it meanwhile). A failing batch falls back to one at a time, so one bad change can't block the rest.
+
+**Rename: only real uses.** `weft rename` works out what a name is (a method of one class, or a top-level function, class, type or constant) and changes only real uses of it: not strings, comments, JSX text, or a same-named field on another object. It follows imports, re-exports, path aliases and whole-module imports. When unsure it refuses and suggests the exact command. Afterwards it runs your check. Where the type checker points at a spot weft got wrong, it fixes that spot and checks again; otherwise every file goes back exactly as it was.
+
+**Warn: before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
+
+## Fast because it rarely asks git
+
+weft is a compiled Go program and starts in a few milliseconds, which matters for a hook that runs before every edit (<!--n:speed.hook-->7 ms<!--/n--> with 24 agents). Each git call costs 3 to 4 ms just to start, more than the work weft usually asks of it. So weft:
+
+- reads git's small files (branch tips, the worktree list) directly;
+- starts the git calls it does need side by side, and fetches many file versions through one process;
+- remembers answers in `.git/weft-cache.json` until the file or branch they came from changes;
+- knows a file hasn't changed from its size and modification time, like git's own index, so the hook doesn't re-read every agent's copy on every edit;
+- fetches from the remote at most once every 30 seconds for all agents on the machine, since other agents' work lands on local main.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `weft install` / `weft off` | Turn weft on or off for every repo on this machine (git, Claude Code hook, agent notes) |
+| `weft status` | Where am I, and which other worktrees are changing the **same functions** |
+| `weft sync` | Catch up with main; carries renames; if truly stuck, names the function and what each side was doing |
+| `weft land [--push]` | Put my branch on main through the local merge queue: batch everyone waiting, check once, move main |
+| `weft rename <old> <new>` | Rename a function, method, class, type or constant everywhere it's used, and nothing else; checked, all or nothing |
+| `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging |
+| `weft notes` | Print the agent instructions, for `AGENTS.md` |
+| `weft setup` | Turn it on for one repo only |
+| `weft diary` | Every merge git couldn't finish on its own in this repo, and how weft handled it |
+
+Everything prints JSON, because the main reader is an agent.
