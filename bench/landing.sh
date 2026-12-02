@@ -11,7 +11,7 @@ secs() { "$HERE/bench/landrush.sh" "$1" "$2" 1 "$3" | node -e "const r=JSON.pars
 echo "[" > "$WORK/landing.json"; first=1
 for n in $SIZES; do
   s=$(secs "$WORK/run-old" "$n" "$WORK/old/src/cli.mjs")
-  b=$(for r in 1 2 3; do secs "$WORK/run-new" "$n" "$HERE/weft"; done | sort -n | sed -n 2p) # median of 3: one slow run (a busy machine) can't decide it
+  b=$(for r in 1 2 3 4 5; do secs "$WORK/run-new" "$n" "$HERE/weft"; done | sort -n | sed -n 3p) # median of 5: a slow run or two (a busy machine) can't decide it
   [ $first = 1 ] || echo "," >> "$WORK/landing.json"; first=0
   printf ' { "n": %s, "single": %s, "batch": %s }' "$n" "$s" "$b" >> "$WORK/landing.json"; echo "$n agents: one at a time $s s, batches $b s"
 done

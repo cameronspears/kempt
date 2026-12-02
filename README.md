@@ -124,14 +124,14 @@ What the numbers say:
 
 ### Landing 6 to 96 agents at the same instant
 
-N branches all run `weft land` at the same instant, with a one-second project check. One at a time, the queue grows by a check per agent. In batches, whoever holds the lock lands everyone waiting at once, so the queue barely grows. No AI involved. "One at a time" is weft's last one-at-a-time version (from git history, measured 1 December); "weft batches" is the current version, the median of 3 runs. ([`bench/landing.sh`](bench/landing.sh))
+N branches all run `weft land` at the same instant, with a one-second project check. One at a time, the queue grows by a check per agent. In batches, whoever holds the lock lands everyone waiting at once, so the queue barely grows. No AI involved. "One at a time" is weft's last one-at-a-time version (from git history, measured 1 December); "weft batches" is the current version, the median of 5 runs. ([`bench/landing.sh`](bench/landing.sh))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/landing-dark.svg">
-  <img alt="Seconds until all are on main: one at a time 9, 18, 36, 64, 130; weft batches 2.3, 2.5, 3.0, 3.7, 10.6 at 6, 12, 24, 48, 96 agents." src="docs/charts/landing.svg" width="720">
+  <img alt="Seconds until all are on main: one at a time 9, 18, 36, 64, 130; weft batches 1.3, 1.4, 1.7, 2.4, 3.7 at 6, 12, 24, 48, 96 agents." src="docs/charts/landing.svg" width="720">
 </picture>
 
-96 agents land in **11 seconds instead of 130**, 12× faster, and every change ends up on main both ways. On a busy machine single runs vary: in 1 of 3 runs at 48 and 96 agents, this Mac's memory manager paused some agents' git for over half a minute, and those runs took 33 and 42 seconds.
+96 agents land in **3.7 seconds instead of 130**, 35× faster, and every change ends up on main both ways. Agents say they're coming the moment they run , so the first leader waits for them and everyone lands in one batch with one run of the checks (all 25 runs here). With a 5-second check, that took 24 agents from 11.8 to 7.2 seconds (median of 6 runs each, old and new interleaved).
 
 ### How fast each command is
 
@@ -205,7 +205,7 @@ Everything prints JSON, because the main reader is an agent.
 
 **Catch "passes alone, breaks together".** Before main moves, weft compares what main changed with what your branch changed: a removed or renamed name your new code still uses, a changed signature you call, a function main deleted that you edited. An exact rename meeting the other side's new code is carried over automatically. Anything else is refused with a plain explanation. Then your own checks run on the combined code (`git config weft.check "npm test"`, or your `check`/`typecheck`/`lint` script). If main already fails that check, the bar is "no new errors".
 
-**Land in batches.** `weft land` is a local merge queue. Whoever holds the lock lands everyone waiting: stacks each branch, runs the checks once, moves main once (only if nobody moved it meanwhile). A failing batch falls back to one at a time so one bad change can't block the rest.
+**Land in batches.** `weft land` is a local merge queue. Every agent says it's coming as soon as it starts, and whoever holds the lock waits for those on their way (at most 2 seconds), then lands everyone waiting: stacks each branch, runs the checks once, moves main once (only if nobody moved it meanwhile). A failing batch falls back to one at a time so one bad change can't block the rest.
 
 **Rename safely.** `weft rename` works out what a name is (a method of one class, or a top-level function, class, type or constant) and changes only real uses of it: not strings, comments, JSX text, or a same-named field on another object. It follows imports, re-exports, path aliases and whole-module imports. When unsure it refuses and suggests the exact command. Afterwards it runs your check; where the type checker points at a spot weft got wrong, it fixes that spot and checks again; otherwise every file goes back exactly as it was.
 

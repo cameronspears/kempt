@@ -1651,7 +1651,11 @@ func land(args []string) {
 		}
 		die("land from your own branch, not " + b)
 	}
+	// Say I'm coming before the slower checks, so a leader landing right now waits for me
+	// instead of landing without me and running the checks twice.
+	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "arriving"))
 	if Git("status", "--porcelain", "--untracked-files=no") != "" {
+		_ = os.Remove(qfile(h.branch))
 		die(`you have uncommitted changes: commit them first (weft commit -m "...")`)
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
@@ -1675,6 +1679,7 @@ func land(args []string) {
 		settle(e, m, args)
 		return
 	}
+	gather()
 	// Keep landing whoever is waiting (agents who joined during the last batch too) before
 	// handing the lock on. Capped so a busy queue can't hold me forever.
 	for stop := time.Now().Add(time.Minute); time.Now().Before(stop); {
@@ -1692,6 +1697,24 @@ func land(args []string) {
 	}
 	settle(qread(h.branch), m, args)
 }
+// gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
+// but are still checking their work, so one batch and one run of the checks covers them all.
+// Group commit, as databases do it; with nobody else on the way it doesn't wait at all.
+func gather() {
+	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(20 * time.Millisecond) {
+		coming := false
+		for _, x := range qall() {
+			if str(x, "status") == "arriving" && alive(int(num(x, "pid"))) {
+				coming = true
+				break
+			}
+		}
+		if !coming {
+			return
+		}
+	}
+}
+
 func sortStable(a []*Obj, less func(a, b *Obj) bool) {
 	for i := 1; i < len(a); i++ {
 		for j := i; j > 0 && less(a[j], a[j-1]); j-- {
