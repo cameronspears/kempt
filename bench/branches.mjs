@@ -1,7 +1,7 @@
 // Real parallel work: every unmerged branch (and every pair of them) merged with plain git,
 // then each conflicting file retried with the code-aware merger. Read-only on the repos.
 import { execFileSync } from 'node:child_process';
-import { merge } from '../src/merge.mjs';
+import { merge } from './weft.mjs';
 import * as require_fs from 'node:fs';
 const sh = (repo, ...a) => { try { return execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return e.status === 1 ? e.stdout : null; } };
 const why = {}; const note = (k) => why[k] = (why[k] || 0) + 1;

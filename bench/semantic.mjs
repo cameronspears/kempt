@@ -1,6 +1,6 @@
 // Run the breaks-together check on every real unmerged branch vs main; print every alarm.
 import { execFileSync } from 'node:child_process';
-import { breaksTogether } from '../src/semantic.mjs';
+import { breaksTogether } from './weft.mjs';
 const sh = (r, ...a) => { try { return execFileSync('git', ['-C', r, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
 let n = 0, flagged = 0;
 for (const repo of process.argv.slice(2)) {

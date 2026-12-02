@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { merge, lineMerge } from '../src/merge.mjs';
+import { merge, lineMerge } from './weft.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'tools-'));
 const has = bin => { try { execFileSync('sh', ['-c', `command -v ${bin}`], { stdio: 'ignore' }); return true; } catch { return false; } };

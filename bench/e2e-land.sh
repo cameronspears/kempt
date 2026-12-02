@@ -1,8 +1,8 @@
 #!/bin/bash
 # "Passes alone, breaks together", then three agents landing at the same instant.
 # Usage: bench/e2e-land.sh <workdir>
-set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/src/cli.mjs"; W=$1
-weft() { node "$CLI" "$@"; }
+set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1
+weft() { "$CLI" "$@"; }
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
 git init -q -b main main && cd main && git config user.email a@a && git config user.name a
 node "$HERE/bench/fixture.mjs" . && git add -A && git commit -qm base && weft setup >/dev/null

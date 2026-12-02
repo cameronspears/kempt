@@ -1,0 +1,638 @@
+package main
+
+// weft rename: rename a function, method, class, type or constant everywhere it's used, and
+// nothing else. Only real code changes (never strings, comments or JSX text), found by the
+// same scanner the merger uses; when it can't be sure, it refuses and says why.
+
+import (
+	"os"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+type srcFile struct{ path, text string }
+
+// readJsonc: tsconfig allows comments and trailing commas; strip those (outside strings) first.
+func readJsonc(path string) J {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	t := string(b)
+	var out strings.Builder
+	str := false
+	for i := 0; i < len(t); {
+		c := t[i]
+		if str {
+			out.WriteByte(c)
+			if c == '\\' {
+				if i+1 < len(t) {
+					out.WriteByte(t[i+1])
+				}
+				i += 2
+				continue
+			}
+			if c == '"' {
+				str = false
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			str = true
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '/' && at(t, i+1) == '/' {
+			for i < len(t) && t[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && at(t, i+1) == '*' {
+			if e := strings.Index(t[i+2:], "*/"); e < 0 {
+				i = len(t)
+			} else {
+				i = i + 2 + e + 2
+			}
+			continue
+		}
+		out.WriteByte(c)
+		i++
+	}
+	v, ok := parseJSON(jsre(`,(\s*[}\]])`).ReplaceAllString(out.String(), "$1"))
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+type alias struct {
+	prefix string
+	wild   bool
+	to     []string
+}
+
+// aliases: tsconfig "paths" (e.g. "@/*": ["./*"]): imports like '@/utils/x' point into the project.
+func aliases() []alias {
+	j, _ := readJsonc("tsconfig.json").(*Obj)
+	o := NewObj()
+	if j != nil {
+		if co, ok := j.Get("compilerOptions"); ok {
+			if c, ok := co.(*Obj); ok {
+				o = c
+			}
+		}
+	}
+	base := "."
+	if bu, ok := o.Get("baseUrl"); ok {
+		if s, ok := bu.(string); ok && s != "" {
+			base = s
+		}
+	}
+	base = strings.TrimSuffix(jsre(`^\.\/?`).ReplaceAllString(base, ""), "/")
+	var out []alias
+	paths, _ := o.Get("paths")
+	po, _ := paths.(*Obj)
+	if po == nil {
+		return out
+	}
+	for _, k := range po.Keys() {
+		v, _ := po.Get(k)
+		a := alias{prefix: strings.TrimSuffix(k, "*"), wild: strings.HasSuffix(k, "*")}
+		if arr, ok := v.([]J); ok {
+			for _, x := range arr {
+				xs, _ := x.(string)
+				parts := []string{}
+				for _, p := range []string{base, strings.TrimPrefix(xs, "./")} {
+					if p != "" {
+						parts = append(parts, p)
+					}
+				}
+				a.to = append(a.to, strings.TrimSuffix(strings.Join(parts, "/"), "*"))
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// around: nearest non-space characters before and after [a, b).
+type ctx struct {
+	before, after, after2 byte
+	at                    int
+}
+
+func skipSpaceBack(t string, p int) int {
+	for p >= 0 {
+		if t[p] < 128 {
+			if !isSpaceAt(t, p) {
+				return p
+			}
+			p--
+			continue
+		}
+		r, w := utf8.DecodeLastRuneInString(t[:p+1])
+		if !isJSSpace(r) {
+			return p
+		}
+		p -= w
+	}
+	return p
+}
+func skipSpaceFwd(t string, q int) int {
+	for q < len(t) && isSpaceAt(t, q) {
+		_, w := utf8.DecodeRuneInString(t[q:])
+		q += w
+	}
+	return q
+}
+func around(t string, a, b int) ctx {
+	p := skipSpaceBack(t, a-1)
+	q := skipSpaceFwd(t, b)
+	return ctx{at(t, p), at(t, q), at(t, q+1), q}
+}
+
+type span struct {
+	key, cls   string
+	start, end int
+}
+
+// layout: where each top-level piece and class member starts and ends.
+func layout(text, file string) (top, members []span, ok bool) {
+	ps := splitCode(text, file)
+	if ps == nil {
+		return nil, nil, false
+	}
+	pos := 0
+	for _, p := range ps {
+		if p.kids != nil {
+			s := pos
+			pos += len(p.head)
+			for _, k := range p.kids {
+				members = append(members, span{k.key, strings.Replace(p.key, "class:", "", 1), pos, pos + len(k.text)})
+				pos += len(k.text)
+			}
+			pos += len(p.tail)
+			top = append(top, span{key: p.key, start: s, end: pos})
+		} else {
+			top = append(top, span{key: p.key, start: pos, end: pos + len(p.text)})
+			pos += len(p.text)
+		}
+	}
+	return top, members, true
+}
+
+// opener: the innermost bracket that encloses position i.
+func opener(t string, i int) string {
+	depth := 0
+	imp := jsre(`\b(import|export)\s+(type\s+)?([\w$]+\s*,\s*)?$`)
+	for k, stop := i-1, max(0, i-4000); k >= stop; k-- {
+		c := t[k]
+		if c == ')' || c == ']' || c == '}' {
+			depth++
+		} else if c == '(' || c == '[' || c == '{' {
+			if depth == 0 {
+				if c == '{' && at(t, k-1) == '$' {
+					return "${"
+				}
+				if c == '{' && imp.MatchString(t[max(0, k-60):k]) {
+					return "import{"
+				}
+				return string(c)
+			}
+			depth--
+		}
+	}
+	return ""
+}
+
+type use struct {
+	file            string
+	a, b            int
+	jsxSlot, member bool
+	call, key       bool
+}
+type memberDef struct {
+	file, cls  string
+	start, end int
+	isMethod   bool
+}
+type topDef struct {
+	file, kind string
+	exported   bool
+}
+type renamePlan struct {
+	refused    string
+	what       string
+	needsCheck bool
+	changes    int
+	files      *Obj
+	skipped    string
+	texts      map[string]string
+}
+
+func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
+	if !isName(from) || !isName(to) {
+		return renamePlan{refused: "both names must be plain identifiers"}
+	}
+	if from == to {
+		return renamePlan{refused: "the names are the same"}
+	}
+	var found, fieldLike []use
+	var memberDefs []memberDef
+	var topDefs []topDef
+	var clashes []string
+	mkey, tkey := jsre(`^m:(?:get |set )?([\w$#]+)`), jsre(`^(?:function\*?|class|var|type|interface|enum|namespace):([\w$]+)$`)
+	methodRe := jsre(`(?m)^\s*(?:(?:public|private|protected|static|readonly|async|override|get|set)\s+)*[\w$]+\s*[(<]`)
+	commentRe := jsre(`^\s*(\/\/|\*|\/\*|@)`)
+	leadRe, expRe := jsre(`^(\s*\/\/.*\n|\s*\/\*[\s\S]*?\*\/\s*)*`), jsre(`^\s*(\/\/.*\n|\s)*export\b`)
+	typeCall := jsre(`^<[\w$.,\s[\]|]*>\s*\(`)
+	jsxRe := jsre(`\.[jt]sx$`)
+	for _, f := range files {
+		if !strings.Contains(f.text, from) && !strings.Contains(f.text, to) {
+			continue // nothing here can match either name
+		}
+		top, members, ok := layout(f.text, f.path)
+		if !ok {
+			if strings.Contains(f.text, from) {
+				return renamePlan{refused: "can't read " + f.path + " safely"}
+			}
+			continue
+		}
+		for _, m := range members {
+			name := ""
+			if g := match(mkey, m.key); g != nil {
+				name = g[1]
+			}
+			if name == from {
+				first := ""
+				for _, l := range strings.Split(f.text[m.start:m.end], "\n") {
+					if jsTrim(l) != "" && !commentRe.MatchString(l) {
+						first = l
+						break
+					}
+				}
+				memberDefs = append(memberDefs, memberDef{f.path, m.cls, m.start, m.end, methodRe.MatchString(first)})
+			}
+			if name == to {
+				clashes = append(clashes, m.cls+"."+to+" already exists ("+f.path+")")
+			}
+		}
+		for _, t := range top {
+			name := ""
+			if g := match(tkey, t.key); g != nil {
+				name = g[1]
+			}
+			if name == from {
+				body := leadRe.ReplaceAllString(f.text[t.start:t.end], "") // ^-anchored: only ever the first
+				topDefs = append(topDefs, topDef{f.path, strings.SplitN(t.key, ":", 2)[0], expRe.MatchString(body)})
+			}
+			if name == to {
+				clashes = append(clashes, to+" already exists in "+f.path)
+			}
+		}
+		text := f.text
+		lineDepths(text, jsxRe.MatchString(f.path), func(a, b int, jsxSlot bool) {
+			if text[a:b] != from {
+				return
+			}
+			c := around(text, a, b)
+			u := use{file: f.path, a: a, b: b, jsxSlot: jsxSlot,
+				member: c.before == '.' && at(text, a-2) != '.',
+				call:   c.after == '(' || (c.after == '<' && typeCall.MatchString(text[c.at:min(len(text), c.at+60)])),
+				key:    (c.after == ':' || (c.after == '?' && c.after2 == ':')) && c.before != 0 && strings.IndexByte("{,;(\n", c.before) >= 0}
+			found = append(found, u)
+			if u.key {
+				fieldLike = append(fieldLike, u)
+			}
+		})
+	}
+	if len(clashes) > 0 {
+		return renamePlan{refused: "can't rename to " + to + ": " + clashes[0]}
+	}
+
+	var edits, skipped []use
+	what, needsCheck := "", false
+	if len(memberDefs) > 0 {
+		var classes []string
+		seen := map[string]bool{}
+		for _, d := range memberDefs {
+			if !seen[d.cls] {
+				seen[d.cls] = true
+				classes = append(classes, d.cls)
+			}
+		}
+		ask := "weft rename " + from + " " + to + " --in " + classes[0]
+		guess := false
+		if cls != "" && !seen[cls] {
+			return renamePlan{refused: "no class " + cls + " has a member " + from + " (found: " + strings.Join(classes, ", ") + ")"}
+		}
+		if len(classes) > 1 && cls == "" {
+			var methods []string
+			ms := map[string]bool{}
+			n := 0
+			for _, d := range memberDefs {
+				if d.isMethod {
+					n++
+					if !ms[d.cls] {
+						ms[d.cls] = true
+						methods = append(methods, d.cls)
+					}
+				}
+			}
+			if n > 1 {
+				return renamePlan{refused: from + " is a method on more than one class (" + strings.Join(methods, ", ") + "). Say which one, e.g.: " + ask + "  (needs a type check, which sorts out whose calls are whose)"}
+			}
+		}
+		var target *memberDef
+		pick := func(f func(d *memberDef) bool) *memberDef {
+			for i := range memberDefs {
+				if f(&memberDefs[i]) {
+					return &memberDefs[i]
+				}
+			}
+			return nil
+		}
+		if cls != "" {
+			target = pick(func(d *memberDef) bool { return d.cls == cls && d.isMethod })
+			if target == nil {
+				target = pick(func(d *memberDef) bool { return d.cls == cls })
+			}
+		}
+		if target == nil {
+			target = pick(func(d *memberDef) bool { return d.isMethod })
+		}
+		if target == nil {
+			target = &memberDefs[0]
+		}
+		others := len(memberDefs) - 1
+		for _, u := range fieldLike {
+			if !(u.file == target.file && u.a >= target.start && u.a < target.end) {
+				others++
+			}
+		}
+		kind := "field"
+		if target.isMethod {
+			kind = "method"
+		}
+		what = target.cls + "." + from + " (" + kind + ")"
+		if others > 0 && !target.isMethod && cls == "" {
+			return renamePlan{refused: from + " is a field of " + target.cls + ", and other objects also have a " + from + ". Say which, e.g.: weft rename " + from + " " + to + " --in " + target.cls + "  (needs a type check, which sorts out whose uses are whose)"}
+		}
+		if others > 0 && cls != "" {
+			guess = true
+		}
+		for _, u := range found {
+			inDef := u.file == target.file && u.a >= target.start && u.a < target.end
+			if inDef && !u.member {
+				dup := false
+				for _, e := range edits {
+					if e.file == u.file && e.a >= target.start && e.a < target.end && !e.member {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					edits = append(edits, u)
+				}
+				continue
+			}
+			if !u.member {
+				continue
+			}
+			if others > 0 && !u.call && !guess {
+				skipped = append(skipped, u)
+				continue
+			}
+			edits = append(edits, u)
+		}
+		if guess {
+			needsCheck = true
+		}
+	} else if len(topDefs) == 1 || (onlyFile != "" && hasTopIn(topDefs, onlyFile)) {
+		d := topDefs[0]
+		if len(topDefs) != 1 {
+			for _, x := range topDefs {
+				if x.file == onlyFile {
+					d = x
+					break
+				}
+			}
+		}
+		kind := d.kind
+		if kind == "var" {
+			kind = "constant"
+		}
+		what = from + " (" + kind + " in " + d.file + ")"
+		paths := map[string]bool{}
+		for _, f := range files {
+			paths[f.path] = true
+		}
+		al := aliases()
+		var resolve func(f, spec string) string
+		resolve = func(f, spec string) string {
+			if !strings.HasPrefix(spec, ".") {
+				for _, a := range al {
+					if (a.wild && strings.HasPrefix(spec, a.prefix)) || (!a.wild && spec == a.prefix) {
+						for _, t := range a.to {
+							rest := ""
+							if a.wild {
+								rest = spec[len(a.prefix):]
+							}
+							if hit := resolve("_", "./"+t+rest); hit != "" {
+								return hit
+							}
+						}
+					}
+				}
+				return ""
+			}
+			dirParts := strings.Split(f, "/")
+			parts := append(append([]string{}, dirParts[:len(dirParts)-1]...), strings.Split(spec, "/")...)
+			var o2 []string
+			for _, x := range parts {
+				if x == ".." {
+					if len(o2) > 0 {
+						o2 = o2[:len(o2)-1]
+					}
+				} else if x != "." && x != "" {
+					o2 = append(o2, x)
+				}
+			}
+			base := strings.Join(o2, "/")
+			stem := jsre(`\.[mc]?jsx?$`).ReplaceAllString(base, "")
+			cands := []string{base}
+			for _, e := range []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts"} {
+				cands = append(cands, stem+e, base+"/index"+e)
+			}
+			for _, c := range cands {
+				if paths[c] {
+					return c
+				}
+			}
+			return ""
+		}
+		has, importers := map[string]bool{d.file: true}, map[string]bool{d.file: true}
+		spaces := map[string]map[string]bool{}
+		addSpace := func(f, n string) bool {
+			if spaces[f] == nil {
+				spaces[f] = map[string]bool{}
+			}
+			if spaces[f][n] {
+				return false
+			}
+			spaces[f][n] = true
+			return true
+		}
+		impRe := jsre(`\b(import|export)\s+(type\s+)?([^;]*?)\s+from\s*['"]([^'"]+)['"]`)
+		nsRe, starRe := jsre(`\*\s*as\s+([\w$]+)`), jsre(`^\*$`)
+		dynRe := jsre(`(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?import\(\s*['"]([^'"]+)['"]\s*\)`)
+		if d.exported {
+			for grew := true; grew; {
+				grew = false
+				for _, f := range files {
+					for _, m := range allMatches(impRe, f.text) {
+						target := resolve(f.path, m[4])
+						if target == "" || !has[target] {
+							continue
+						}
+						named := namedInBraces(m[3], from)
+						ns := match(nsRe, m[3])
+						if named && !importers[f.path] {
+							importers[f.path] = true
+							grew = true
+						}
+						if m[1] == "export" && (named || starRe.MatchString(jsTrim(m[3]))) && !has[f.path] {
+							has[f.path] = true
+							grew = true
+						}
+						if ns != nil && addSpace(f.path, ns[1]) {
+							grew = true
+						}
+					}
+					for _, m := range allMatches(dynRe, f.text) {
+						target := resolve(f.path, m[2])
+						if target == "" || !has[target] {
+							continue
+						}
+						if addSpace(f.path, m[1]) {
+							grew = true
+						}
+					}
+				}
+			}
+		}
+		texts := map[string]string{}
+		for _, f := range files {
+			texts[f.path] = f.text
+		}
+		for _, u := range found {
+			if u.key {
+				continue
+			}
+			if !u.member {
+				if importers[u.file] {
+					edits = append(edits, u)
+				}
+				continue
+			}
+			t := texts[u.file]
+			p := skipSpaceBack(t, u.a-1)
+			p--
+			p = skipSpaceBack(t, p)
+			q := p
+			for q >= 0 && isWordB(t[q]) {
+				q--
+			}
+			if q+1 <= p+1 && spaces[u.file][t[q+1:p+1]] {
+				edits = append(edits, u)
+			}
+		}
+	} else if len(topDefs) > 1 {
+		var fs []string
+		for _, d := range topDefs {
+			fs = append(fs, d.file)
+		}
+		return renamePlan{refused: from + " is defined in more than one file (" + strings.Join(fs, ", ") + "). Say which, e.g.: weft rename " + from + " " + to + " --file " + topDefs[0].file}
+	} else {
+		return renamePlan{refused: "couldn't find where " + from + " is defined"}
+	}
+
+	// apply, from the end of each file backwards; `{ old }` shorthand keeps its key: `{ old: new }`
+	out := map[string]string{}
+	for _, f := range files {
+		out[f.path] = f.text
+	}
+	byFile := NewObj()
+	sorted := append([]use{}, edits...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		x, y := sorted[i], sorted[j]
+		if x.file != y.file {
+			return x.file < y.file
+		}
+		return y.a < x.a
+	})
+	for _, e := range sorted {
+		t := out[e.file]
+		c := around(t, e.a, e.b)
+		shorthand := !e.member && !e.jsxSlot && (c.before == '{' || c.before == ',') && (c.after == '}' || c.after == ',') && opener(t, e.a) == "{"
+		rep := to
+		if shorthand {
+			rep = from + ": " + to
+		}
+		out[e.file] = t[:e.a] + rep + t[e.b:]
+		n, _ := byFile.Get(e.file)
+		ni, _ := n.(int)
+		byFile.Set(e.file, ni+1)
+	}
+	pl := renamePlan{what: what, needsCheck: needsCheck, changes: len(edits), files: byFile, texts: out}
+	if len(skipped) > 0 {
+		pl.skipped = itoa(len(skipped)) + " uses of ." + from + " without a call were left alone: they may belong to other objects"
+	}
+	return pl
+}
+
+func hasTopIn(ds []topDef, f string) bool {
+	for _, d := range ds {
+		if d.file == f {
+			return true
+		}
+	}
+	return false
+}
+
+// namedInBraces: /\{[^}]*(?<![\w$])name(?![\w$])[^}]*\}/ — some { … } (no } inside) that has name as a word.
+func namedInBraces(s, name string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		j := strings.IndexByte(s[i+1:], '}')
+		if j < 0 {
+			return false
+		}
+		if hasWord(s[i+1:i+1+j], name) {
+			return true
+		}
+	}
+	return false
+}
+
+func allMatches(re interface {
+	FindAllStringSubmatchIndex(string, int) [][]int
+}, s string) [][]string {
+	var out [][]string
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		g := make([]string, len(m)/2)
+		for k := range g {
+			if m[2*k] >= 0 {
+				g[k] = s[m[2*k]:m[2*k+1]]
+			}
+		}
+		out = append(out, g)
+	}
+	return out
+}

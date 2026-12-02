@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { merge } from '../src/merge.mjs';
+import { merge } from './weft.mjs';
 const [repo, C, f] = process.argv.slice(2);
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
 const P = `${C}^`, vp = git('show', `${P}:${f}`), vc = git('show', `${C}:${f}`);

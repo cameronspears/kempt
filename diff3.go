@@ -1,0 +1,410 @@
+package main
+
+// In-process three-way line merge (what `git merge-file` does).
+
+import (
+	"sort"
+	"strings"
+)
+
+type hunk struct{ a0, a1, b0, b1, side int }
+
+// diff: Myers diff on arrays of numbers. Change hunks [aStart, aEnd, bStart, bEnd).
+func diff(a, b []int) []hunk {
+	s := 0
+	for s < len(a) && s < len(b) && a[s] == b[s] {
+		s++
+	}
+	ea, eb := len(a), len(b)
+	for ea > s && eb > s && a[ea-1] == b[eb-1] {
+		ea--
+		eb--
+	}
+	A, B := a[s:ea], b[s:eb]
+	n, m := len(A), len(B)
+	max := n + m
+	if n == 0 || m == 0 {
+		if n > 0 || m > 0 {
+			return []hunk{{s, ea, s, eb, 0}}
+		}
+		return nil
+	}
+	v := make([]int32, 2*max+2)
+	var trace [][]int32
+	found := false
+	for d := 0; d <= max && !found; d++ {
+		trace = append(trace, append([]int32(nil), v...))
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && v[max+k-1] < v[max+k+1]) {
+				x = int(v[max+k+1])
+			} else {
+				x = int(v[max+k-1]) + 1
+			}
+			y := x - k
+			for x < n && y < m && A[x] == B[y] {
+				x++
+				y++
+			}
+			v[max+k] = int32(x)
+			if x >= n && y >= m {
+				found = true
+				break
+			}
+		}
+	}
+	var hs []hunk
+	x, y := n, m
+	for d := len(trace) - 1; d > 0; d-- {
+		vv := trace[d]
+		k := x - y
+		var pk int
+		if k == -d || (k != d && vv[max+k-1] < vv[max+k+1]) {
+			pk = k + 1
+		} else {
+			pk = k - 1
+		}
+		px := int(vv[max+pk])
+		py := px - pk
+		for x > px && y > py {
+			x--
+			y--
+		}
+		hs = append(hs, hunk{px, x, py, y, 0})
+		x, y = px, py
+	}
+	var out []hunk
+	for i := len(hs) - 1; i >= 0; i-- {
+		h := hs[i]
+		if l := len(out); l > 0 && out[l-1].a1 == h.a0 && out[l-1].b1 == h.b0 {
+			out[l-1].a1, out[l-1].b1 = h.a1, h.b1
+		} else {
+			out = append(out, h)
+		}
+	}
+	for i := range out {
+		out[i].a0 += s
+		out[i].a1 += s
+		out[i].b0 += s
+		out[i].b1 += s
+	}
+	return out
+}
+
+// splitLines: lines that keep their '\n' (JavaScript's text.split(/(?<=\n)/)).
+func splitLines(t string) []string {
+	out := []string{}
+	s := 0
+	for {
+		e := strings.IndexByte(t[s:], '\n')
+		if e < 0 {
+			break
+		}
+		out = append(out, t[s:s+e+1])
+		s += e + 1
+	}
+	if s < len(t) || len(out) == 0 {
+		out = append(out, t[s:])
+	}
+	return out
+}
+func diffLines(t string) []string { // diff3's version: nothing at all for empty text
+	if t == "" {
+		return []string{}
+	}
+	return splitLines(t)
+}
+
+type ider struct{ m map[string]int }
+
+func (d *ider) id(l string) int {
+	if v, ok := d.m[l]; ok {
+		return v
+	}
+	v := len(d.m)
+	d.m[l] = v
+	return v
+}
+func (d *ider) ids(ls []string) []int {
+	out := make([]int, len(ls))
+	for i, l := range ls {
+		out[i] = d.id(l)
+	}
+	return out
+}
+
+type resolveFn func(ro, rb, rt []string) []string // nil = can't resolve
+
+type mergeText struct {
+	text     string
+	conflict bool
+}
+
+func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
+	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
+	d := &ider{map[string]int{}}
+	o, b, t := d.ids(O), d.ids(B), d.ids(T)
+	var hunks []hunk
+	for _, h := range diff(b, o) {
+		h.side = 0
+		hunks = append(hunks, h)
+	}
+	for _, h := range diff(b, t) {
+		h.side = 1
+		hunks = append(hunks, h)
+	}
+	sort.SliceStable(hunks, func(i, j int) bool {
+		if hunks[i].a0 != hunks[j].a0 {
+			return hunks[i].a0 < hunks[j].a0
+		}
+		return hunks[i].a1 < hunks[j].a1
+	})
+	var out []string
+	conflict := false
+	atB := 0
+	lines := [2][]string{O, T}
+	var hs [2][]hunk
+	for _, h := range hunks {
+		hs[h.side] = append(hs[h.side], h)
+	}
+	mp := func(w, pos int) int {
+		delta := 0
+		for _, h := range hs[w] {
+			if h.a1 <= pos {
+				delta = h.b1 - h.a1
+			} else {
+				break
+			}
+		}
+		return pos + delta
+	}
+	for i := 0; i < len(hunks); {
+		lo, hi, j, who := hunks[i].a0, hunks[i].a1, i+1, 1<<hunks[i].side
+		for j < len(hunks) && hunks[j].a0 <= hi {
+			if hunks[j].a1 > hi {
+				hi = hunks[j].a1
+			}
+			who |= 1 << hunks[j].side
+			j++
+		}
+		out = append(out, B[atB:max(atB, lo)]...)
+		region := func(w int) []string {
+			var own []hunk
+			for _, h := range hunks[i:j] {
+				if h.side == w {
+					own = append(own, h)
+				}
+			}
+			var start, end int
+			if len(own) > 0 {
+				start = own[0].b0 - (own[0].a0 - lo)
+				end = own[len(own)-1].b1 + (hi - own[len(own)-1].a1)
+			} else {
+				start, end = mp(w, lo), mp(w, hi)
+			}
+			return lines[w][start:end]
+		}
+		if who != 3 {
+			w := 1
+			if who == 1 {
+				w = 0
+			}
+			out = append(out, region(w)...)
+		} else {
+			ro, rt := region(0), region(1)
+			fix := callResolve(resolve, ro, B[lo:hi], rt) // asked even when both sides agree, as the original does
+			if strings.Join(ro, "") == strings.Join(rt, "") {
+				out = append(out, ro...)
+			} else if fix != nil {
+				out = append(out, fix...)
+			} else {
+				p := 0
+				for p < len(ro) && p < len(rt) && ro[p] == rt[p] {
+					p++
+				}
+				q := 0
+				for q < len(ro)-p && q < len(rt)-p && ro[len(ro)-1-q] == rt[len(rt)-1-q] {
+					q++
+				}
+				nl := func(s []string) string {
+					if len(s) > 0 && !strings.HasSuffix(s[len(s)-1], "\n") {
+						return "\n"
+					}
+					return ""
+				}
+				mo, mt := ro[p:len(ro)-q], rt[p:len(rt)-q]
+				out = append(out, ro[:p]...)
+				out = append(out, "<<<<<<< "+labels[0]+"\n")
+				out = append(out, mo...)
+				out = append(out, nl(mo), "=======\n")
+				out = append(out, mt...)
+				out = append(out, nl(mt), ">>>>>>> "+labels[1]+"\n")
+				out = append(out, ro[len(ro)-q:]...)
+				conflict = true
+			}
+		}
+		atB = hi
+		i = j
+	}
+	if atB < len(B) {
+		out = append(out, B[atB:]...)
+	}
+	return mergeText{strings.Join(out, ""), conflict}
+}
+func callResolve(r resolveFn, ro, rb, rt []string) []string {
+	if r == nil {
+		return nil
+	}
+	return r(ro, rb, rt)
+}
+
+var defaultLabels = [2]string{"ours", "theirs"}
+
+// combineSeparate: inside a conflicting region, if each side changed different base lines
+// (touching is fine, overlapping is not, two insertions at one point are ambiguous), apply both.
+func combineSeparate(ro, rb, rt []string) []string {
+	d := &ider{map[string]int{}}
+	b := d.ids(rb)
+	type sh struct {
+		h    hunk
+		side []string
+	}
+	var ho, ht []sh
+	for _, h := range diff(b, d.ids(ro)) {
+		ho = append(ho, sh{h, ro})
+	}
+	for _, h := range diff(b, d.ids(rt)) {
+		ht = append(ht, sh{h, rt})
+	}
+	for _, x := range ho {
+		for _, y := range ht {
+			a0, a1, b0, b1 := x.h.a0, x.h.a1, y.h.a0, y.h.a1
+			if (a0 < b1 && b0 < a1) || (a0 == b0 && (a0 == a1 || b0 == b1)) {
+				return nil
+			}
+		}
+	}
+	all := append(append([]sh{}, ho...), ht...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].h.a0 < all[j].h.a0 })
+	out := []string{}
+	pos := 0
+	for _, x := range all {
+		out = append(out, rb[pos:max(pos, x.h.a0)]...)
+		out = append(out, x.side[x.h.b0:x.h.b1]...)
+		pos = x.h.a1
+	}
+	if pos < len(rb) {
+		out = append(out, rb[pos:]...)
+	}
+	return out
+}
+
+// combineRenames: two renames on one line, each side only swapping whole names at different
+// places. Apply both.
+func tokens(l string) []string {
+	return jsre(`[A-Za-z_$][\w$]*|\s+|[^\sA-Za-z_$]`).FindAllString(l, -1)
+}
+func isName(s string) bool { return jsre(`^[A-Za-z_$][\w$]*$`).MatchString(s) }
+
+func combineRenames(ro, rb, rt []string) []string {
+	if len(rb) == 0 {
+		return nil
+	}
+	shape := func(l string) string {
+		var b strings.Builder
+		for _, t := range tokens(l) {
+			if isName(t) {
+				b.WriteString("\u0001")
+			} else {
+				b.WriteString(t)
+			}
+		}
+		return b.String()
+	}
+	d := &ider{map[string]int{}}
+	sid := func(ls []string) []int {
+		out := make([]int, len(ls))
+		for i, l := range ls {
+			out[i] = d.id(shape(l))
+		}
+		return out
+	}
+	type al struct {
+		at    []*string
+		ins   [][]string
+		valid bool
+	}
+	align := func(side []string) al {
+		atv := make([]*string, len(rb))
+		ins := make([][]string, len(rb)+1)
+		bi, si := 0, 0
+		hs := append(diff(sid(rb), sid(side)), hunk{len(rb), len(rb), len(side), len(side), 0})
+		for _, h := range hs {
+			for bi < h.a0 {
+				s := side[si]
+				atv[bi] = &s
+				bi++
+				si++
+			}
+			if h.a1 > h.a0 && h.b1 > h.b0 {
+				return al{}
+			}
+			for ; bi < h.a1; bi++ {
+				atv[bi] = nil
+			}
+			ins[h.a0] = append(ins[h.a0], side[h.b0:h.b1]...)
+			si = h.b1
+		}
+		return al{atv, ins, true}
+	}
+	O, T := align(ro), align(rt)
+	if !O.valid || !T.valid {
+		return nil
+	}
+	out := []string{}
+	line := func(b, o, t string) (string, bool) {
+		bt, ot, tt := tokens(b), tokens(o), tokens(t)
+		if len(ot) != len(bt) || len(tt) != len(bt) {
+			return "", false
+		}
+		var res strings.Builder
+		for k := range bt {
+			co, ct := ot[k] != bt[k], tt[k] != bt[k]
+			if co && ct && ot[k] != tt[k] {
+				return "", false
+			}
+			switch {
+			case co:
+				res.WriteString(ot[k])
+			case ct:
+				res.WriteString(tt[k])
+			default:
+				res.WriteString(bt[k])
+			}
+		}
+		return res.String(), true
+	}
+	for i := 0; i <= len(rb); i++ {
+		if len(O.ins[i]) > 0 && len(T.ins[i]) > 0 {
+			return nil
+		}
+		out = append(out, O.ins[i]...)
+		out = append(out, T.ins[i]...)
+		if i == len(rb) {
+			break
+		}
+		o, t := O.at[i], T.at[i]
+		if o == nil || t == nil {
+			if (o == nil && t != nil && *t != rb[i]) || (t == nil && o != nil && *o != rb[i]) {
+				return nil
+			}
+			continue
+		}
+		l, ok := line(rb[i], *o, *t)
+		if !ok {
+			return nil
+		}
+		out = append(out, l)
+	}
+	return out
+}

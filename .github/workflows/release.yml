@@ -1,0 +1,21 @@
+# Tag a version (git tag v0.2.0 && git push origin v0.2.0) and this builds weft for Mac and
+# Linux and attaches the programs to a GitHub release, where install.sh downloads them from.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: |
+          for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags=-s -o "weft-${t%/*}-${t#*/}" .
+          done
+          gh release create "$GITHUB_REF_NAME" weft-* --generate-notes
+        env: { GH_TOKEN: '${{ github.token }}' }

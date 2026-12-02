@@ -1,8 +1,8 @@
 // How long each weft command takes on a real project with many agents at once.
 // Builds N worktrees of a copy of <repo>, each agent with its own edits to the project's
 // biggest file (half committed, half not), then times every command a few times and keeps the
-// median. Pass a second cli to compare (e.g. an older copy of src/cli.mjs).
-// Usage: node bench/speed.mjs <repo> [agents=24] [cli=src/cli.mjs] [other-cli...]
+// best run. Pass several to compare (a .mjs runs under Node, e.g. an older weft from git history).
+// Usage: node bench/speed.mjs <repo> [agents=24] [weft binary=./weft] [other...]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)));
 const [src, n = '24', ...clis] = process.argv.slice(2);
 if (!src) { console.error('usage: node bench/speed.mjs <repo> [agents] [cli...]'); process.exit(1); }
-const CLIS = (clis.length ? clis : [join(HERE, 'src/cli.mjs')]).map(c => resolve(c));
+const CLIS = (clis.length ? clis : [join(HERE, 'weft')]).map(c => resolve(c));
 const N = +n, T = process.env.TMPDIR || tmpdir();
 mkdirSync(T, { recursive: true });
 const W = join(realpathSync(T), 'weft-speed'); // the real path, as Claude Code passes it (macOS's /var is a link)
@@ -43,9 +43,11 @@ function build() {
   return { main, big, spots };
 }
 
+// A .mjs runs under Node; anything else is a compiled weft.
+const launch = cli => cli.endsWith('.mjs') ? [process.execPath, cli] : [cli];
 const run = (cli, cwd, args, input) => {
   const t = process.hrtime.bigint();
-  const r = spawnSync('node', [cli, ...args], { cwd, env, input, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const [bin, ...pre] = launch(cli), r = spawnSync(bin, [...pre, ...args], { cwd, env, input, encoding: 'utf8', maxBuffer: 1 << 28 });
   return { ms: Number(process.hrtime.bigint() - t) / 1e6, out: r.stdout, err: r.stderr, code: r.status };
 };
 // Best of several runs: the machine is shared, and the fastest run is the least disturbed one.
@@ -83,12 +85,11 @@ for (const cli of CLIS) {
   }
 }
 // Batch landing: every agent lands at once (no check), timed until all are on main.
-const node = process.execPath;
 for (const cli of CLIS) {
   build(); run(cli, main, ['setup']); git(main, 'config', 'weft.check', 'true');
   for (let a = 1; a < N; a += 2) { git(join(W, `a${a}`), 'add', '-A'); git(join(W, `a${a}`), 'commit', '-qm', `agent ${a}`); }
   const t = process.hrtime.bigint();
-  const sh = Array.from({ length: N }, (_, a) => `(cd "${join(W, `a${a}`)}" && "${node}" "${cli}" land > land.out 2>&1) &`).join('\n') + '\nwait';
+  const sh = Array.from({ length: N }, (_, a) => `(cd "${join(W, `a${a}`)}" && ${launch(cli).map(x => `"${x}"`).join(' ')} land > land.out 2>&1) &`).join('\n') + '\nwait';
   execFileSync('sh', ['-c', sh], { env });
   const ms = Number(process.hrtime.bigint() - t) / 1e6;
   const landed = Array.from({ length: N }, (_, a) => readFileSync(join(W, `a${a}`, 'land.out'), 'utf8')).filter(o => /"ok": true/.test(o)).length;

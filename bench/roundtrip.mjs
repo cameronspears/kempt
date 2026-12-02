@@ -1,5 +1,5 @@
 // Splitting then re-joining a file must give back the exact same bytes.
-import { merge } from '../src/merge.mjs';
+import { merge } from './weft.mjs';
 import { execFileSync } from 'node:child_process';
 const [repo, rev] = process.argv.slice(2);
 const files = execFileSync('git', ['-C', repo, 'ls-tree', '-r', '--name-only', rev], { encoding: 'utf8' }).split('\n').filter(f => /\.(m?[jt]sx?|md)$/.test(f));

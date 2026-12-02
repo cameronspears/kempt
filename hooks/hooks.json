@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       { "matcher": "Edit|Write|MultiEdit",
-        "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/src/cli.mjs\" hook", "timeout": 10 } ] }
+        "hooks": [ { "type": "command", "command": "weft hook", "timeout": 10 } ] }
     ]
   }
 }

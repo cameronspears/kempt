@@ -4,7 +4,7 @@
 # Usage: bench/live.sh <workdir> <plain|weft> [model] [budget-per-agent-usd]
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; ARM=$2; MODEL=${3:-sonnet}; BUDGET=${4:-0.75}
-WEFT_CLI="$HOME/.local/share/weft/src/cli.mjs"
+WEFT_CLI="$HOME/.local/share/weft/weft"
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
 [ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
@@ -40,7 +40,7 @@ fs.writeFileSync('styles.css', '.card {\n  color: var(--ink);\n  padding: 16px;\
 fs.writeFileSync('package.json', JSON.stringify({ name: 'game', type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n');
 JS
 git add -A && git commit -qm "the game"
-if [ "$ARM" = weft ]; then node "$WEFT_CLI" setup >/dev/null; git config weft.check "npm test --silent"; fi
+if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "npm test --silent"; fi
 
 TASKS=(
   "Add a method rangeOf(u) to the Game class in game.mjs that returns u * 2. Put it directly above placeAt. Add a test for it in game.test.mjs."
@@ -53,7 +53,7 @@ TASKS=(
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and 'npm test' passes, commit your work, then run: weft land
 If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true."
-  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"node \\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
+  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
   LAND="When the task is done and 'npm test' passes, commit your work, then put it on main:
 1. git rebase main   (if there are conflicts: fix them so the code and tests are right, git add the files, git rebase --continue)

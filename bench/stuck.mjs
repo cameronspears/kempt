@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { lineMerge, lineDepths } from '../src/merge.mjs';
+import { lineMerge, lineDepths } from './weft.mjs';
 import { mergeWith, available } from './tools.mjs';
 const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available[t]); // which merge tools to score
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));

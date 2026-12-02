@@ -4,10 +4,9 @@
 // Usage: node bench/renames.mjs <work-copy-of-repo (with weft.check set)> [n=60] [seed=1]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { splitCode } from '../src/merge.mjs';
+import { splitCode } from './weft.mjs';
 const [repo, N = 60, seed0 = 1] = process.argv.slice(2);
-const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+import { WEFT } from './weft.mjs';
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8' }).trim();
 let seed = +seed0; const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
 const names = new Set();
@@ -21,7 +20,7 @@ const tally = { renamed: 0, refused: 0, undone: 0, broken: 0 }, notes = [];
 let edits = 0;
 for (const name of pick) {
   git('checkout', '-q', '.');
-  const attempt = extra => { try { return JSON.parse(execFileSync('node', [CLI, 'rename', name, `${name}Renamed`, ...extra], { cwd: repo, encoding: 'utf8' })); } catch (e) { return JSON.parse(e.stdout || '{}'); } };
+  const attempt = extra => { try { return JSON.parse(execFileSync(WEFT, ['rename', name, `${name}Renamed`, ...extra], { cwd: repo, encoding: 'utf8' })); } catch (e) { return JSON.parse(e.stdout || '{}'); } };
   let r = attempt([]);
   const hint = r.refused && r.refused.match(/--(in|file) (\S+)/); // do what the refusal suggests, like an agent would
   if (hint) { git('checkout', '-q', '.'); r = attempt([`--${hint[1]}`, hint[2]]); if (r.ok) r.viaHint = true; }

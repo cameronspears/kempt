@@ -9,7 +9,7 @@
 # placeAt/danger0 methods, TENETS.md, CLAUDE.md, README.md). Rewrite T=( ) for your own repo.
 set -u
 W=$1; ARM=$2; SRC=$3; MODEL=${4:-sonnet}; BUDGET=${5:-0.8}
-WEFT_CLI="$HOME/.local/share/weft/src/cli.mjs"
+WEFT_CLI="$HOME/.local/share/weft/weft"
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
 [ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ] || [ "$ARM" = mergiraf ] || [ "$ARM" = weave ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
@@ -25,7 +25,7 @@ printf '[user]\n\tname = agent\n\temail = agent@example.com\n' > "$GIT_CONFIG_GL
 git clone -q --no-hardlinks "$SRC" main && cd main && git checkout -q -B main && git remote remove origin
 CHECK="node_modules/.bin/tsc --noEmit"
 ln -s "$SRC/node_modules" node_modules; echo node_modules >> .git/info/exclude  # never commit the shared packages link
-if [ "$ARM" = weft ]; then node "$WEFT_CLI" setup >/dev/null; git config weft.check "$CHECK"; fi
+if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "$CHECK"; fi
 if [ "$ARM" = mergiraf ]; then # per mergiraf.org/usage: driver in git config, file types in attributes
   git config merge.mergiraf.name mergiraf
   git config merge.mergiraf.driver 'mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P -l %L'
@@ -145,7 +145,7 @@ elif [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
 If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true.
 To rename a function, method, class or constant everywhere, use: weft rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
-  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"node \\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
+  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
   LAND="When the task is done and the check passes, commit your work, then put it on main:
 1. git rebase main   (if there are conflicts: fix them so the code is right and the check passes, git add the files, git rebase --continue)

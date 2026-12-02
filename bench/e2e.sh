@@ -2,8 +2,8 @@
 # Three agents edit the same big file and the same notes file in parallel worktrees, then
 # land one by one. Run it twice to compare: plain git vs weft.
 # Usage: bench/e2e.sh <workdir> [weft]
-set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/src/cli.mjs"; W=$1; LAYER=${2:-}
-weft() { node "$CLI" "$@"; }
+set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1; LAYER=${2:-}
+weft() { "$CLI" "$@"; }
 # the plain-git run must ignore a globally installed weft
 [ -z "$LAYER" ] && export GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$W.noconfig"
 rm -rf "$W"; mkdir -p "$W"; cd "$W"

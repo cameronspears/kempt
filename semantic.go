@@ -1,0 +1,480 @@
+package main
+
+// "Passes alone, breaks together": two changes that each work, merge cleanly, and break when
+// combined. The common shape: one side removes or renames a function, the other side adds a
+// new use of the old name. Git can't see it; this checks for it.
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+var codePats = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"}
+
+// sgit: git -C repo ...; its raw output, "" for exit code 1 (grep found nothing), ok=false otherwise.
+func sgit(repo string, args ...string) (string, bool) {
+	raw, code, _, err := runGit("", append([]string{"-C", repo}, args...), nil)
+	if err != nil {
+		return "", code == 1
+	}
+	return raw, true
+}
+
+type def struct {
+	sig    string
+	hasSig bool
+	body   string
+}
+
+type omap[V any] struct {
+	keys []string
+	m    map[string]V
+}
+
+func newOmap[V any]() *omap[V] { return &omap[V]{m: map[string]V{}} }
+func (o *omap[V]) set(k string, v V) {
+	if _, ok := o.m[k]; !ok {
+		o.keys = append(o.keys, k)
+	}
+	o.m[k] = v
+}
+func (o *omap[V]) del(k string) {
+	if _, ok := o.m[k]; !ok {
+		return
+	}
+	delete(o.m, k)
+	for i, x := range o.keys {
+		if x == k {
+			o.keys = append(o.keys[:i:i], o.keys[i+1:]...)
+			break
+		}
+	}
+}
+func (o *omap[V]) has(k string) bool { _, ok := o.m[k]; return ok }
+
+// defined: names a file defines, with a one-line signature for functions/methods.
+func defined(text string, ok bool, file string) *omap[def] {
+	out := newOmap[def]()
+	if !ok {
+		return out
+	}
+	pieces := splitCode(text, file)
+	if pieces == nil {
+		return out
+	}
+	keyRe := jsre(`^(?:function\*?|class|var|type|interface|enum|m):(?:get |set )?([\w$#]+)`)
+	skipRe, sigRe, sp := jsre(`^\s*(\/\/|\*|\/\*|@)`), jsre(`\(([^)]*)\)`), jsre(`\s+`)
+	add := func(p *piece) {
+		m := match(keyRe, p.key)
+		if m == nil {
+			return
+		}
+		body := p.text
+		if p.kids != nil {
+			body = p.head
+		}
+		code := ""
+		for _, l := range strings.Split(body, "\n") {
+			if jsTrim(l) != "" && !skipRe.MatchString(l) {
+				code = l
+				break
+			}
+		}
+		d := def{body: body}
+		if g := match(sigRe, code); g != nil {
+			d.sig, d.hasSig = jsTrim(sp.ReplaceAllString(g[1], " ")), true
+		}
+		out.set(m[1], d)
+	}
+	for _, p := range pieces {
+		add(p)
+		for _, k := range p.kids {
+			add(k)
+		}
+	}
+	return out
+}
+
+func changedFiles(repo, a, b string) []string {
+	s, _ := sgit(repo, "diff", "--name-only", a, b)
+	var out []string
+	re := jsre(codeFile)
+	for _, f := range strings.Split(s, "\n") {
+		if re.MatchString(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+func addedLines(repo, a, b string) []string {
+	s, _ := sgit(repo, append([]string{"diff", "-U0", a, b, "--"}, codePats...)...)
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
+			out = append(out, l[1:])
+		}
+	}
+	return out
+}
+
+// jsReplacement: what JavaScript's String.replace puts in for a replacement string ($$ is $).
+func jsReplacement(y string) string { return strings.ReplaceAll(y, "$$", "$") }
+
+// replaceWords: every whole-word `x` in t becomes y; with call, only where `x` is followed by
+// optional space and ( or < (call) or ( only (callParen).
+func replaceNamed(t, x, y string, follow string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; ; {
+		k := strings.Index(t[i:], x)
+		if k < 0 || x == "" {
+			break
+		}
+		a := i + k
+		e := a + len(x)
+		ok := !wordAt(t, a-1)
+		if ok {
+			if follow == "" {
+				ok = !wordAt(t, e)
+			} else {
+				j := e
+				for j < len(t) && isSpaceAt(t, j) {
+					_, w := decodeAt(t, j)
+					j += w
+				}
+				ok = j < len(t) && strings.IndexByte(follow, t[j]) >= 0
+			}
+		}
+		if ok {
+			b.WriteString(t[last:a])
+			b.WriteString(jsReplacement(y))
+			last = e
+			i = e
+		} else {
+			i = a + 1
+		}
+	}
+	b.WriteString(t[last:])
+	return b.String()
+}
+func decodeAt(t string, j int) (rune, int) {
+	if t[j] < 128 {
+		return rune(t[j]), 1
+	}
+	r := []rune(t[j:min(len(t), j+4)])
+	if len(r) == 0 {
+		return 0, 1
+	}
+	return r[0], len(string(r[0]))
+}
+
+// stripStrings: l.replace(/\/\/.*$/, ”).replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""'),
+// written out by hand (Go's regexes have no backreferences), backtracking as JavaScript does.
+func stripStrings(l string) string {
+	l = jsre(`\/\/.*$`).ReplaceAllString(l, "")
+	term := func(i int) bool {
+		return l[i] == '\n' || l[i] == '\r' || strings.HasPrefix(l[i:], "\u2028") || strings.HasPrefix(l[i:], "\u2029")
+	}
+	var b strings.Builder
+	for i := 0; i < len(l); {
+		q := l[i]
+		if q == '\'' || q == '"' || q == '`' {
+			fail := map[int]bool{}
+			var rep func(p int) (int, bool)
+			rep = func(p int) (int, bool) {
+				if fail[p] {
+					return 0, false
+				}
+				if p < len(l) && l[p] == '\\' && p+1 < len(l) && !term(p+1) {
+					if e, ok := rep(p + 2); ok {
+						return e, true
+					}
+				}
+				if p < len(l) && l[p] != q && !term(p) {
+					if e, ok := rep(p + 1); ok {
+						return e, true
+					}
+				}
+				if p < len(l) && l[p] == q {
+					return p + 1, true
+				}
+				fail[p] = true
+				return 0, false
+			}
+			if e, ok := rep(i + 1); ok {
+				b.WriteString(`""`)
+				i = e
+				continue
+			}
+		}
+		b.WriteByte(l[i])
+		i++
+	}
+	return b.String()
+}
+
+type shape struct {
+	removed *omap[bool]
+	resig   *omap[[2]string]
+	edited  map[string]bool
+	renamed *omap[string]
+}
+
+// shapeChanges: what one side removed and what it changed the shape of, between from and to.
+func shapeChanges(repo, from, to string) shape {
+	s := shape{newOmap[bool](), newOmap[[2]string](), map[string]bool{}, newOmap[string]()}
+	sp := jsre(`\s+`)
+	flat := func(t string) string { return sp.ReplaceAllString(t, "") }
+	for _, f := range changedFiles(repo, from, to) {
+		bt, bok := sgit(repo, "show", from+":"+f)
+		at, aok := sgit(repo, "show", to+":"+f)
+		before, after := defined(bt, bok, f), defined(at, aok, f)
+		var gone, fresh []string
+		for _, n := range before.keys {
+			if !after.has(n) {
+				gone = append(gone, n)
+			}
+		}
+		for _, n := range after.keys {
+			if !before.has(n) {
+				fresh = append(fresh, n)
+			}
+		}
+		same := func(x, y string) bool {
+			b := before.m[x].body
+			want := flat(after.m[y].body)
+			return flat(replaceNamed(b, x, y, "")) == want || flat(replaceNamed(b, x, y, "(<")) == want
+		}
+		for _, x := range gone {
+			for _, y := range fresh {
+				if same(x, y) {
+					s.renamed.set(x, y)
+					break
+				}
+			}
+		}
+		for _, name := range before.keys {
+			d := before.m[name]
+			a, ok := after.m[name]
+			if !ok {
+				s.removed.set(name, true)
+				continue
+			}
+			if a.body != d.body {
+				s.edited[name] = true
+			}
+			if d.hasSig && a.hasSig && d.sig != a.sig {
+				s.resig.set(name, [2]string{d.sig, a.sig})
+			}
+		}
+	}
+	for _, name := range append([]string{}, s.removed.keys...) {
+		if utf16Len(name) < 3 {
+			s.removed.del(name)
+		}
+	}
+	if len(s.removed.keys) > 0 {
+		args := []string{"grep", "-h", "-o", "-w", "-F"}
+		for _, n := range s.removed.keys {
+			args = append(args, "-e", n)
+		}
+		hits, _ := sgit(repo, append(args, to)...)
+		for _, h := range strings.Split(hits, "\n") {
+			s.removed.del(h[strings.Index(h, ":")+1:])
+		}
+	}
+	for _, name := range append([]string{}, s.resig.keys...) {
+		n := strings.Replace(name, "$", "[$]", 1)
+		const sp = "[[:space:]]"
+		pat := "(function[*]?|class|const|let|var)" + sp + "+" + n + "([^A-Za-z0-9_$]|$)|^" + sp + "+((async|static|get|set)" + sp + "+)*" + n + sp + "*[(<]"
+		defs, _ := sgit(repo, "grep", "-c", "-E", pat, to, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs")
+		count := 0
+		for _, l := range strings.Split(defs, "\n") {
+			parts := strings.Split(l, ":")
+			if v, err := strconv.Atoi(jsTrim(parts[len(parts)-1])); err == nil {
+				count += v
+			}
+		}
+		if count > 1 {
+			s.resig.del(name)
+		}
+	}
+	return s
+}
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func uses(lines []string, name string, call bool) bool {
+	esc := strings.Replace(name, "$", `\$`, 1)
+	var re string
+	if call {
+		re = `(^|[^\w$])` + esc + `\s*\(`
+	} else {
+		re = `(^|[^\w$])` + esc + `([^\w$]|$)`
+	}
+	r := jsre(re)
+	for _, l := range lines {
+		if r.MatchString(stripStrings(l)) {
+			return true
+		}
+	}
+	return false
+}
+
+const defRe = `(?m)^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{`
+
+func touchesDefs(repo, a, b string) bool {
+	s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", a, b, "--"}, codePats...)...)
+	var minus []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---") {
+			minus = append(minus, l)
+		}
+	}
+	return jsre(defRe).MatchString(strings.Join(minus, "\n"))
+}
+
+type fix struct {
+	from, to, in string
+	calls        bool
+}
+type problem struct {
+	kind, name, detail string
+	fix                *fix
+}
+
+func (p problem) json() *Obj {
+	o := obj("kind", p.kind, "name", p.name, "detail", p.detail)
+	if p.fix != nil {
+		f := obj("from", p.fix.from, "to", p.fix.to, "in", p.fix.in)
+		if p.fix.calls {
+			f.Set("calls", true)
+		}
+		o.Set("fix", f)
+	}
+	return o
+}
+
+// breaksTogether: base is where my branch started, mine my branch tip, main what I'm landing onto.
+func breaksTogether(repo, base, mine, main string) []problem {
+	var problems []problem
+	if !touchesDefs(repo, base, mine) && !touchesDefs(repo, base, main) {
+		return problems
+	}
+	theirs, ours := shapeChanges(repo, base, main), shapeChanges(repo, base, mine)
+	myNew, theirNew := addedLines(repo, base, mine), addedLines(repo, base, main)
+	bt := func(s string) string { return "`" + s + "`" }
+	for _, n := range theirs.removed.keys {
+		if uses(myNew, n, false) && !(ours.edited[n] && theirs.renamed.has(n)) {
+			if ours.edited[n] {
+				problems = append(problems, problem{"edited what main deleted", n, "main deleted " + bt(n) + ", which your branch still has and changed; decide whether it should come back", nil})
+			} else {
+				p := problem{"uses removed name", n, "main removed or renamed " + bt(n) + ", and your new code still uses it", nil}
+				if theirs.renamed.has(n) {
+					p.fix = &fix{n, theirs.renamed.m[n], "mine", false}
+				}
+				problems = append(problems, p)
+			}
+		}
+	}
+	for _, n := range ours.removed.keys {
+		if uses(theirNew, n, false) {
+			p := problem{"uses removed name", n, "you removed or renamed " + bt(n) + ", and new code on main still uses it", nil}
+			if ours.renamed.has(n) {
+				p.fix = &fix{n, ours.renamed.m[n], "main", false}
+			}
+			problems = append(problems, p)
+		}
+	}
+	named := map[string]bool{}
+	for _, p := range problems {
+		named[p.name] = true
+	}
+	for _, x := range theirs.renamed.keys {
+		y := theirs.renamed.m[x]
+		if !named[x] && uses(myNew, x, true) {
+			problems = append(problems, problem{"uses removed name", x, "main renamed " + bt(x) + " to " + bt(y) + ", and your new code still calls " + bt(x), &fix{x, y, "mine", true}})
+		}
+	}
+	for _, x := range ours.renamed.keys {
+		y := ours.renamed.m[x]
+		if !named[x] && uses(theirNew, x, true) {
+			problems = append(problems, problem{"uses removed name", x, "you renamed " + bt(x) + " to " + bt(y) + ", and new code on main still calls " + bt(x), &fix{x, y, "main", true}})
+		}
+	}
+	for _, n := range theirs.resig.keys {
+		w := theirs.resig.m[n]
+		if uses(myNew, n, true) && !ours.resig.has(n) {
+			problems = append(problems, problem{"changed signature", n, "main changed " + bt(n+"("+w[0]+")") + " to " + bt(n+"("+w[1]+")") + "; check your new calls to it", nil})
+		}
+	}
+	for _, n := range ours.resig.keys {
+		w := ours.resig.m[n]
+		if uses(theirNew, n, true) && !theirs.resig.has(n) {
+			problems = append(problems, problem{"changed signature", n, "you changed " + bt(n+"("+w[0]+")") + " to " + bt(n+"("+w[1]+")") + "; new code on main calls it", nil})
+		}
+	}
+	return problems
+}
+
+// carryRenames: carry exact renames into the other side's new code, in the working tree.
+// Returns how many lines changed.
+func carryRenames(repo, base, mainTip string, fixes []*fix) int {
+	changed := 0
+	for _, fx := range fixes {
+		rng := []string{mainTip, "HEAD"}
+		if fx.in == "main" {
+			rng = []string{base, mainTip}
+		}
+		file := ""
+		added := newOmap[map[string]bool]()
+		d, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color"}, rng...)...)
+		for _, l := range strings.Split(d, "\n") {
+			if strings.HasPrefix(l, "+++ ") {
+				file = l[min(6, len(l)):]
+				continue
+			}
+			if file != "" && strings.HasPrefix(l, "+") && hasWord(l, fx.from) {
+				if !added.has(file) {
+					added.set(file, map[string]bool{})
+				}
+				added.m[file][l[1:]] = true
+			}
+		}
+		for _, f := range added.keys {
+			lines := added.m[f]
+			path := repo + "/" + f
+			b, err := os.ReadFile(path)
+			if err != nil {
+				panic(err)
+			}
+			text := string(b)
+			ls := strings.Split(text, "\n")
+			for i, l := range ls {
+				if lines[l] {
+					changed++
+					if fx.calls {
+						ls[i] = replaceNamed(l, fx.from, fx.to, "(")
+					} else {
+						ls[i] = replaceNamed(l, fx.from, fx.to, "")
+					}
+				}
+			}
+			if out := strings.Join(ls, "\n"); out != text {
+				_ = os.WriteFile(filepath.Clean(path), []byte(out), 0o644)
+			}
+		}
+	}
+	return changed
+}

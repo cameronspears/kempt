@@ -61,16 +61,17 @@ We tested it with real Claude Code agents working on a real TypeScript project, 
 
 At 48 agents, weft cut the agents' work by **76%**, the cost by **50%** and the time by **26%**. Without weft, the wasted effort grows faster than the team; with weft it grows in step with the work. All the measurements, and how to repeat them, are in [The proof](#the-proof) below.
 
-It's plain git underneath: agents keep using the git commands they already know, and nothing changes for you unless several agents are actually touching the same code. No server, no account, no dependencies, about 1,500 lines of JavaScript. One command sets it up and one takes it out.
+It's plain git underneath: agents keep using the git commands they already know, and nothing changes for you unless several agents are actually touching the same code. No server, no account, no dependencies: one small program, written in Go. One command sets it up and one takes it out.
 
 ## Install
 
-Needs Node 20+ and git.
+Needs git. On a Mac or Linux:
 
 ```bash
-npm install -g github:cameronspears/weft
-weft install
+curl -fsSL https://raw.githubusercontent.com/cameronspears/weft/main/install.sh | sh
 ```
+
+That downloads the weft program into `~/.local/bin` and runs `weft install`. If you have Go, `go install github.com/cameronspears/weft@latest && weft install` does the same.
 
 `weft install` turns weft on for every git repo on your machine, adds a pre-edit warning hook to Claude Code, and tells your agents how to use it (a marked section of `~/.claude/CLAUDE.md`). `weft off` takes all of it out again. For other agents (Cursor, Codex, Aider), `weft notes >> AGENTS.md` adds the same instructions to your repo.
 
@@ -134,18 +135,18 @@ N branches all run `weft land` at the same instant, with a one-second project ch
 
 ### How fast each command is
 
-24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). Each command run 5 times on a busy, shared laptop; the first run starts with nothing remembered. ([`bench/speed.mjs`](bench/speed.mjs))
+24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). All three versions in one run, each command 5 times; the table shows the best of the repeat runs. ([`bench/speed.mjs`](bench/speed.mjs))
 
-| Command | Before | Now, first run | Now, after that |
+| Command | Before (Node) | Faster Node | Now (Go) |
 |---|---|---|---|
-| Edit hook (before every edit) | 0.68 s | 0.38 s | 0.13 s |
-| `weft status` | 6.2 s | 0.77 s | 0.19 s |
-| `weft sync` (already up to date) | 0.44 s | 0.13 s | 0.13 s |
-| `weft rename --dry-run` | 0.39 s | 0.22 s | 0.22 s |
-| Merge where git gets stuck | 0.24 s | 0.15 s | 0.13 s |
-| 24 agents run `weft land` at once | 24.5 s | 3.8 s | |
+| `weft status` | 2.5 s | 98 ms | 56 ms |
+| Edit hook (before every edit) | 222 ms | 59 ms | 19 ms |
+| `weft rename --dry-run` | 160 ms | 139 ms | 27 ms |
+| Merge, one file | 88 ms | 68 ms | 20 ms |
+| `weft sync` (already up to date) | 173 ms | 64 ms | 44 ms |
+| 24 agents run `weft land` at once | 26 s | 9.3 s | 5.8 s |
 
-Repeat runs varied by up to 2× on this machine; the ratios held. Before and after give identical output, and the merge accuracy runs give the same answer on every case. With many agents, `land` mostly waits on the project's own check, which this test skips.
+All three give identical output. The Go version gave the same answer as the Node version on all 20,040 merge cases from four real projects, and on 220 renames. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
 
 ### Merges, scored against the right answer
 
@@ -210,7 +211,7 @@ Everything prints JSON, because the main reader is an agent.
 
 **Warn before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
 
-**Fast because it rarely asks git.** Starting a git process costs 10 to 40ms, more than the work weft asks of it. So weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes.
+**Fast because it rarely asks git.** weft is a compiled Go program, so it starts in a few milliseconds, which matters for a hook that runs before every edit. Starting a git process costs 10 to 40ms, more than the work weft asks of it, so weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes.
 
 ## How it compares, measured
 
@@ -289,6 +290,7 @@ If you only need better merging across many languages, Mergiraf and Weave cover 
 ## Reproduce it
 
 ```bash
+go build                                                   # the benchmarks run ./weft
 bench/e2e.sh /tmp/w-git && bench/e2e.sh /tmp/w-weft weft   # three agents, plain git vs weft
 bench/e2e-land.sh /tmp/w-land                              # breaks-together + simultaneous landing
 bench/scaling.sh ~/code/your-ts-repo "6 12 24"            # real agents, both arms (rewrite the tasks in bench/live-big.sh)
