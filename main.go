@@ -1951,8 +1951,9 @@ const usage = `usage: weft <command>
   status    where am I, and which other agents are editing the same functions
   sync      catch up with main; if stuck, says exactly which functions clash
   commit    weft commit -m "msg" [files]  (also catches changes made by commit hooks)
-  land      put my branch on main: one agent at a time, checked for 'breaks together' and by
-            the project's checks (git config weft.check "npm test"); --push to push main after
+  land      put my branch on main, together with everyone else waiting (one check for the batch),
+            checked for 'breaks together' and by the project's checks
+            (git config weft.check "npm test"); --push to push main after
   rename    weft rename <old> <new>: rename a function, method, class, type or constant everywhere it's
             used (only real code: not strings, comments or same-named fields of other objects);
             runs the checks and undoes everything if they fail. --dry-run to preview

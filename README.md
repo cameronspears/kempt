@@ -124,18 +124,18 @@ What the numbers say:
 
 ### Landing 6 to 96 agents at the same instant
 
-N branches all run `weft land` at the same instant, with a one-second project check. One at a time, the queue grows by a check per agent. In batches, whoever holds the lock lands everyone waiting at once, so the queue barely grows. No AI involved. ([`bench/landing.sh`](bench/landing.sh))
+N branches all run `weft land` at the same instant, with a one-second project check. One at a time, the queue grows by a check per agent. In batches, whoever holds the lock lands everyone waiting at once, so the queue barely grows. No AI involved. "One at a time" is weft's last one-at-a-time version (from git history, measured 1 December); "weft batches" is the current version, the median of 3 runs. ([`bench/landing.sh`](bench/landing.sh))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/landing-dark.svg">
-  <img alt="Seconds until all are on main: one at a time 9, 18, 36, 64, 130; weft batches 2.5, 3.2, 5.4, 10.5, 18.7 at 6, 12, 24, 48, 96 agents." src="docs/charts/landing.svg" width="720">
+  <img alt="Seconds until all are on main: one at a time 9, 18, 36, 64, 130; weft batches 2.3, 2.5, 3.0, 3.7, 10.6 at 6, 12, 24, 48, 96 agents." src="docs/charts/landing.svg" width="720">
 </picture>
 
-96 agents land in **19 seconds instead of 130**, 7× faster, and every change ends up on main both ways.
+96 agents land in **11 seconds instead of 130**, 12× faster, and every change ends up on main both ways. On a busy machine single runs vary: in 1 of 3 runs at 48 and 96 agents, this Mac's memory manager paused some agents' git for over half a minute, and those runs took 33 and 42 seconds.
 
 ### How fast each command is
 
-24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). All three versions in one run, each command 5 times; the table shows the best of the repeat runs. ([`bench/speed.mjs`](bench/speed.mjs))
+24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). Each command runs 5 times; the table shows the best of the repeat runs. ([`bench/speed.mjs`](bench/speed.mjs))
 
 | Command | Before (Node) | Faster Node | Go | Go, tuned |
 |---|---|---|---|---|
@@ -146,21 +146,21 @@ N branches all run `weft land` at the same instant, with a one-second project ch
 | `weft sync` (already up to date) | 173 ms | 64 ms | 32 ms | 11 ms |
 | 24 agents run `weft land` at once | 26 s | 9.3 s | 1.7 s | 1.5 s |
 
-All four give identical output. The Go version gave the same answer as the Node version on all 20,040 merge cases from four real projects, and on 220 renames; the tuned version gives the same split as the first Go version on 58,289 real files and the same answer on 800 renames. The two Go columns were measured together in a later run on a quieter machine. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
+All four give identical output. The Go version gave the same answer as the Node version on all 20,040 merge cases from four real projects, and on 220 renames; the tuned version gives the same split as the first Go version on 58,289 real files and the same answer on 800 renames. The Node columns were measured together in one run, the two Go columns together in a later one. The merge row is a file git gets stuck on, run the way git runs it. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
 
 ### Merges, scored against the right answer
 
-Most merge benchmarks count "did it finish". A merge that finishes *wrong* is worse than one that stops, so weft is scored against exact right answers. Take a real commit, give part of it to one "agent" and part to another, both starting from the commit's parent: the real commit is the right answer. 20,503 cases from 604 real commits in three repos (TypeScript, React, JavaScript, CSS, Markdown, JSON). ([`bench/split.mjs`](bench/split.mjs), [`bench/stuck.mjs`](bench/stuck.mjs))
+Most merge benchmarks count "did it finish". A merge that finishes *wrong* is worse than one that stops, so weft is scored against exact right answers. Take a real commit, give part of it to one "agent" and part to another, both starting from the commit's parent: the real commit is the right answer. 19,903 cases from 614 real commits in three repos (TypeScript, React, JavaScript, CSS, Markdown, JSON), run on the current version. ([`bench/split.mjs`](bench/split.mjs), [`bench/stuck.mjs`](bench/stuck.mjs))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/merge-dark.svg">
-  <img alt="Merges scored against the right answer, for plain git and weft, in four scenarios; see the table below." src="docs/charts/merge.svg" width="720">
+  <img alt="Merges scored against the right answer. Edits to different spots: git 99.9% right, weft 99.97%. Same-spot additions: git 1.2%, weft 97.7%. Neighbouring lines: git 0%, weft 99.3%. Real disagreements: both always stop. Quiet wrong merges: git 0, weft 1 of 19,903." src="docs/charts/merge.svg" width="720">
 </picture>
 
 - **Where git already works, weft changes nothing.** Git's own merge runs first and a clean git result is used untouched, so weft can't spoil a merge git gets right.
-- **Where git stops for no good reason, weft gets it right:** two agents adding code at the same spot (97%, from git's 0.2%) and two agents changing neighbouring lines (99%, from 0%).
+- **Where git stops for no good reason, weft gets it right:** two agents adding code at the same spot (97.7%, from git's 1.2%) and two agents changing neighbouring lines (99.3%, from 0%).
 - **Where two agents genuinely disagree, both stop.** That's correct: no merger should guess between two different edits to the same line.
-- **Silently wrong merges:** 19 of weft's 20 in the same-spot row are git's own (git merges cleanly but differently from the real commit, and weft passes git's clean result through). weft's own: 3 in 20,503.
+- **Silently wrong merges:** 1 in 19,903, and none on a real disagreement. Everywhere else weft either got the right answer or stopped.
 
 ### Safe renames
 
@@ -179,7 +179,7 @@ Run on every recent unmerged agent branch in seven real repos, the breaks-togeth
 
 ### What testing found and fixed
 
-The benchmarks earned their keep by finding weft's own bugs, all fixed and re-measured before the numbers above: statements reordered in a script, duplicated functions when both sides renamed one, blank lines lost, a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it, `sync` catching up with a stale remote main. That's why git runs first and why every automatic step is checked.
+The benchmarks earned their keep by finding weft's own bugs, all fixed and re-measured before the numbers above: statements reordered in a script, duplicated functions when both sides renamed one, blank lines lost, a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it, `sync` catching up with a stale remote main, and (found by Go's race detector) two git calls started at once both looking up where git lives. That's why git runs first and why every automatic step is checked.
 
 ---
 
@@ -211,11 +211,11 @@ Everything prints JSON, because the main reader is an agent.
 
 **Warn before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
 
-**Fast because it rarely asks git.** weft is a compiled Go program, so it starts in a few milliseconds, which matters for a hook that runs before every edit. Starting a git process costs 10 to 40ms, more than the work weft asks of it, so weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes. Like git's own index, it knows a file hasn't changed from its size and modification time, so the hook doesn't re-read every agent's copy on every edit. Other agents' work lands on local main, so `weft sync` fetches from the remote at most once every 30 seconds for all agents on the machine.
+**Fast because it rarely asks git.** weft is a compiled Go program, so it starts in a few milliseconds, which matters for a hook that runs before every edit. Each git call costs 3 to 4 ms just to start (7 ms through macOS's `/usr/bin/git` launcher, which weft skips), more than the work weft usually asks of it, so weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes. Like git's own index, it knows a file hasn't changed from its size and modification time, so the hook doesn't re-read every agent's copy on every edit. Other agents' work lands on local main, so `weft sync` fetches from the remote at most once every 30 seconds for all agents on the machine.
 
 ## How it compares, measured
 
-Two other tools tackle merging for parallel agents: [Mergiraf](https://mergiraf.org) (syntax-aware merging for 33 languages) and [Weave](https://github.com/Ataraxy-Labs/weave) (entity-level merging for agents, with its own `weave land`). Rather than compare feature lists, we ran both through the same tests as weft, each used the way its own documentation says.
+Two other tools tackle merging for parallel agents: [Mergiraf](https://mergiraf.org) (syntax-aware merging for 30 programming languages and 11 file formats) and [Weave](https://github.com/Ataraxy-Labs/weave) (entity-level merging for agents, with its own `weave land`). Rather than compare feature lists, we ran both through the same tests as weft, each used the way its own documentation says. Versions tested: Mergiraf 0.20.0 and Weave 0.7.1, the current releases on 1 December 2026.
 
 ### Real agents, every tool its own way
 
@@ -253,12 +253,12 @@ The same right-answer benchmark as above, with each tool run exactly as git runs
 
 | Two agents… | Cases | plain git | weft | Mergiraf | Weave |
 |---|---|---|---|---|---|
-| edit different spots of a file | 3,468 | 99.9% right | **100% right** | 99.9% right, 1 wrong | 90.1% right, 23 wrong |
+| edit different spots of a file | 3,468 | 99.9% right | **99.97% right** | 99.9% right, 1 wrong | 90.1% right, 23 wrong |
 | each add new code at the same spot | 1,211 | 1.8% right | **97.9% right**, 1 wrong | 34.8% right, 22 wrong | 29.7% right, 145 wrong |
 | change neighbouring lines | 1,467 | 0% right | **99.3% right** | 29.1% right, 15 wrong | 16.5% right, 17 wrong |
 | change the same lines differently (right answer: stop) | 8,718 | always stops | **always stops** | 36 merged anyway | 80 merged anyway |
 
-- **weft resolves almost everything git gives up on, and almost never guesses wrong:** 1 quiet wrong merge in 14,864 (a test case that splits a CSS rule in half; every tool got the same case).
+- **weft resolves almost everything git gives up on, and almost never guesses wrong:** 1 quiet wrong merge in 14,864 (re-run on 2 December with the current weft on the same three projects: same rates, still 1 quiet wrong merge, now in 19,903 cases) (a test case that splits a CSS rule in half; every tool got the same case).
 - **Mergiraf is careful but resolves about a third** of the cases git stops on. It made 74 quiet wrong merges, half of them on real disagreements it should have stopped on.
 - **Weave resolves less than a third and makes the most quiet mistakes** (265). It also stops on 9% of edits to different spots that plain git merges without trouble.
 - **This test found a weft bug, now fixed:** when a stylesheet has two rules with the same selector and two agents rename one of them differently, weft kept both instead of stopping. That case now stops, and the numbers above are from the fixed version.
@@ -271,8 +271,8 @@ To keep this fair, the benchmark counts both new blocks in either order as right
 | | Merge that understands code | Warns before a clash | Catches "breaks together" | Safe rename | Landing |
 |---|---|---|---|---|---|
 | **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
-| [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ many languages; replaces git's merge | claims/locks via MCP | per-file gate (lost changes, duplicates, syntax) + your verify command | – | ✓ one at a time, retries, publishes to a remote |
-| [Mergiraf](https://mergiraf.org) | ✓ 33 languages | – | – | – | – |
+| [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ 38 languages; replaces git's merge | advisory claims (experimental, off by default) | per-file gate (lost changes, duplicates, syntax), `weave check` for names left dangling in other files, + your verify command | – | ✓ one at a time, retries, publishes to a remote (a queue is experimental) |
+| [Mergiraf](https://mergiraf.org) | ✓ 30 languages + 11 file formats | – | – | – | – |
 | Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per pull request |
 | Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – (each agent gets a copy; merging is plain git, the "plain git" arm above) |
 
@@ -285,7 +285,7 @@ If you only need better merging across many languages, Mergiraf and Weave cover 
 - **Renames need a type check to be fully safe.** Without one, `weft rename` refuses ambiguous names and can't catch its own misses.
 - **The pre-edit hook is Claude Code only** for now. Every other command works with any agent or human.
 - **The live trials** ran on one laptop and one project, two rounds per arm per size. Treat exact numbers as indicative; the direction held in every round.
-- Early software (v0.1). It runs on the author's machine across every repo.
+- Early software (v0.2). It runs on the author's machine across every repo.
 
 ## Reproduce it
 
@@ -298,6 +298,7 @@ bench/landing.sh "6 12 24 48 96"                           # simultaneous landin
 node bench/split.mjs ~/code/repo 300                       # two agents, exact right answers
 node bench/stuck.mjs ~/code/repo 300                       # where git gets stuck, and true clashes
 node bench/renames.mjs ~/copy-of-repo 60                   # random renames on a copy with weft.check set
+node bench/speed.mjs ~/code/your-ts-repo 24                # how fast each command is, with 24 agents
 node bench/charts.mjs                                      # redraw the charts from bench/results/
 ```
 

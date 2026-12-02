@@ -179,7 +179,7 @@ if (existsSync(R('merge.json'))) {
   const keys = [{ key: 'right', name: 'Right', color: 'good' }, { key: 'stuck', name: 'Stopped', color: 'warning' }, { key: 'wrong', name: 'Wrong (silently)', color: 'critical' }];
   const note = v => (v.wrong ? `${v.wrong} silently wrong` : undefined);
   const rows = d.flatMap(s => [{ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'plain git', values: s.git, note: note(s.git) }, { group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'weft', values: s.weft, note: note(s.weft) }]);
-  save('merge', t => statusBars(t, { title: 'Merges scored against the right answer', subtitle: 'Two "agents" each do part of a real commit; the real commit is the right answer. 3 repos, 604 commits.',
+  save('merge', t => statusBars(t, { title: 'Merges scored against the right answer', subtitle: 'Two "agents" each do part of a real commit; the real commit is the right answer. 3 repos, 614 commits.',
     rows, keys, desc: d.map(s => `${s.scenario}: git right ${s.git.right}, stuck ${s.git.stuck}, wrong ${s.git.wrong}; weft right ${s.weft.right}, stuck ${s.weft.stuck}, wrong ${s.weft.wrong}`).join('. ') }));
 }
 

@@ -69,7 +69,8 @@ const sym = [...base.matchAll(/^  ([a-z]\w{5,})\(/gm)].map(m => m[1]).find(x => 
 
 const cases = [
   ['hook (before every edit)', me, ['hook'], JSON.stringify({ tool_input: { file_path: join(me, big), old_string: oldStr, new_string: oldStr + ' ' } })],
-  ['merge-driver (per file git merges)', md, ['merge-driver', 'O', 'A', 'B', big], null, () => writeFileSync(join(md, 'A'), readFileSync(join(md, 'A0')))],
+  // As git calls it: the driver's shell tried git merge-file first; 1 = the conflicts it found (older versions ignore it)
+  ['merge-driver (a file git gets stuck on)', md, ['merge-driver', 'O', 'A', 'B', big, '1'], null, () => writeFileSync(join(md, 'A'), readFileSync(join(md, 'A0')))],
   ['status', me, ['status']],
   ['sync (already up to date)', join(W, 'a0'), ['sync']],
   ['rename --dry-run', join(W, 'a0'), ['rename', sym, sym + 'X', '--dry-run']],

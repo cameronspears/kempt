@@ -1,7 +1,7 @@
 package main
 
 // Talking to git quickly: run the real binary (macOS's /usr/bin/git is a launcher that adds
-// about 15ms a call), read the small files git keeps (HEAD, refs, the worktree list) directly,
+// about 3-4ms a call), read the small files git keeps (HEAD, refs, the worktree list) directly,
 // start independent calls at the same time, and fetch many file versions through one process.
 
 import (

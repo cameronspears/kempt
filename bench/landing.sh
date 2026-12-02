@@ -10,7 +10,8 @@ for f in cli merge diff3 semantic; do git -C "$HERE" show 481da35:src/$f.mjs > "
 secs() { "$HERE/bench/landrush.sh" "$1" "$2" 1 "$3" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); if (r.landed !== r.n || r.changesOnMain !== r.n) process.exit(1); console.log(r.seconds)"; }
 echo "[" > "$WORK/landing.json"; first=1
 for n in $SIZES; do
-  s=$(secs "$WORK/run-old" "$n" "$WORK/old/src/cli.mjs"); b=$(secs "$WORK/run-new" "$n" "$HERE/weft")
+  s=$(secs "$WORK/run-old" "$n" "$WORK/old/src/cli.mjs")
+  b=$(for r in 1 2 3; do secs "$WORK/run-new" "$n" "$HERE/weft"; done | sort -n | sed -n 2p) # median of 3: one slow run (a busy machine) can't decide it
   [ $first = 1 ] || echo "," >> "$WORK/landing.json"; first=0
   printf ' { "n": %s, "single": %s, "batch": %s }' "$n" "$s" "$b" >> "$WORK/landing.json"; echo "$n agents: one at a time $s s, batches $b s"
 done
