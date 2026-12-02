@@ -4,17 +4,19 @@
 // Here a file is split into named pieces (functions, methods, types, sections).
 // Pieces merge by name; only two edits to the *same* piece fall back to git's line merge.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { diff3, combineSeparate, combineRenames } from './diff3.mjs';
 import { join } from 'node:path';
+import { GIT } from './git.mjs';
 
-const tmp = mkdtempSync(join(tmpdir(), 'merge-'));
+let tmp; // made on first use: most runs never need it
 
 // Plain git line merge. Returns { text, conflict }.
 export function lineMerge(ours, base, theirs, style = []) {
+  if (!tmp) { tmp = mkdtempSync(join(tmpdir(), 'merge-')); process.on('exit', () => rmSync(tmp, { recursive: true, force: true })); }
   const p = ['o', 'b', 't'].map((n, i) => { const f = join(tmp, n); writeFileSync(f, [ours, base, theirs][i]); return f; });
-  try { return { text: execFileSync('git', ['merge-file', '-p', ...style, ...p], { encoding: 'utf8', maxBuffer: 1 << 28 }), conflict: false }; }
+  try { return { text: execFileSync(GIT, ['merge-file', '-p', ...style, ...p], { encoding: 'utf8', maxBuffer: 1 << 28 }), conflict: false }; }
   catch (e) { if (e.status > 0 && e.status < 128) return { text: e.stdout, conflict: true }; throw e; }
 }
 
@@ -27,11 +29,21 @@ export function lineMerge(ours, base, theirs, style = []) {
 // and decorator lines just above it travel with it.
 // onIdent(start, end), if given, is called for every identifier in code (not in strings,
 // comments or JSX text), which is what a safe rename needs.
+// Character classes by code (ASCII only, like the regexes \w and [A-Za-z_$]): 1 = part of a name, 2 = can start one.
+const CH = new Uint8Array(128);
+for (let c = 0; c < 128; c++) { const s = String.fromCharCode(c); CH[c] = (/[\w$]/.test(s) ? 1 : 0) | (/[A-Za-z_$]/.test(s) ? 2 : 0); }
+const REGEX_AFTER = '(,=:[!&|?{};+-*%<>~^'; // a '/' after one of these starts a regex, not a division
+const isWord = c => c < 128 && (CH[c] & 1) === 1, isStart = c => c < 128 && (CH[c] & 2) === 2;
+// Split into lines, each keeping its '\n' (same as text.split(/(?<=\n)/), several times faster).
+export const splitLines = text => { const out = []; let s = 0;
+  for (let e = text.indexOf('\n'); e >= 0; e = text.indexOf('\n', s)) { out.push(text.slice(s, e + 1)); s = e + 1; }
+  if (s < text.length || !out.length) out.push(text.slice(s)); return out; };
+
 export function lineDepths(text, jsx = false, onIdent = null) {
   const out = [{ depth: 0, inside: false }]; let depth = 0, i = 0, prev = '';
   const stack = []; // template literal nesting: depth at which each ${ opened
   const n = text.length;
-  const skipString = q => { i++; while (i < n && text[i] !== q) { if (text[i] === '\\') i++; else if (text[i] === '\n') { i--; break; } i++; } }; // unterminated: let the main loop see the newline
+  const skipString = q => { const qc = q.charCodeAt(0); i++; while (i < n) { const d = text.charCodeAt(i); if (d === qc) break; if (d === 92) i++; else if (d === 10) { i--; break; } i++; } }; // unterminated: let the main loop see the newline
   const skipTemplate = () => { // returns true if we stopped at ${
     i++; while (i < n) { const c = text[i];
       if (c === '\\') { i += 2; continue; }
@@ -42,9 +54,9 @@ export function lineDepths(text, jsx = false, onIdent = null) {
   // React (JSX): inside <tags>text</tags> an apostrophe is just a letter, and {...} is code again.
   const nl = () => out.push({ depth, inside: true });
   const ident = (jsxSlot = false) => { // at the first letter of a name: report it, leave i on its last letter
-    let j = i + 1; while (j < n && /[\w$]/.test(text[j])) j++;
+    let j = i + 1; while (j < n && isWord(text.charCodeAt(j))) j++;
     if (onIdent) onIdent(i, j, jsxSlot); i = j - 1; }; // jsxSlot: directly inside a JSX {…} value, where {x} is not an object
-  const startsName = () => /[A-Za-z_$]/.test(text[i]) && !/[\w$]/.test(text[i - 1] || '');
+  const startsName = () => isStart(text.charCodeAt(i)) && !isWord(text.charCodeAt(i - 1));
   const skipExpr = () => { // at '{': skip to its matching '}'
     let d = 0;
     for (; i < n; i++) { const c = text[i];
@@ -80,27 +92,30 @@ export function lineDepths(text, jsx = false, onIdent = null) {
   const jsxStart = () => jsx && /[A-Za-z>]/.test(text[i + 1] || '') && !/^<[\w$.]+\s*(,|extends\b)/.test(text.slice(i, i + 40)) &&
     (!prev || /[(,=:[!&|?{};>]/.test(prev) || /\b(return|default|yield|await)$/.test(text.slice(Math.max(0, i - 8), i).trimEnd()));
   for (; i < n; i++) {
+    const cc = text.charCodeAt(i);
+    if (cc === 10) { out.push({ depth, inside: false }); continue; }
+    if (cc === 32 || cc === 9 || cc === 13) continue;
+    if (isStart(cc) && !isWord(text.charCodeAt(i - 1))) { ident(); prev = 'x'; continue; } // most of a file: names
     const c = text[i];
-    if (c === '\n') { out.push({ depth, inside: false }); continue; }
     if (c === '<' && jsxStart()) { skipJsx(); prev = 'x'; continue; }
-    if (c === ' ' || c === '\t' || c === '\r') continue;
-    if (c === '/' && text[i + 1] === '/') { while (i < n && text[i + 1] !== '\n') i++; continue; }
-    if (c === '/' && text[i + 1] === '*') { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) { if (text[i] === '\n') out.push({ depth, inside: true }); i++; } i++; continue; }
+    if (c === '/' && text[i + 1] === '/') { const e = text.indexOf('\n', i); i = e < 0 ? n : e - 1; continue; }
+    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2), end = e < 0 ? n : e;
+      for (let k = text.indexOf('\n', i + 2); k >= 0 && k < end; k = text.indexOf('\n', k + 1)) out.push({ depth, inside: true });
+      i = end + 1; continue; }
     if (c === '"' || c === "'") { skipString(c); prev = 'x'; continue; }
     if (c === '`') { if (skipTemplate()) { stack.push(depth); depth++; } prev = 'x'; continue; }
-    if (c === '/' && (!prev || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /\b(return|typeof|case|do|else|in|of|void|yield|await)$/.test(text.slice(Math.max(0, i - 7), i).trimEnd()))) {
+    if (c === '/' && (!prev || REGEX_AFTER.includes(prev) || (prev === 'x' && /\b(return|typeof|case|do|else|in|of|void|yield|await)$/.test(text.slice(Math.max(0, i - 7), i).trimEnd())))) {
       i++; let cls = false; while (i < n && text[i] !== '\n') { const d = text[i]; if (d === '\\') i++; else if (d === '[') cls = true; else if (d === ']') cls = false; else if (d === '/' && !cls) break; i++; }
       if (text[i] === '\n') i--; // not a regex after all: let the main loop see the newline
       prev = 'x'; continue;
     }
-    if (startsName()) { ident(); prev = 'x'; continue; }
     if (c === '{' || c === '(' || c === '[') depth++;
     else if (c === '}' || c === ')' || c === ']') {
       depth--;
       if (c === '}' && stack.length && stack[stack.length - 1] === depth) { stack.pop(); if (skipTemplate()) { stack.push(depth); depth++; } }
     }
     // `x!` (TypeScript's non-null mark) ends an expression, unlike a leading `!`
-    prev = /[A-Za-z0-9_$]/.test(c) || (c === '!' && /[x)\]]/.test(prev)) ? 'x' : c;
+    prev = isWord(c.charCodeAt(0)) || (c === '!' && /[x)\]]/.test(prev)) ? 'x' : c;
   }
   return out;
 }
@@ -140,7 +155,7 @@ function cut(lines, depths, from, to, depth, indent, keyOf) {
 }
 
 export function splitCode(text, file = '') {
-  const lines = text.split(/(?<=\n)/), depths = lineDepths(text, /\.[jt]sx$/.test(file));
+  const lines = splitLines(text), depths = lineDepths(text, /\.[jt]sx$/.test(file));
   if (depths[depths.length - 1].depth !== 0 && text.endsWith('\n')) return null; // unbalanced: don't be clever
   const topKey = l => { for (const [re, f] of TOP_NAME) { const m = l.match(re); if (m) return f(m); } return null; };
   return cut(lines, depths, 0, lines.length, 0, 0, topKey).map(p => {

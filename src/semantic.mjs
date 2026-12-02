@@ -3,10 +3,11 @@
 // adds a new use of the old name. Git can't see it; this checks for it in a second or so.
 import { execFileSync } from 'node:child_process';
 import { splitCode } from './merge.mjs';
+import { GIT } from './git.mjs';
 import * as require_fs from 'node:fs';
 
 const CODE = /\.(m?[jt]sx?|cjs)$/;
-const git = (repo, args) => { try { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return e.status === 1 ? '' : null; } };
+const git = (repo, args) => { try { return execFileSync(GIT, ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return e.status === 1 ? '' : null; } };
 
 // Names a file defines, with a one-line signature for functions/methods.
 function defined(text, file) {

@@ -3,9 +3,10 @@
 // Agents keep using plain git; `setup` makes git's own merges, rebases and pulls use the
 // code-aware merger. The other commands answer the questions agents keep asking git.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, appendFileSync, statSync, cpSync, rmSync, renameSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, closeSync, unlinkSync, appendFileSync, statSync, cpSync, rmSync, renameSync, readdirSync, realpathSync } from 'node:fs';
+import { GIT, git, tryGit, gitAll, show, repoOf, refSha, headOf, worktrees, weftOn, memo } from './git.mjs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { merge, splitCode, splitCss } from './merge.mjs';
@@ -13,16 +14,16 @@ import { breaksTogether, carryRenames } from './semantic.mjs';
 import { planRename } from './rename.mjs';
 
 const ME = fileURLToPath(import.meta.url);
-const git = (args, opts = {}) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trimEnd();
-const tryGit = (args, opts) => { try { return git(args, opts); } catch { return null; } };
 const out = (o) => console.log(typeof o === 'string' ? o : JSON.stringify(o, null, 1));
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 
 const FILES = ['*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.md', '*.json', '*.css', '*.scss'];
-const mainBranch = () => ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])) || die('no main or master branch');
+const repo = () => repoOf('.') || die('not in a git repo');
+const tip = (common, name) => refSha(common, name.startsWith('origin/') ? `refs/remotes/${name}` : `refs/heads/${name}`);
+const mainBranch = (common = repo().common) => ['main', 'master'].find(b => tip(common, b)) || die('no main or master branch');
 // What to catch up with: local main (where weft land puts work), unless the remote's main is ahead of it.
-const upstream = () => { const m = mainBranch(), o = `origin/${m}`;
-  if (!tryGit(['rev-parse', '-q', '--verify', o])) return m;
+const upstream = (common = repo().common) => { const m = mainBranch(common), o = `origin/${m}`, os = tip(common, o);
+  if (!os || os === tip(common, m)) return m;
   return tryGit(['merge-base', '--is-ancestor', o, m]) !== null ? m : tryGit(['merge-base', '--is-ancestor', m, o]) !== null ? o : m; };
 
 // ---------- setup: plug the merger into git (this clone only, nothing committed) ----------
@@ -44,9 +45,12 @@ const globalAttr = () => { const x = tryGit(['config', '--global', 'core.attribu
 const MARK = '# weft: merge by function (remove with: weft off)';
 // The live copy is frozen: editing the source folder never changes what git runs until `weft install`.
 const LIVE = join(homedir(), '.local', 'share', 'weft');
-// git runs the driver through sh. Exit 0 = merged, 7 = real conflict (written with markers).
-// Anything else (a crash) falls back to git's own merge, so a bug can't leave a half-merged file.
-const driverCmd = cli => `node "${cli}" merge-driver %O %A %B %P; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`;
+// git runs the driver through sh. Git's own line merge goes first, right in the shell: when it
+// works, that is weft's answer anyway, and it saves starting Node (most merges end here).
+// Otherwise weft runs: exit 0 = merged, 7 = real conflict (written with markers). Anything else
+// (a crash) falls back to git's own merge, so a bug can't leave a half-merged file.
+const driverCmd = cli => `g="${GIT}"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.weft && mv %A.weft %A && exit 0; rm -f %A.weft; ` +
+  `node "${cli}" merge-driver %O %A %B %P; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`;
 // The block of agent instructions weft adds to ~/.claude/CLAUDE.md (between markers, so `off` can take it out).
 const AGENT_NOTE = `<!-- weft:start -->
 # Git with several agents (weft)
@@ -110,16 +114,20 @@ function off() {
 function mergeDriver([O, A, B, P]) {
   const r = merge(P, readFileSync(O, 'utf8'), readFileSync(A, 'utf8'), readFileSync(B, 'utf8'));
   writeFileSync(A, r.text);
-  // diary: every merge the layer made, so anything odd can be traced later (weft diary)
-  try { appendFileSync(join(git(['rev-parse', '--git-common-dir']), 'weft-merges.log'), JSON.stringify({ at: new Date().toISOString(), file: P, how: r.how, conflict: r.conflict, branch: tryGit(['branch', '--show-current']) }) + '\n'); } catch {}
+  // diary: every merge git couldn't do alone, so anything odd can be traced later (weft diary)
+  try { const g = repoOf('.'); appendFileSync(join(g.common, 'weft-merges.log'), JSON.stringify({ at: new Date().toISOString(), file: P, how: r.how, conflict: r.conflict, branch: headOf(g.gitDir, g.common).branch || '' }) + '\n'); } catch {}
   process.exit(r.conflict ? 7 : 0);
 }
 
 // ---------- which functions/sections did a change touch? ----------
 // Every named piece of a file (functions, methods as Class.method, CSS rules, Markdown
 // sections) with its text, or null if the file can't be split.
+const piecesSeen = new Map(); // agents mostly share one old version of a file: split it once
 function namedPieces(file, text) {
   if (text == null || !/\.(m?[jt]sx?|cjs|md|s?css)$/.test(file)) return null;
+  const k = file + '\0' + text; if (!piecesSeen.has(k)) piecesSeen.set(k, splitNamed(file, text)); return piecesSeen.get(k);
+}
+function splitNamed(file, text) {
   const ps = /\.md$/.test(file) ? mdHeads(text) : /\.s?css$/.test(file) ? splitCss(text) : splitCode(text, file);
   const flat = (list, pre = '') => list.flatMap(p => p.kids ? [[pre + p.key, p.head + p.tail], ...flat(p.kids, short(p.key) + '.')] : [[pre + p.key, p.text]]);
   return ps ? new Map(flat(ps).map(([k, v]) => [short(k), v])) : null;
@@ -139,71 +147,103 @@ const mdHeads = text => { const out = []; let cur = { key: '<top>', text: '' };
 
 // Abandoned copies (no commit and no edit to this file in 3 days) don't count as "another agent".
 const STALE_MS = 3 * 864e5;
-const isStale = (wt, file) => { // no git needed: the file's and the branch tip's modification times
-  let m = 0; try { m = statSync(join(wt, file)).mtimeMs; } catch {}
-  return Date.now() - Math.max(headTime(wt), m) > STALE_MS;
+const isStale = (w, common, file) => { // no git needed: the file's and the branch tip's modification times
+  let m = 0; try { m = statSync(join(w.top, file)).mtimeMs; } catch {}
+  return Date.now() - Math.max(headTime(w.gitDir, common), m) > STALE_MS;
 };
 // When a worktree's branch last moved, from its ref file's modification time (commits and resets touch it).
-function headTime(wt) {
+function headTime(gitDir, common) {
   try {
-    let gd = join(wt, '.git'); const st = readFileSync(gd, 'utf8').match(/^gitdir: (.*)$/m); if (st) gd = resolve(wt, st[1].trim());
-    const head = readFileSync(join(gd, 'HEAD'), 'utf8').trim(); if (!head.startsWith('ref: ')) return statSync(join(gd, 'HEAD')).mtimeMs;
-    const common = existsSync(join(gd, 'commondir')) ? resolve(gd, readFileSync(join(gd, 'commondir'), 'utf8').trim()) : gd;
-    try { return statSync(join(common, head.slice(5))).mtimeMs; } catch { return statSync(join(gd, 'HEAD')).mtimeMs; }
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim(); if (!head.startsWith('ref: ')) return statSync(join(gitDir, 'HEAD')).mtimeMs;
+    try { return statSync(join(common, head.slice(5))).mtimeMs; } catch { return statSync(join(gitDir, 'HEAD')).mtimeMs; }
   } catch { return Date.now(); } // unsure: treat as active
 }
+const blobId = buf => createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
 
-// What a worktree has changed since it left main, including uncommitted edits.
-// What a worktree has changed since it left main, including uncommitted edits. With `only`,
-// work out which pieces changed just for those files (the expensive part).
-function workOf(dir, up, only) {
-  const g = a => tryGit(['-C', dir, ...a]);
-  const base = g(['merge-base', 'HEAD', up]); if (!base) return null;
-  const files = new Set((g(['diff', '--name-only', base]) || '').split('\n').filter(Boolean)
-    .concat((g(['ls-files', '--others', '--exclude-standard']) || '').split('\n').filter(Boolean)));
-  const res = {};
-  for (const f of files) {
-    if (only && !only.has(f)) { res[f] = null; continue; }
-    const before = g(['show', `${base}:${f}`]);
-    let after = null; try { after = readFileSync(join(dir, f), 'utf8'); } catch {}
-    res[f] = changedPieces(f, before, after);
+// What the other agents' worktrees have changed in `files` and not landed yet:
+// { others: [{ top, branch, files: { file: pieces } }], abandoned }. Answers are remembered by
+// (file, where that worktree left main, its copy's contents), so they survive other agents
+// landing and only a copy that really changed costs anything. What's left goes to git all at
+// once: the merge bases side by side, then every old version through one process.
+// `only` (piece names) asks just "did they touch these?": a copy that still holds main's exact
+// text of each is ruled out with a text search, no splitting needed.
+async function theirWork(r, up, files, only = null) {
+  const upSha = tip(r.common, up), cache = memo(r.common), res = [];
+  for (const w of worktrees(r.common)) {
+    if (w.top === r.top) continue;
+    const head = headOf(w.gitDir, r.common), copies = [];
+    for (const f of files) { let buf = null; try { buf = readFileSync(join(w.top, f)); } catch {} copies.push({ f, buf }); } // null: not there (deleted, or never had it)
+    res.push({ w, head, copies, got: {} });
   }
-  return { base, files: res };
+  const heads = [...new Set(res.map(x => x.head.sha))].filter(h => !cache.get(`mb|${h}|${upSha}`));
+  (await gitAll(heads.map(h => ['merge-base', h, upSha]), { cwd: r.top })).forEach((b, i) => b && cache.set(`mb|${heads[i]}|${upSha}`, b));
+  const misses = [];
+  for (const x of res) {
+    const base = cache.get(`mb|${x.head.sha}|${upSha}`); if (!base) continue;
+    for (const { f, buf } of x.copies) {
+      const key = `p|${f}|${base}|${buf ? blobId(buf) : '-'}`, hit = cache.get(key);
+      if (hit === undefined) misses.push({ x, f, buf, key, spec: `${base}:${f}` }); else if (hit) x.got[f] = hit;
+    }
+  }
+  if (only?.length) {
+    const ukeys = m => only.map(n => `u|${m.key}|${upSha}|${n}`);
+    const open = misses.filter(m => !ukeys(m).every(k => cache.get(k)));
+    const mp = open.length ? namedPieces(files[0], (await show([`${upSha}:${files[0]}`], r.top))[0]) : null; // (the hook asks about one file)
+    misses.splice(0, misses.length, ...open.filter(m => {
+      const text = m.buf && m.buf.toString('utf8'), ok = !!(mp && text) && only.every(n => mp.get(n) && text.includes(mp.get(n).trim()));
+      if (ok) ukeys(m).forEach(k => cache.set(k, 1)); return !ok;
+    }));
+  }
+  const before = await show(misses.map(m => m.spec), r.top);
+  misses.forEach((m, i) => { const now = m.buf && m.buf.toString('utf8'), p = before[i] === now ? [] : changedPieces(m.f, before[i], now);
+    if (p.length) m.x.got[m.f] = p; cache.set(m.key, p.length ? p : 0); });
+  cache.save();
+  const others = []; let abandoned = 0;
+  for (const { w, head, got } of res) {
+    const fs = Object.keys(got); if (!fs.length) continue;
+    if (fs.every(f => isStale(w, r.common, f))) { abandoned++; continue; }
+    others.push({ top: w.top, branch: head.branch, files: got });
+  }
+  return { others, abandoned };
 }
-function status() {
-  const up = upstream(); // no fetch here: status should be instant (sync fetches)
-  const here = resolve(git(['rev-parse', '--show-toplevel']));
-  const [behind, ahead] = (tryGit(['rev-list', '--left-right', '--count', `${up}...HEAD`]) || '0 0').split(/\s+/).map(Number);
-  const mine = workOf(here, up) || { files: {} };
+
+async function status() {
+  const r = repo(), up = upstream(r.common); // no fetch here: status should be instant (sync fetches)
+  const g = a => ['-C', r.top, ...a];
+  const [base, untracked, porcelain, counts] = await gitAll([g(['merge-base', 'HEAD', up]), g(['ls-files', '--others', '--exclude-standard']), g(['status', '--porcelain']), g(['rev-list', '--left-right', '--count', `${up}...HEAD`])]);
+  const [behind, ahead] = (counts || '0 0').split(/\s+/).map(Number);
+  const changed = {};
+  if (base) {
+    const files = [...new Set(((await gitAll([g(['diff', '--name-only', base])]))[0] || '').split('\n').concat((untracked || '').split('\n')).filter(Boolean))];
+    const before = await show(files.map(f => `${base}:${f}`), r.top);
+    files.forEach((f, i) => { let after = null; try { after = readFileSync(join(r.top, f), 'utf8'); } catch {} changed[f] = changedPieces(f, before[i], after); });
+  }
   const s = {
-    branch: tryGit(['branch', '--show-current']) || '(detached)', main: up, ahead, behind,
-    uncommitted: (git(['status', '--porcelain']) || '').split('\n').filter(Boolean).length,
-    inProgress: ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD'].filter(f => existsSync(join(git(['rev-parse', '--git-dir']), f))),
-    changed: mine.files, overlaps: [],
+    branch: headOf(r.gitDir, r.common).branch || '(detached)', main: up, ahead, behind,
+    uncommitted: (porcelain || '').split('\n').filter(Boolean).length,
+    inProgress: ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD'].filter(f => existsSync(join(r.gitDir, f))),
+    changed, overlaps: [],
   };
   // Other agents = other worktrees of this repo with work not yet on main.
-  const wts = git(['worktree', 'list', '--porcelain']).split('\n').filter(l => l.startsWith('worktree ')).map(l => resolve(l.slice(9)));
-  const mineSet = new Set(Object.keys(mine.files));
-  for (const wt of wts) {
-    if (!mineSet.size) break; // nothing of mine to collide with
-    if (wt === here || !existsSync(wt)) continue;
-    const theirs = workOf(wt, up, mineSet); if (!theirs) continue; // pieces only for files we share
-    const tf = Object.keys(theirs.files).filter(f => mineSet.has(f)); if (!tf.length) continue;
-    if (tf.every(f => isStale(wt, f))) { s.abandoned = (s.abandoned || 0) + 1; continue; }
-    for (const [f, pieces] of Object.entries(theirs.files)) {
-      if (!mine.files[f] || !pieces) continue;
-      const both = mine.files[f].filter(p => pieces.includes(p) || p.startsWith('(') || pieces.some(q => q.startsWith('(')));
-      s.overlaps.push({ file: f, worktree: wt, branch: tryGit(['-C', wt, 'branch', '--show-current']), sameParts: both, risk: both.length ? 'same part: check before landing' : 'same file, different parts: will merge cleanly' });
-    }
+  const mine = Object.keys(changed);
+  const { others, abandoned } = mine.length ? await theirWork(r, up, mine) : { others: [], abandoned: 0 };
+  if (abandoned) s.abandoned = abandoned;
+  for (const o of others) for (const [f, pieces] of Object.entries(o.files)) {
+    const both = changed[f].filter(p => pieces.includes(p) || p.startsWith('(') || pieces.some(q => q.startsWith('(')));
+    s.overlaps.push({ file: f, worktree: o.top, branch: o.branch, sameParts: both, risk: both.length ? 'same part: check before landing' : 'same file, different parts: will merge cleanly' });
   }
   out(s);
 }
 
 // ---------- sync: bring my branch up to date with main ----------
-function sync() {
-  const up = upstream(); tryGit(['fetch', '-q']);
-  if (git(['status', '--porcelain', '--untracked-files=no'])) die('you have uncommitted changes: commit them first (weft commit -m "...")');
-  const before = git(['rev-parse', 'HEAD']), base = git(['merge-base', 'HEAD', up]);
+async function sync() {
+  const r = repo(), remote = /^\s*\[remote\s/m.test(readFileSync(join(r.common, 'config'), 'utf8'));
+  const [, dirty] = await gitAll([remote ? ['fetch', '-q'] : ['--version'], ['status', '--porcelain', '--untracked-files=no']]); // both at once
+  if (dirty === null) die('git status failed here');
+  if (dirty) die('you have uncommitted changes: commit them first (weft commit -m "...")');
+  const up = upstream(r.common), before = headOf(r.gitDir, r.common).sha, upSha = tip(r.common, up);
+  if (before === upSha || tryGit(['merge-base', '--is-ancestor', upSha, before]) !== null) return out({ ok: true, onTopOf: up, note: 'already up to date' });
+  const base = git(['merge-base', 'HEAD', up]);
   try {
     git(['rebase', '--no-autosquash', up], { env: { ...process.env, GIT_EDITOR: 'true' } });
     // Exact renames meeting the other side's new code get carried here too, not only at landing.
@@ -260,53 +300,23 @@ function pieceAt(file, text, needle) {
   return found.map(short);
 }
 
-// A worktree's current commit without starting git: follow .git -> gitdir -> HEAD -> ref.
-function headOf(wt) {
-  try {
-    let gd = join(wt, '.git'); const st = readFileSync(gd, 'utf8').match(/^gitdir: (.*)$/m); if (st) gd = resolve(wt, st[1].trim());
-    const head = readFileSync(join(gd, 'HEAD'), 'utf8').trim(); if (!head.startsWith('ref: ')) return head;
-    const common = existsSync(join(gd, 'commondir')) ? resolve(gd, readFileSync(join(gd, 'commondir'), 'utf8').trim()) : gd, ref = head.slice(5);
-    try { return readFileSync(join(common, ref), 'utf8').trim(); } catch {}
-    return (readFileSync(join(common, 'packed-refs'), 'utf8').match(new RegExp(`^([0-9a-f]{40}) ${ref}$`, 'm')) || [])[1] || head;
-  } catch { return tryGit(['-C', wt, 'rev-parse', 'HEAD']) || ''; }
-}
-
-function hook() {
+async function hook() {
   let input; try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { return; }
   const file = input.tool_input?.file_path; if (!file) return;
-  const dir = dirname(file); const top = tryGit(['-C', dir, 'rev-parse', '--show-toplevel']); if (!top) return;
-  process.chdir(top);
-  if (!tryGit(['config', 'merge.weft.driver'])) return; // weft is off for this repo: say nothing
-  const m = ['main', 'master'].find(b => tryGit(['rev-parse', '-q', '--verify', b])); if (!m) return; // never get in the way
-  const rel = file.slice(resolve(top).length + 1), up = upstream();
+  const r = repoOf(dirname(file)); if (!r || !weftOn(r.common)) return; // not a repo, or weft is off for it: say nothing
+  if (!['main', 'master'].some(b => tip(r.common, b))) return; // never get in the way
+  process.chdir(r.top);
+  let dir = dirname(file); try { dir = realpathSync(dir); } catch {} // the same spelling of the path as r.top (/tmp vs /private/tmp)
+  const rel = join(dir, basename(file)).slice(r.top.length + 1), up = upstream(r.common);
   let current = null; try { current = readFileSync(file, 'utf8'); } catch {}
   const old = input.tool_input.old_string ?? input.tool_input.edits?.[0]?.old_string;
   const mine = old ? pieceAt(rel, current, old) : null; // Write = whole file
+  const { others } = await theirWork(r, up, [rel], mine);
   const notes = [];
-  const wts = git(['worktree', 'list', '--porcelain']).split('\n').filter(l => l.startsWith('worktree ')).map(l => resolve(l.slice(9)));
-  // Fast skip: a worktree whose copy matches any version main has had hasn't changed it.
-  const onMain = new Set((tryGit(['log', '-n', '300', '--format=', '--raw', '--no-abbrev', up, '--', rel]) || '').match(/\b[0-9a-f]{40}\b/g));
-  const cacheFile = process.env.WEFT_CACHE || join(git(['rev-parse', '--git-common-dir']), 'weft-hook-cache.json'), upSha = git(['rev-parse', up]);
-  let cache = {}, dirty = false; try { cache = JSON.parse(readFileSync(cacheFile, 'utf8')); } catch {}
-  const blob = buf => createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
-  // Main's exact text of the pieces I'm about to edit: a worktree whose copy still contains all of
-  // it verbatim hasn't touched them, so it's skipped with a text search instead of git.
-  const mainPieces = mine && mine.length ? namedPieces(rel, tryGit(['show', `${up}:${rel}`])) : null;
-  const untouched = text => mainPieces && mine.every(n => { const t = mainPieces.get(n); return t && text.includes(t.trim()); });
-  for (const wt of wts) {
-    if (wt === resolve(top)) continue;
-    let buf; try { buf = readFileSync(join(wt, rel)); } catch { continue; }
-    const id = blob(buf); if (onMain.has(id) || untouched(buf.toString('utf8')) || isStale(wt, rel)) continue;
-    const key = `${wt}|${headOf(wt)}|${upSha}|${id}`;
-    let theirs = cache[key];
-    if (!theirs) {
-      const base = tryGit(['-C', wt, 'merge-base', 'HEAD', up]); if (!base) continue;
-      theirs = cache[key] = changedPieces(rel, tryGit(['-C', wt, 'show', `${base}:${rel}`]), buf.toString('utf8')); dirty = true;
-    }
-    const clash = mine ? mine.filter(p => theirs.includes(p)) : theirs;
-    if (clash.length) notes.push(`${tryGit(['-C', wt, 'branch', '--show-current']) || wt} (worktree ${wt}) has unlanded changes to ${clash.slice(0, 5).join(', ')}`);
+  for (const o of others) {
+    const theirs = o.files[rel], clash = mine ? mine.filter(p => theirs.includes(p)) : theirs;
+    if (clash.length) notes.push(`${o.branch || o.top} (worktree ${o.top}) has unlanded changes to ${clash.slice(0, 5).join(', ')}`);
   }
-  if (dirty) { const keys = Object.keys(cache); for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete cache[k]; try { writeFileSync(cacheFile, JSON.stringify(cache)); } catch {} }
   if (!notes.length) return;
   out({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext:
     `Heads up from weft: another agent is changing the same part of ${rel}. ${notes.join('; ')}. ` +
@@ -414,29 +424,34 @@ function lock(file, who, waitMs) {
 // once. If the batch fails its checks, it falls back to one at a time so one bad change can't
 // block the rest. Queue time stops growing with the number of agents.
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const qdir = () => join(git(['rev-parse', '--git-common-dir']), 'weft-queue');
+let QD; const qdir = () => QD ??= join(repo().common, 'weft-queue');
 const qfile = b => join(qdir(), b.replace(/[^\w.-]/g, '_') + '.json');
 const qread = b => { try { return JSON.parse(readFileSync(qfile(b), 'utf8')); } catch { return null; } };
 const qwrite = e => { mkdirSync(qdir(), { recursive: true }); const f = qfile(e.branch), t = f + '.' + process.pid; writeFileSync(t, JSON.stringify(e)); renameSync(t, f); };
 const qall = () => { try { return readdirSync(qdir()).filter(f => f.endsWith('.json')).map(f => { try { return JSON.parse(readFileSync(join(qdir(), f), 'utf8')); } catch { return null; } }).filter(Boolean); } catch { return []; } };
 
 function land(args) {
-  const anyway = args.includes('--anyway'), m = mainBranch(), branch = tryGit(['branch', '--show-current']);
+  const r = repo(), anyway = args.includes('--anyway'), m = mainBranch(r.common), { branch, sha } = headOf(r.gitDir, r.common);
   if (!branch || branch === m) die(`land from your own branch, not ${branch || 'a detached HEAD'}`);
   if (git(['status', '--porcelain', '--untracked-files=no'])) die('you have uncommitted changes: commit them first (weft commit -m "...")');
-  const lockFile = join(git(['rev-parse', '--git-common-dir']), 'weft-land.lock');
-  qwrite({ branch, head: git(['rev-parse', 'HEAD']), at: Date.now(), pid: process.pid, status: 'waiting', anyway });
+  const lockFile = join(r.common, 'weft-land.lock');
+  qwrite({ branch, head: sha, at: Date.now(), pid: process.pid, status: 'waiting', anyway });
   const until = Date.now() + 10 * 60e3;
   for (;;) { // wait for my turn, unless a leader lands (or refuses) me first
     const e = qread(branch); if (e && e.status !== 'waiting') return settle(e, m, args);
     if (lock(lockFile, branch, 0) === true) break;
     if (Date.now() > until) die('the landing queue has been busy for over 10 minutes; try again later');
-    sleep(250);
+    sleep(50); // a file read: checking often costs nothing, and the next leader starts sooner
   }
   try {
     const e = qread(branch); if (e && e.status !== 'waiting') return settle(e, m, args);
-    const batch = qall().filter(x => x.status === 'waiting' && alive(x.pid)).sort((x, y) => x.at - y.at);
-    leadBatch(batch, m, branch);
+    // Keep landing whoever is waiting (agents who joined during the last batch too) before
+    // handing the lock on: no gap between batches. Capped so a busy queue can't hold me forever.
+    for (const stop = Date.now() + 60e3; Date.now() < stop;) {
+      const batch = qall().filter(x => x.status === 'waiting' && alive(x.pid)).sort((x, y) => x.at - y.at);
+      if (!batch.length) break;
+      leadBatch(batch, m, branch);
+    }
     return settle(qread(branch), m, args);
   } finally { try { unlinkSync(lockFile); } catch {} }
 }
@@ -444,24 +459,25 @@ function land(args) {
 // I hold the lock: land the whole batch, working in my own (clean) worktree so the project's
 // installed packages are there for the checks. My branch is restored afterwards.
 function leadBatch(batch, m, myBranch) {
+  const g = repo(), HEAD = () => headOf(g.gitDir, g.common).sha; // detached while stacking: HEAD holds the commit itself
   const check = tryGit(['config', 'weft.check']) || autoCheck();
   const ed = { env: { ...process.env, GIT_EDITOR: 'true' } };
   const baselines = new Map(); // main commit -> its check output ('' = passed)
   const runCheck = start => {
     if (!check) return { ok: true };
     const o = runCheckCmd(check); if (o === null) return { ok: true };
-    if (!baselines.has(start)) { const here = git(['rev-parse', 'HEAD']); git(['checkout', '-q', '--detach', start]); baselines.set(start, runCheckCmd(check) || ''); git(['checkout', '-q', '--detach', here]); }
+    if (!baselines.has(start)) { const here = HEAD(); git(['checkout', '-q', '--detach', start]); baselines.set(start, runCheckCmd(check) || ''); git(['checkout', '-q', '--detach', here]); }
     const fresh = baselines.get(start) && newErrors(baselines.get(start), o);
     return fresh && !fresh.length ? { ok: true, note: 'no new errors (main already fails this check)' } : { ok: false, output: o.slice(-3000) };
   };
   // stack entries on the current main; returns the ones that went on cleanly
   const stack = entries => {
-    const start = git(['rev-parse', m]), on = [];
+    const start = tip(g.common, m), on = [];
     git(['checkout', '-q', '--detach', start]);
     for (const e of entries) {
-      const save = git(['rev-parse', 'HEAD']), base = git(['merge-base', e.head, start]);
-      const commits = git(['rev-list', '--reverse', '--no-merges', e.head, `^${start}`]).split('\n').filter(Boolean);
-      try { for (const c of commits) git(['cherry-pick', '--allow-empty', '--keep-redundant-commits', c], ed); }
+      const save = HEAD(), [base, list] = [git(['merge-base', e.head, start]), git(['rev-list', '--reverse', '--no-merges', e.head, `^${start}`])];
+      const commits = list.split('\n').filter(Boolean);
+      try { if (commits.length) git(['cherry-pick', '--allow-empty', '--keep-redundant-commits', ...commits], ed); }
       catch { tryGit(['cherry-pick', '--abort']); git(['reset', '-q', '--hard', save]); qwrite({ ...e, status: 'refused', steps: [{ step: 'catch up with main', ok: false, why: 'same lines changed on both sides' }], next: 'run: weft sync   (it shows exactly where), then weft land' }); continue; }
       let problems = breaksTogether('.', base, e.head, save), carried = [];
       if (problems.length && problems.every(p => p.fix)) {
@@ -478,7 +494,7 @@ function leadBatch(batch, m, myBranch) {
     if (where) git(['-C', where.match(/^worktree (.*)$/m)[1], 'merge', '--ff-only', '-q', tip]);
     else git(['update-ref', `refs/heads/${m}`, tip, before]);
   };
-  const landed = (r, size) => { const tip = git(['rev-parse', 'HEAD']); moveMain(tip, r.start);
+  const landed = (r, size) => { const tip = HEAD(); moveMain(tip, r.start);
     for (const { e, carried } of r.on) qwrite({ ...e, status: 'landed', main: tip, batch: size, steps: [{ step: 'catch up with main', ok: true }, ...(carried.length ? [{ step: 'carry renames', ok: true, renames: carried }] : []), { step: 'breaks-together check', ok: true }, { step: check ? `checks: ${check}` : 'checks', ok: true, ...(check ? {} : { note: 'none set (git config weft.check "npm test")' }) }, { step: 'move main', ok: true, main: tip.slice(0, 8), landedTogether: size }] }); };
   try {
     const r = stack(batch);
@@ -518,7 +534,7 @@ function autoCheck() {
 const finish = (report, code) => { report.ok = code === 0; out(report); process.exitCode = code; };
 
 const [cmd, ...rest] = process.argv.slice(2);
-const cmds = { install: () => install(rest), off, notes: () => console.log(AGENT_NOTE.replace(/<!-- weft:(start|end) -->\n?/g, '').trim()), diary, setup, status, sync, commit: () => commit(rest), land: () => land(rest), rename: () => rename(rest), hook: () => { try { hook(); } catch {} } /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
+const cmds = { install: () => install(rest), off, notes: () => console.log(AGENT_NOTE.replace(/<!-- weft:(start|end) -->\n?/g, '').trim()), diary, setup, status: () => status(), sync: () => sync(), commit: () => commit(rest), land: () => land(rest), rename: () => rename(rest), hook: () => hook().catch(() => {}) /* a broken hook must never block an edit */, 'merge-driver': () => mergeDriver(rest) };
 if (!cmds[cmd]) {
   out(`usage: weft <command>
   install   turn on for every git repo on this Mac, plus Claude Code's warning hook and agent
