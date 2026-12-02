@@ -336,6 +336,21 @@ function keepsOrder(side, result) {
   return true;
 }
 
+// A name used more than once is told apart by its place (`.a`, `.a#1`). If one side adds,
+// removes or renames a copy, the later copies' numbers shift and would pair up the wrong pieces.
+function shiftsRepeats(B, S) {
+  const counts = (ps, at = '', m = new Map()) => {
+    for (const p of ps) { const k = at + p.key.replace(/#\d+$/, ''); m.set(k, (m.get(k) || 0) + 1); if (p.kids) counts(p.kids, k + '/', m); }
+    return m;
+  };
+  const b = counts(B), s = counts(S);
+  for (const k of new Set([...b.keys(), ...s.keys()])) {
+    const x = b.get(k) || 0, y = s.get(k) || 0;
+    if (x !== y && Math.max(x, y) > 1) return true;
+  }
+  return false;
+}
+
 export function merge(file, base, ours, theirs) {
   base ??= ''; // both sides added the file: merge as if it started empty
   // 1. Git first. If git merges it cleanly, that's the answer: weft can't make a merge git
@@ -360,6 +375,7 @@ export function merge(file, base, ours, theirs) {
       if (body && ours.includes(body) && theirs.includes(body)) return stuck;
     }
   }
+  if (shiftsRepeats(B, O) || shiftsRepeats(B, T)) return stuck;
   const r = mergePieces(B, O, T, { prose: kind === 'prose' });
   const text = r.pieces.map(render).join('');
   const R = split(text);
