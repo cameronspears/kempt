@@ -335,7 +335,28 @@ func uses(lines []string, name string, call bool) bool {
 const defRe = `(?m)^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{`
 
 func touchesDefs(repo, a, b string) bool {
+	if v, ok := touched[repo+"\x00"+a+"\x00"+b]; ok {
+		return v
+	}
 	s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", a, b, "--"}, codePats...)...)
+	return touchesIn(s)
+}
+
+// touchesDefsAll: answer touchesDefs for many pairs of commits at once, side by side.
+var touched = map[string]bool{}
+
+func touchesDefsAll(repo string, pairs [][2]string) {
+	got := make([]bool, len(pairs))
+	each(len(pairs), func(i int) {
+		s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", pairs[i][0], pairs[i][1], "--"}, codePats...)...)
+		got[i] = touchesIn(s)
+	})
+	for i, p := range pairs {
+		touched[repo+"\x00"+p[0]+"\x00"+p[1]] = got[i]
+	}
+}
+
+func touchesIn(s string) bool {
 	var minus []string
 	for _, l := range strings.Split(s, "\n") {
 		if strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---") {

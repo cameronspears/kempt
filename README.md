@@ -137,16 +137,16 @@ N branches all run `weft land` at the same instant, with a one-second project ch
 
 24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). All three versions in one run, each command 5 times; the table shows the best of the repeat runs. ([`bench/speed.mjs`](bench/speed.mjs))
 
-| Command | Before (Node) | Faster Node | Now (Go) |
-|---|---|---|---|
-| `weft status` | 2.5 s | 98 ms | 56 ms |
-| Edit hook (before every edit) | 222 ms | 59 ms | 19 ms |
-| `weft rename --dry-run` | 160 ms | 139 ms | 27 ms |
-| Merge, one file | 88 ms | 68 ms | 20 ms |
-| `weft sync` (already up to date) | 173 ms | 64 ms | 44 ms |
-| 24 agents run `weft land` at once | 26 s | 9.3 s | 5.8 s |
+| Command | Before (Node) | Faster Node | Go | Go, tuned |
+|---|---|---|---|---|
+| `weft status` | 2.5 s | 98 ms | 44 ms | 23 ms |
+| Edit hook (before every edit) | 222 ms | 59 ms | 17 ms | 7 ms |
+| `weft rename --dry-run` | 160 ms | 139 ms | 22 ms | 17 ms |
+| Merge, one file git can't do | 88 ms | 68 ms | 17 ms | 7.5 ms |
+| `weft sync` (already up to date) | 173 ms | 64 ms | 32 ms | 11 ms |
+| 24 agents run `weft land` at once | 26 s | 9.3 s | 1.7 s | 1.5 s |
 
-All three give identical output. The Go version gave the same answer as the Node version on all 20,040 merge cases from four real projects, and on 220 renames. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
+All four give identical output. The Go version gave the same answer as the Node version on all 20,040 merge cases from four real projects, and on 220 renames; the tuned version gives the same split as the first Go version on 58,289 real files and the same answer on 800 renames. The two Go columns were measured together in a later run on a quieter machine. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
 
 ### Merges, scored against the right answer
 
@@ -211,7 +211,7 @@ Everything prints JSON, because the main reader is an agent.
 
 **Warn before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
 
-**Fast because it rarely asks git.** weft is a compiled Go program, so it starts in a few milliseconds, which matters for a hook that runs before every edit. Starting a git process costs 10 to 40ms, more than the work weft asks of it, so weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes.
+**Fast because it rarely asks git.** weft is a compiled Go program, so it starts in a few milliseconds, which matters for a hook that runs before every edit. Starting a git process costs 10 to 40ms, more than the work weft asks of it, so weft reads git's small files (branch tips, the worktree list) directly, starts the git calls it does need side by side, fetches many file versions through one process, and remembers answers in `.git/weft-cache.json` until the file or branch they came from changes. Like git's own index, it knows a file hasn't changed from its size and modification time, so the hook doesn't re-read every agent's copy on every edit. Other agents' work lands on local main, so `weft sync` fetches from the remote at most once every 30 seconds for all agents on the machine.
 
 ## How it compares, measured
 

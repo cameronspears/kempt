@@ -251,11 +251,41 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 	leadRe, expRe := jsre(`^(\s*\/\/.*\n|\s*\/\*[\s\S]*?\*\/\s*)*`), jsre(`^\s*(\/\/.*\n|\s)*export\b`)
 	typeCall := jsre(`^<[\w$.,\s[\]|]*>\s*\(`)
 	jsxRe := jsre(`\.[jt]sx$`)
-	for _, f := range files {
+	// Read every file that could matter side by side; then go through them in order.
+	type scan struct {
+		top, members []span
+		ok           bool
+		uses         []use
+	}
+	scans := make([]*scan, len(files))
+	each(len(files), func(i int) {
+		f := files[i]
 		if !strings.Contains(f.text, from) && !strings.Contains(f.text, to) {
-			continue // nothing here can match either name
+			return // nothing here can match either name
 		}
-		top, members, ok := layout(f.text, f.path)
+		sc := &scan{}
+		scans[i] = sc
+		if sc.top, sc.members, sc.ok = layout(f.text, f.path); !sc.ok {
+			return
+		}
+		text := f.text
+		lineDepths(text, jsxRe.MatchString(f.path), func(a, b int, jsxSlot bool) {
+			if text[a:b] != from {
+				return
+			}
+			c := around(text, a, b)
+			sc.uses = append(sc.uses, use{file: f.path, a: a, b: b, jsxSlot: jsxSlot,
+				member: c.before == '.' && at(text, a-2) != '.',
+				call:   c.after == '(' || (c.after == '<' && typeCall.MatchString(text[c.at:min(len(text), c.at+60)])),
+				key:    (c.after == ':' || (c.after == '?' && c.after2 == ':')) && c.before != 0 && strings.IndexByte("{,;(\n", c.before) >= 0})
+		})
+	})
+	for i, f := range files {
+		sc := scans[i]
+		if sc == nil {
+			continue
+		}
+		top, members, ok := sc.top, sc.members, sc.ok
 		if !ok {
 			if strings.Contains(f.text, from) {
 				return renamePlan{refused: "can't read " + f.path + " safely"}
@@ -294,21 +324,12 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 				clashes = append(clashes, to+" already exists in "+f.path)
 			}
 		}
-		text := f.text
-		lineDepths(text, jsxRe.MatchString(f.path), func(a, b int, jsxSlot bool) {
-			if text[a:b] != from {
-				return
-			}
-			c := around(text, a, b)
-			u := use{file: f.path, a: a, b: b, jsxSlot: jsxSlot,
-				member: c.before == '.' && at(text, a-2) != '.',
-				call:   c.after == '(' || (c.after == '<' && typeCall.MatchString(text[c.at:min(len(text), c.at+60)])),
-				key:    (c.after == ':' || (c.after == '?' && c.after2 == ':')) && c.before != 0 && strings.IndexByte("{,;(\n", c.before) >= 0}
+		for _, u := range sc.uses {
 			found = append(found, u)
 			if u.key {
 				fieldLike = append(fieldLike, u)
 			}
-		})
+		}
 	}
 	if len(clashes) > 0 {
 		return renamePlan{refused: "can't rename to " + to + ": " + clashes[0]}

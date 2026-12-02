@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -150,8 +152,8 @@ func live() string { return filepath.Join(home(), ".local", "share", "weft") }
 // works, that is weft's answer anyway. Otherwise weft runs: exit 0 = merged, 7 = real conflict
 // (written with markers). Anything else (a crash) falls back to git's own merge.
 func driverCmd(bin string) string {
-	return `g="` + gitBin() + `"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.weft && mv %A.weft %A && exit 0; rm -f %A.weft; ` +
-		`"` + bin + `" merge-driver %O %A %B %P; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`
+	return `g="` + gitBin() + `"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.weft; c=$?; [ $c -eq 0 ] && mv %A.weft %A && exit 0; rm -f %A.weft; ` +
+		`"` + bin + `" merge-driver %O %A %B %P $c; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`
 }
 
 const agentNote = "<!-- weft:start -->\n" + `# Git with several agents (weft)
@@ -345,7 +347,13 @@ func mergeDriver(a []string) {
 		exit(2)
 	}
 	rd := func(f string) string { b, err := os.ReadFile(f); must(err); return string(b) }
-	r, err := merge(a[3], rd(a[0]), rd(a[1]), rd(a[2]))
+	// a 5th argument: git merge-file's exit code from the driver's first try (1-127: conflicts)
+	gitStuck := false
+	if len(a) > 4 {
+		c, err := strconv.Atoi(a[4])
+		gitStuck = err == nil && c > 0 && c < 128
+	}
+	r, err := mergeAfter(a[3], rd(a[0]), rd(a[1]), rd(a[2]), gitStuck)
 	must(err)
 	must(os.WriteFile(a[1], []byte(r.text), 0o644))
 	// diary: every merge git couldn't do alone, so anything odd can be traced later (weft diary)
@@ -370,7 +378,31 @@ type named struct {
 	m    map[string]string
 }
 
-var piecesSeen = map[string]*named{} // agents mostly share one old version of a file: split it once
+// Agents mostly share one old version of a file: split it once, even when asked side by side.
+var (
+	piecesMu   sync.Mutex
+	piecesSeen = map[string]*namedOnce{}
+)
+
+type namedOnce struct {
+	sync.Once
+	n *named
+}
+
+// each runs f(0..n-1) on every core at once.
+func each(n int, f func(i int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.NumCPU())
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(i int) {
+			defer func() { <-slots; wg.Done() }()
+			f(i)
+		}(i)
+	}
+	wg.Wait()
+}
 
 func splitAny(file, text string) []*piece {
 	switch {
@@ -389,9 +421,19 @@ func namedPieces(file string, text string, ok bool) *named {
 		return nil
 	}
 	k := file + "\x00" + text
-	if n, hit := piecesSeen[k]; hit {
-		return n
+	piecesMu.Lock()
+	once, hit := piecesSeen[k]
+	if !hit {
+		once = &namedOnce{}
+		piecesSeen[k] = once
 	}
+	piecesMu.Unlock()
+	once.Do(func() { once.n = splitNamed(file, text) })
+	return once.n
+}
+
+// splitNamed: namedPieces without the memo.
+func splitNamed(file, text string) *named {
 	ps := splitAny(file, text)
 	var n *named
 	if ps != nil {
@@ -416,7 +458,6 @@ func namedPieces(file string, text string, ok bool) *named {
 		}
 		flat(ps, "")
 	}
-	piecesSeen[k] = n
 	return n
 }
 
@@ -532,15 +573,27 @@ type other struct {
 // theirWork: what the other agents' worktrees have changed in `fs` and not landed yet. Answers
 // are remembered by (file, where that worktree left main, its copy's contents), so they survive
 // other agents landing. What's left goes to git all at once: the merge bases side by side, then
-// every old version through one process. `only` (piece names) asks just "did they touch these?":
-// a copy that still holds main's exact text of each is ruled out with a text search.
-func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int) {
+// every old version through one process. `only` (piece names, worked out only if needed) asks
+// just "did they touch these?": a copy that still holds main's exact text of each is ruled out
+// with a text search.
+func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]other, int) {
 	upSha := tip(r.common, up)
 	cache := openMemo(r.common)
 	type copy_ struct {
-		f   string
-		buf []byte
-		ok  bool
+		f    string
+		path string
+		id   string // git's id for its contents ("-": not there)
+		buf  []byte // read only when needed
+		ok   bool
+	}
+	text := func(c *copy_) string {
+		if c.buf == nil && c.ok { // read late: name it by what was read, in case it changed meanwhile
+			b, err := os.ReadFile(c.path)
+			if c.buf, c.ok, c.id = b, err == nil, "-"; c.ok {
+				c.id = blobId(b)
+			}
+		}
+		return string(c.buf)
 	}
 	type wk struct {
 		w      wtree
@@ -555,8 +608,9 @@ func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int
 		}
 		x := &wk{w: w, h: headOf(w.gitDir, r.common), got: newOmap[[]string]()}
 		for _, f := range fs {
-			b, err := os.ReadFile(filepath.Join(w.top, f))
-			x.copies = append(x.copies, copy_{f, b, err == nil}) // not ok: not there (deleted, or never had it)
+			p := filepath.Join(w.top, f)
+			id, b, ok := fileId(cache, p)
+			x.copies = append(x.copies, copy_{f, p, id, b, ok}) // not ok: not there (deleted, or never had it)
 		}
 		res = append(res, x)
 	}
@@ -589,38 +643,64 @@ func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int
 	}
 	type miss struct {
 		x    *wk
-		c    copy_
-		key  string
-		spec string
+		c    *copy_
+		base string
 	}
+	keyOf := func(m miss) string { return "p|" + m.c.f + "|" + m.base + "|" + m.c.id }
 	var misses []miss
 	for _, x := range res {
 		base := cstr(mbKey(x.h.sha))
 		if base == "" {
 			continue
 		}
-		for _, c := range x.copies {
-			id := "-"
-			if c.ok {
-				id = blobId(c.buf)
-			}
-			key := "p|" + c.f + "|" + base + "|" + id
-			raw, hit := cache.get(key)
+		for i := range x.copies {
+			m := miss{x, &x.copies[i], base}
+			raw, hit := cache.get(keyOf(m))
 			if !hit {
-				misses = append(misses, miss{x, c, key, base + ":" + c.f})
+				misses = append(misses, m)
 				continue
 			}
 			var ps []string
 			if json.Unmarshal(raw, &ps) == nil && len(ps) > 0 {
-				x.got.set(c.f, ps)
+				x.got.set(m.c.f, ps)
 			}
 		}
+	}
+	// A copy still exactly as its agent found it changed nothing: settle those by git's id for
+	// that old version (asked once, remembered: old versions never change), with no reading,
+	// splitting or text search.
+	idKey := func(m miss) string { return "id|" + m.base + ":" + m.c.f }
+	var ask []string
+	asked := map[string]bool{}
+	for _, m := range misses {
+		if k := idKey(m); cstr(k) == "" && !asked[k] {
+			asked[k] = true
+			ask = append(ask, k[3:])
+		}
+	}
+	if ids := blobIds(r.top, ask); ids != nil {
+		for i, spec := range ask {
+			cache.set("id|"+spec, ids[i])
+		}
+	}
+	open := misses[:0]
+	for _, m := range misses {
+		if cstr(idKey(m)) == m.c.id {
+			cache.set(keyOf(m), 0)
+		} else {
+			open = append(open, m)
+		}
+	}
+	misses = open
+	var only []string
+	if onlyOf != nil && len(misses) > 0 {
+		only = onlyOf()
 	}
 	if len(only) > 0 {
 		ukeys := func(m miss) []string {
 			var ks []string
 			for _, n := range only {
-				ks = append(ks, "u|"+m.key+"|"+upSha+"|"+n)
+				ks = append(ks, "u|"+keyOf(m)+"|"+upSha+"|"+n)
 			}
 			return ks
 		}
@@ -645,10 +725,11 @@ func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int
 		for _, m := range open {
 			ok := mp != nil && m.c.ok
 			if ok {
-				text := string(m.c.buf)
+				text := text(m.c)
+				ok = m.c.ok // (gone since it was looked at)
 				for _, n := range only {
 					t, has := mp.m[n]
-					if !has || !strings.Contains(text, jsTrim(t)) {
+					if !ok || !has || !strings.Contains(text, jsTrim(t)) {
 						ok = false
 						break
 					}
@@ -665,22 +746,26 @@ func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int
 	}
 	var specs []string
 	for _, m := range misses {
-		specs = append(specs, m.spec)
+		specs = append(specs, m.base+":"+m.c.f)
 	}
 	before := show(r.top, specs)
-	for i, m := range misses {
-		now := string(m.c.buf)
-		var p []string
+	got := make([][]string, len(misses))
+	each(len(misses), func(i int) {
+		m := misses[i]
+		now := text(m.c)
 		if before[i].ok == m.c.ok && before[i].out == now {
-			p = []string{}
+			got[i] = []string{}
 		} else {
-			p = changedPieces(m.c.f, before[i].out, before[i].ok, now, m.c.ok)
+			got[i] = changedPieces(m.c.f, before[i].out, before[i].ok, now, m.c.ok)
 		}
+	})
+	for i, m := range misses {
+		p := got[i]
 		if len(p) > 0 {
 			m.x.got.set(m.c.f, p)
-			cache.set(m.key, p)
+			cache.set(keyOf(m), p)
 		} else {
-			cache.set(m.key, 0)
+			cache.set(keyOf(m), 0)
 		}
 	}
 	cache.save()
@@ -726,7 +811,18 @@ func status() {
 	r := repo()
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
 	g := func(a ...string) []string { return append([]string{"-C", r.top}, a...) }
-	rs := gitAll("", [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")})
+	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
+	// Where I left main, if remembered (it never changes for the same two commits): then what I
+	// changed since can be asked in the same round. The merge base is still asked, as a check.
+	h, upSha, memo := headOf(r.gitDir, r.common).sha, tip(r.common, up), openMemo(r.common)
+	mbKey, known := "mb|"+h+"|"+upSha, ""
+	if v, ok := memo.get(mbKey); ok {
+		_ = json.Unmarshal(v, &known)
+	}
+	if known != "" {
+		calls = append(calls, g("diff", "--name-only", known))
+	}
+	rs := gitAll("", calls)
 	counts := "0 0"
 	if rs[3].ok && rs[3].out != "" {
 		counts = rs[3].out
@@ -747,7 +843,16 @@ func status() {
 	var mine []string
 	if rs[0].ok && rs[0].out != "" {
 		base := rs[0].out
-		d := gitAll("", [][]string{g("diff", "--name-only", base)})[0]
+		var d res
+		if base == known {
+			d = rs[4]
+		} else {
+			d = gitAll("", [][]string{g("diff", "--name-only", base)})[0]
+			if h != "" && upSha != "" {
+				memo.set(mbKey, base)
+				memo.save()
+			}
+		}
 		seen := map[string]bool{}
 		for _, f := range append(strings.Split(d.out, "\n"), strings.Split(rs[1].out, "\n")...) {
 			if f != "" && !seen[f] {
@@ -760,9 +865,13 @@ func status() {
 			specs = append(specs, base+":"+f)
 		}
 		before := show(r.top, specs)
+		got := make([][]string, len(mine))
+		each(len(mine), func(i int) {
+			b, err := os.ReadFile(filepath.Join(r.top, mine[i]))
+			got[i] = changedPieces(mine[i], before[i].out, before[i].ok, string(b), err == nil)
+		})
 		for i, f := range mine {
-			b, err := os.ReadFile(filepath.Join(r.top, f))
-			changed.Set(f, changedPieces(f, before[i].out, before[i].ok, string(b), err == nil))
+			changed.Set(f, got[i])
 		}
 	}
 	var inProgress []J
@@ -824,11 +933,18 @@ func anyParen(a []string) bool {
 func sync_() {
 	r := repo()
 	cfg, _ := read(filepath.Join(r.common, "config"))
+	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
+	// fetch every 30 seconds serves every agent on this machine (a fetch from GitHub takes ~0.4 s).
 	first := []string{"--version"}
-	if regexp.MustCompile(`(?m)^\s*\[remote\s`).MatchString(cfg) {
+	stamp := filepath.Join(r.common, "weft-fetched")
+	fetch := regexp.MustCompile(`(?m)^\s*\[remote\s`).MatchString(cfg) && nowMs()-mtimeMs(stamp) > 30e3
+	if fetch {
 		first = []string{"fetch", "-q"}
 	}
 	rs := gitAll("", [][]string{first, {"status", "--porcelain", "--untracked-files=no"}}) // both at once
+	if fetch && rs[0].ok {
+		_ = os.WriteFile(stamp, nil, 0o644)
+	}
 	if !rs[1].ok {
 		die("git status failed here")
 	}
@@ -1072,11 +1188,18 @@ func hook() {
 		old = input.ToolInput.Edits[0].OldString
 	}
 	var mine []string
-	hasMine := false
-	if old != nil && *old != "" {
-		mine, hasMine = pieceAt(rel, string(cur), err == nil, *old) // Write = whole file
+	hasMine, done := false, false
+	mineOf := func() []string { // only worked out if another agent has changed this file
+		if !done && old != nil && *old != "" {
+			mine, hasMine = pieceAt(rel, string(cur), err == nil, *old) // Write = whole file
+		}
+		done = true
+		return mine
 	}
-	others, _ := theirWork(r, up, []string{rel}, mine)
+	others, _ := theirWork(r, up, []string{rel}, mineOf)
+	if len(others) > 0 {
+		mineOf()
+	}
 	var notes []string
 	for _, o := range others {
 		theirs := o.files.m[rel]
@@ -1224,7 +1347,7 @@ func rename(args []string) {
 		die("usage: weft rename <old-name> <new-name> [--in Class] [--file path] [--dry-run] [--no-check]")
 	}
 	from, to := pos[0], pos[1]
-	must(os.Chdir(Git("rev-parse", "--show-toplevel")))
+	must(os.Chdir(repo().top)) // (read from .git directly, as the other commands do)
 	skipDir := regexp.MustCompile(`(^|/)(node_modules|dist|build)/`)
 	var fs []srcFile
 	for _, p := range lines(Git("ls-files", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts")) {
@@ -1628,9 +1751,29 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		start := tip(g.common, m)
 		var on []onEntry
 		Git("checkout", "-q", "--detach", start)
+		// What doesn't depend on the stacking order, for every entry at once: where each branch
+		// left main, its commits, and whether it touches any definitions.
+		var calls [][]string
 		for _, e := range entries {
-			save, base := HEAD(), Git("merge-base", str(e, "head"), start)
-			commits := lines(Git("rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
+			calls = append(calls, []string{"merge-base", str(e, "head"), start}, []string{"rev-list", "--reverse", "--no-merges", str(e, "head"), "^" + start})
+		}
+		pre := gitAll("", calls)
+		var pairs [][2]string
+		for i, e := range entries {
+			if pre[2*i].ok {
+				pairs = append(pairs, [2]string{pre[2*i].out, str(e, "head")})
+			}
+		}
+		touchesDefsAll(".", pairs)
+		for i, e := range entries {
+			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
+				if pre[k].ok {
+					return pre[k].out
+				}
+				return Git(args...)
+			}
+			save, base := HEAD(), got(2*i, "merge-base", str(e, "head"), start)
+			commits := lines(got(2*i+1, "rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
 			picked := true
 			if len(commits) > 0 {
 				_, err := gitIn("", append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)

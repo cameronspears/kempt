@@ -67,13 +67,47 @@ type depthLine struct {
 	inside bool
 }
 
+// Character kinds for the scanner's fast path. kSlow: the full scanner decides.
+const (
+	kSlow byte = iota
+	kWord
+	kSpace
+	kNewline
+	kOpen
+	kClose
+	kOther
+)
+
+var scanKind = func() (t [256]byte) {
+	for c := 0; c < 256; c++ {
+		b := byte(c)
+		switch {
+		case isWordB(b):
+			t[c] = kWord
+		case b == ' ' || b == '\t' || b == '\r':
+			t[c] = kSpace
+		case b == '\n':
+			t[c] = kNewline
+		case b == '{' || b == '(' || b == '[':
+			t[c] = kOpen
+		case b == ')' || b == ']':
+			t[c] = kClose
+		case strings.IndexByte("/<\"'`!}", b) >= 0:
+			t[c] = kSlow
+		default:
+			t[c] = kOther
+		}
+	}
+	return
+}()
+
 const regexAfter = "(,=:[!&|?{};+-*%<>~^" // a '/' after one of these starts a regex, not a division
 
 // lineDepths: a small scanner (no dependencies). It tracks brackets, strings, template
 // literals, comments and regexes, and notes the bracket depth at the start of every line.
 // onIdent(start, end, jsxSlot), if given, is called for every identifier in code.
 func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []depthLine {
-	out := []depthLine{{0, false}}
+	out := make([]depthLine, 1, strings.Count(text, "\n")+1)
 	depth, i, n := 0, 0, len(text)
 	var prev byte // 0 = nothing yet, 'x' = a value
 	var stack []int
@@ -285,6 +319,37 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 	}
 	kwBefore := jsre(`\b(return|typeof|case|do|else|in|of|void|yield|await)$`)
 	for ; i < n; i++ {
+		if onIdent == nil {
+			// Fast path for ordinary characters, with the position in a local so it stays in a
+			// register (the helpers above share i, which keeps it in memory). Anything that
+			// needs them (quotes, comments, regexes, JSX, template closers, !) falls through.
+			k, d, p := i, depth, prev
+		fast:
+			for ; k < n; k++ {
+				c := text[k]
+				switch scanKind[c] {
+				case kWord:
+					p = 'x'
+				case kSpace:
+				case kNewline:
+					out = append(out, depthLine{d, false})
+				case kOpen:
+					d++
+					p = c
+				case kClose:
+					d--
+					p = c
+				case kOther:
+					p = c
+				default:
+					break fast
+				}
+			}
+			i, depth, prev = k, d, p
+			if i >= n {
+				break
+			}
+		}
 		c := text[i]
 		if c == '\n' {
 			out = append(out, depthLine{depth, false})
@@ -397,13 +462,28 @@ var topName = []struct {
 
 const memberNameRe = `^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|static|readonly|async|override|declare|abstract|accessor)\s+)*(get\s+|set\s+)?\*?\s*(#?[\w$]+|\[[^\]]+\]|'[^']*'|"[^"]*")`
 
+// isCodeStart: a line that can start a piece (not blank, not a comment, not the rest of an
+// expression or a closing bracket).
 func isCodeStart(l string) bool {
-	return jsTrim(l) != "" && !jsre(`^\s*(\/\/|\/\*|\*|\}|\)|\]|\.|\?|:|&&|\|\||\+|,)`).MatchString(l)
+	t := jsTrimStart(l)
+	if t == "" {
+		return false
+	}
+	switch t[0] {
+	case '*', '}', ')', ']', '.', '?', ':', '+', ',':
+		return false
+	}
+	return !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "/*") && !strings.HasPrefix(t, "&&") && !strings.HasPrefix(t, "||")
 }
-func isLead(l string) bool  { return jsre(`^\s*(\/\/|\/\*|\*|@)`).MatchString(l) || jsTrim(l) == "" }
+
+// isLead: a line that belongs to the piece below it (blank, comment, decorator).
+func isLead(l string) bool {
+	t := jsTrimStart(l)
+	return t == "" || t[0] == '*' || t[0] == '@' || strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*")
+}
 func indentOf(l string) int { return len(l) - len(jsTrimStart(l)) }
 
-func cut(lines []string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
+func cut(lines []string, span func(a, b int) string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
 	var starts []int
 	for i := from; i < to; i++ {
 		d, l := depths[i], lines[i]
@@ -430,7 +510,7 @@ func cut(lines []string, depths []depthLine, from, to, depth, indent int, keyOf 
 		if k+1 < len(starts) {
 			e = starts[k+1]
 		}
-		text := strings.Join(lines[s:e], "")
+		text := span(s, e)
 		firstCode := ""
 		for _, l := range lines[s:e] {
 			if isCodeStart(l) {
@@ -458,6 +538,11 @@ func cut(lines []string, depths []depthLine, from, to, depth, indent int, keyOf 
 
 func splitCode(text, file string) []*piece {
 	lines := splitLines(text)
+	off := make([]int, len(lines)+1) // where each line starts: a run of lines is a slice of text, no copy
+	for i, l := range lines {
+		off[i+1] = off[i] + len(l)
+	}
+	span := func(a, b int) string { return text[off[a]:off[b]] }
 	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
 	if depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n") {
 		return nil // unbalanced: don't be clever
@@ -473,7 +558,7 @@ func splitCode(text, file string) []*piece {
 	isClass := jsre(`^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b`)
 	closer := jsre(`^\}`)
 	var res []*piece
-	for _, p := range cut(lines, depths, 0, len(lines), 0, 0, topKey) {
+	for _, p := range cut(lines, span, depths, 0, len(lines), 0, 0, topKey) {
 		plain := &piece{key: p.key, text: p.text}
 		if !isClass.MatchString(p.firstCode) {
 			res = append(res, plain)
@@ -515,13 +600,13 @@ func splitCode(text, file string) []*piece {
 			return "m:" + pre + m[2], true
 		}
 		var kids []*piece
-		for _, k := range cut(lines, depths, open+1, cl, 1, indentOf(first), memberKey) {
+		for _, k := range cut(lines, span, depths, open+1, cl, 1, indentOf(first), memberKey) {
 			kids = append(kids, &piece{key: k.key, text: k.text})
 		}
 		if kids == nil {
 			kids = []*piece{}
 		}
-		res = append(res, &piece{key: p.key, head: strings.Join(lines[p.s:open+1], ""), kids: kids, tail: strings.Join(lines[cl:p.e], "")})
+		res = append(res, &piece{key: p.key, head: span(p.s, open+1), kids: kids, tail: span(cl, p.e)})
 	}
 	return res
 }
@@ -1094,14 +1179,28 @@ var (
 )
 
 func merge(file, base, ours, theirs string) (mergeResult, error) {
-	// 1. Git first. If git merges it cleanly, that's the answer.
-	line, err := lineMerge(ours, base, theirs)
-	if err != nil {
-		return mergeResult{}, err
+	return mergeAfter(file, base, ours, theirs, false)
+}
+
+// mergeAfter: merge, when gitStuck says git's line merge of these exact versions already found
+// conflicts (the merge driver tries git first): it runs again only if its result is the answer.
+func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, error) {
+	var line *mergeText
+	stuck := func() (mergeResult, error) { // git's own line merge
+		if line == nil {
+			l, err := lineMerge(ours, base, theirs)
+			if err != nil {
+				return mergeResult{}, err
+			}
+			line = &l
+		}
+		return mergeResult{line.text, line.conflict, "line"}, nil
 	}
-	stuck := mergeResult{line.text, line.conflict, "line"}
-	if !line.conflict {
-		return stuck, nil
+	// 1. Git first. If git merges it cleanly, that's the answer.
+	if !gitStuck {
+		if r, err := stuck(); err != nil || !r.conflict {
+			return r, err
+		}
 	}
 	// 2. Git is stuck. Do better only with results we can check.
 	kind := ""
@@ -1116,13 +1215,13 @@ func merge(file, base, ours, theirs string) (mergeResult, error) {
 		kind = "prose"
 	}
 	if kind == "" {
-		return stuck, nil
+		return stuck()
 	}
 	if kind == "json" {
 		if r := mergeJson(base, ours, theirs); r != nil {
 			return *r, nil
 		}
-		return stuck, nil
+		return stuck()
 	}
 	if both := keepBothAdds(ours, base, theirs, kind, file); both != nil {
 		return *both, nil
@@ -1138,7 +1237,7 @@ func merge(file, base, ours, theirs string) (mergeResult, error) {
 	}
 	B, O, T := split(base), split(ours), split(theirs)
 	if B == nil || O == nil || T == nil {
-		return stuck, nil
+		return stuck()
 	}
 	if kind == "prose" { // a heading both sides removed, while its text lives on in both
 		ko, kt := setOf(keysOfList(O)), setOf(keysOfList(T))
@@ -1149,12 +1248,12 @@ func merge(file, base, ours, theirs string) (mergeResult, error) {
 			ls := strings.Split(p.text, "\n")
 			body := jsTrim(strings.Join(ls[1:], "\n"))
 			if body != "" && strings.Contains(ours, body) && strings.Contains(theirs, body) {
-				return stuck, nil
+				return stuck()
 			}
 		}
 	}
 	if shiftsRepeats(B, O) || shiftsRepeats(B, T) {
-		return stuck, nil
+		return stuck()
 	}
 	ps, conflicts := mergePieces(B, O, T, kind == "prose")
 	var sb strings.Builder
@@ -1169,5 +1268,5 @@ func merge(file, base, ours, theirs string) (mergeResult, error) {
 	if conflicts > 0 && R != nil {
 		return mergeResult{text, true, "pieces"}, nil
 	}
-	return stuck, nil
+	return stuck()
 }

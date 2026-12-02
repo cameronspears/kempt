@@ -9,13 +9,19 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
 // ---------- whitespace ----------
 const jsSpaceChars = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
-func isJSSpace(r rune) bool       { return strings.ContainsRune(jsSpaceChars, r) }
+func isJSSpace(r rune) bool {
+	if r < 128 {
+		return r == ' ' || r >= '\t' && r <= '\r'
+	}
+	return strings.ContainsRune(jsSpaceChars, r)
+}
 func jsTrim(s string) string      { return strings.TrimFunc(s, isJSSpace) }
 func jsTrimEnd(s string) string   { return strings.TrimRightFunc(s, isJSSpace) }
 func jsTrimStart(s string) string { return strings.TrimLeftFunc(s, isJSSpace) }
@@ -54,11 +60,11 @@ func at(t string, i int) byte {
 // jsre compiles a JavaScript regex source: \s and \S mean JavaScript's whitespace, and `.`
 // skips \r and the Unicode line breaks too, as in JavaScript. (No lookbehind or
 // backreferences: those are written out by hand.)
-var reCache = map[string]*regexp.Regexp{}
+var reCache sync.Map // source -> *regexp.Regexp (files are split side by side)
 
 func jsre(src string) *regexp.Regexp {
-	if r, ok := reCache[src]; ok {
-		return r
+	if r, ok := reCache.Load(src); ok {
+		return r.(*regexp.Regexp)
 	}
 	const sp = `\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
 	var b strings.Builder
@@ -103,7 +109,7 @@ func jsre(src string) *regexp.Regexp {
 		}
 	}
 	r := regexp.MustCompile(b.String())
-	reCache[src] = r
+	reCache.Store(src, r)
 	return r
 }
 
