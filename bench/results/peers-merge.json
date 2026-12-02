@@ -73,26 +73,26 @@
  },
  {
   "scenario": "Change the same lines differently (should stop)",
-  "cases": 10623,
+  "cases": 8718,
   "git": {
    "right": 0,
-   "stuck": 10623,
+   "stuck": 8718,
    "wrong": 0
   },
   "weft": {
    "right": 0,
-   "stuck": 10622,
-   "wrong": 1
+   "stuck": 8718,
+   "wrong": 0
   },
   "mergiraf": {
    "right": 0,
-   "stuck": 10223,
-   "wrong": 400
+   "stuck": 8682,
+   "wrong": 36
   },
   "weave": {
    "right": 0,
-   "stuck": 10376,
-   "wrong": 247
+   "stuck": 8638,
+   "wrong": 80
   }
  }
 ]
