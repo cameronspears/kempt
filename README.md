@@ -52,14 +52,14 @@ In code: the *book* is your repository, the *writers* are AI agents, the *master
 
 ## Why it's worth it
 
-We tested it with real Claude Code agents working on a real TypeScript project, from 6 up to 36 agents at once, with and without weft. Every task got done either way. The difference is how much effort it took:
+We tested it with real Claude Code agents working on a real TypeScript project, from 6 up to 48 agents at once, with and without weft. Every task got done either way. The difference is how much effort it took:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/turns-dark.svg">
-  <img alt="Agent turns to land every task, by number of agents working at once: plain git 62, 112, 336, 639; weft 25, 51, 114, 165." src="docs/charts/turns.svg" width="720">
+  <img alt="Agent turns to land every task, by number of agents working at once: plain git 62, 112, 353, 639, 969; weft 25, 51, 105, 165, 228 at 6, 12, 24, 36 and 48 agents." src="docs/charts/turns.svg" width="720">
 </picture>
 
-At 36 agents, weft cut the agents' work by **74%**, the cost by **43%** and the time by **40%**. Without weft, the wasted effort grows faster than the team; with weft it grows in step with the work. All the measurements, and how to repeat them, are in [The proof](#the-proof) below.
+At 48 agents, weft cut the agents' work by **76%**, the cost by **50%** and the time by **26%**. Without weft, the wasted effort grows faster than the team; with weft it grows in step with the work. All the measurements, and how to repeat them, are in [The proof](#the-proof) below.
 
 It's plain git underneath: agents keep using the git commands they already know, and nothing changes for you unless several agents are actually touching the same code. No server, no account, no dependencies, about 1,300 lines of JavaScript. One command sets it up and one takes it out.
 
@@ -88,36 +88,37 @@ Merges that git used to stop on just happen, the warning hook nudges agents away
 
 Every number below comes from a script in [`bench/`](bench), and every chart is drawn from a data file in [`bench/results/`](bench/results) by [`bench/charts.mjs`](bench/charts.mjs). Run them yourself.
 
-### Real agents, from 6 to 36 at once
+### Real agents, from 6 to 48 at once
 
 Real Claude Code agents (Sonnet), each in its own worktree, all started at the same moment on a copy of a real TypeScript game with one 7,700-line file everyone touches. The tasks are built to collide the way real work does: agents adding methods at the same spot, three renames each paired with an agent that starts calling the old name (one renames a method used 49 times), agents appending to the same list, editing the same stylesheet. Same tasks, model and instructions in both arms, apart from how to land. Two rounds per arm per size, arms alternated. The project's own type check must pass on main at the end. ([`bench/scaling.sh`](bench/scaling.sh))
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/cost-dark.svg">
-  <img alt="Cost to land every task: plain git $0.89, $1.73, $4.23, $7.01; weft $0.65, $1.29, $2.68, $3.97 at 6, 12, 24, 36 agents." src="docs/charts/cost.svg" width="720">
+  <img alt="Cost to land every task: plain git $0.89, $1.73, $4.25, $7.01, $10.34; weft $0.65, $1.29, $2.64, $3.96, $5.20 at 6, 12, 24, 36, 48 agents." src="docs/charts/cost.svg" width="720">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/time-dark.svg">
-  <img alt="Seconds until every task is on main: plain git 52, 56, 84, 125; weft 23, 23, 56, 76." src="docs/charts/time.svg" width="720">
+  <img alt="Seconds until every task is on main: plain git 52, 56, 118, 125, 205; weft 23, 23, 56, 76, 151." src="docs/charts/time.svg" width="720">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/charts/slowest-dark.svg">
-  <img alt="Turns taken by the slowest agent: plain git 22, 20, 33, 54; weft 6, 7, 10, 13." src="docs/charts/slowest.svg" width="720">
+  <img alt="Turns taken by the slowest agent: plain git 22, 20, 40, 54, 53; weft 6, 7, 10, 13, 22." src="docs/charts/slowest.svg" width="720">
 </picture>
 
 | Agents at once | Tasks landed | Turns (git → weft) | Cost (git → weft) | Time (git → weft) | Slowest agent |
 |---|---|---|---|---|---|
 | 6 | all, both | 62 → **25** (−60%) | $0.89 → **$0.65** (−28%) | 52 s → **23 s** | 22 → **6** turns |
 | 12 | all, both | 112 → **51** (−55%) | $1.73 → **$1.29** (−25%) | 56 s → **23 s** | 20 → **7** turns |
-| 24 | all, both | 336 → **114** (−66%) | $4.23 → **$2.68** (−37%) | 84 s → **56 s** | 33 → **10** turns |
-| 36 | all, both | 639 → **165** (−74%) | $7.01 → **$3.97** (−43%) | 125 s → **76 s** | 54 → **13** turns |
+| 24 | all, both | 353 → **105** (−70%) | $4.25 → **$2.64** (−38%) | 118 s → **56 s** | 40 → **10** turns |
+| 36 | all, both | 639 → **165** (−74%) | $7.01 → **$3.96** (−44%) | 125 s → **76 s** | 54 → **13** turns |
+| 48 | all, both | 969 → **228** (−76%) | $10.34 → **$5.20** (−50%) | 205 s → **151 s** | 53 → **22** turns |
 
 What the numbers say:
 
-- **Plain git's waste grows faster than the team.** From 6 to 36 agents (6×), plain git's turns grew 10×; weft's grew 6.7×, in line with the extra work.
-- **The tail is where git hurts.** A round ends when its slowest agent does. With plain git someone is always stuck in a rebase-fix-retry loop (54 turns at 36 agents). With weft the slowest agent took 13.
+- **Plain git's waste grows faster than the team.** From 6 to 48 agents (8×), plain git's turns grew 16×; weft's grew 9×, close to the extra work.
+- **The tail is where git hurts.** A round ends when its slowest agent does. With plain git someone is always stuck in a rebase-fix-retry loop (53 turns at 48 agents). With weft the slowest agent took 22.
 - **Wall time** includes one laptop running every agent and every type check, so it's the noisiest measure. weft was faster at every size anyway.
 
 ### Landing 6 to 96 agents at the same instant
@@ -194,17 +195,70 @@ Everything prints JSON, because the main reader is an agent.
 
 **Warn before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
 
-## How it compares
+## How it compares, measured
 
-| | Function-level merge | Pre-edit warnings | Catches "breaks together" | Safe rename | Local landing queue |
+Two other tools tackle merging for parallel agents: [Mergiraf](https://mergiraf.org) (syntax-aware merging for 33 languages) and [Weave](https://github.com/Ataraxy-Labs/weave) (entity-level merging for agents, with its own `weave land`). Rather than compare feature lists, we ran both through the same tests as weft, each used the way its own documentation says.
+
+### Real agents, every tool its own way
+
+24 real Claude Code agents, the same 24 tasks on the same project, all four set-ups interleaved in one batch, two rounds each: plain git; plain git with Mergiraf as the merge driver; Weave set up for the repo and landing with `weave land --onto origin/main --verify-cmd <type check>`; and weft. Every set-up landed all 24 tasks in both rounds with the type check passing. ([`bench/scaling.sh`](bench/scaling.sh), `ARMS="plain mergiraf weave weft …"`)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/peers-turns-dark.svg">
+  <img alt="Agent turns per round at 24 agents: plain git 353, git plus Mergiraf 353, Weave 211, weft 105." src="docs/charts/peers-turns.svg" width="720">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/peers-cost-dark.svg">
+  <img alt="Cost per round at 24 agents: plain git $4.25, git plus Mergiraf $4.40, Weave $3.62, weft $2.64." src="docs/charts/peers-cost.svg" width="720">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/peers-time-dark.svg">
+  <img alt="Seconds per round at 24 agents: plain git 118, git plus Mergiraf 109, Weave 278, weft 56." src="docs/charts/peers-time.svg" width="720">
+</picture>
+
+- **A better merge alone doesn't change much.** With Mergiraf, agents still go round the same rebase-fix-retry loop to get onto main, so turns and cost match plain git.
+- **Weave cuts turns by 40%**, because its landing step does more of the work. But it lands one agent at a time and retries whenever main has moved, so with 24 agents finishing close together, agents waited minutes, some refused three times. Its rounds took more than twice as long as plain git's.
+- **weft cut turns by 70%, cost by 38% and time by 53%.** Most of the difference is batch landing (no queue of retries) and merges that never stop for no reason.
+
+### Merges, every tool on the same cases
+
+The same right-answer benchmark as above, with each tool run exactly as git runs a merge driver (on real file contents, with the real file name so each tool picks its parser). Verified by replaying a sample inside real `git merge` runs: each tool behaves the same there.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/peers-merge-dark.svg">
+  <img alt="Merges scored against the right answer for plain git, weft, Mergiraf and Weave; see the notes below." src="docs/charts/peers-merge.svg" width="720">
+</picture>
+
+14,864 cases from real commits in three projects (TypeScript, React, JavaScript, CSS, Markdown, JSON). "Wrong" means the tool finished the merge quietly and the result is not the right answer: the dangerous outcome, because nobody is told.
+
+| Two agents… | Cases | plain git | weft | Mergiraf | Weave |
 |---|---|---|---|---|---|
-| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON | ✓ function level | ✓ static check + your checks | ✓ checked, all or nothing | ✓ batches across worktrees |
-| [Mergiraf](https://codeberg.org/mergiraf/mergiraf) | ✓ 33 languages (tree-sitter) | – | – | – | – |
-| [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ entity level | claims/locks via MCP | – | – | – |
-| Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per PR |
-| Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – |
+| edit different spots of a file | 3,468 | 99.9% right | **100% right** | 99.9% right, 1 wrong | 90.1% right, 23 wrong |
+| each add new code at the same spot | 1,211 | 1.8% right | **97.9% right**, 1 wrong | 34.8% right, 22 wrong | 29.7% right, 145 wrong |
+| change neighbouring lines | 1,467 | 0% right | **99.3% right** | 29.1% right, 15 wrong | 16.5% right, 17 wrong |
+| change the same lines differently (right answer: stop) | 8,718 | always stops | **always stops** | 36 merged anyway | 80 merged anyway |
 
-If you only need a better merge across many languages, Mergiraf is excellent. weft is for the whole loop when many agents share one repo.
+- **weft resolves almost everything git gives up on, and almost never guesses wrong:** 1 quiet wrong merge in 14,864 (a test case that splits a CSS rule in half; every tool got the same case).
+- **Mergiraf is careful but resolves about a third** of the cases git stops on. It made 74 quiet wrong merges, half of them on real disagreements it should have stopped on.
+- **Weave resolves less than a third and makes the most quiet mistakes** (265). It also stops on 9% of edits to different spots that plain git merges without trouble.
+- **This test found a weft bug, now fixed:** when a stylesheet has two rules with the same selector and two agents rename one of them differently, weft kept both instead of stopping. That case now stops, and the numbers above are from the fixed version.
+- One more clash run, on the biggest file (7,700 lines), was left out: Weave took about 10 seconds per merge on it, so the run would have taken most of a day. The split runs on that project are included.
+
+To keep this fair, the benchmark counts both new blocks in either order as right (two independent additions), and only counts a clash as genuine when both agents replace the same text with different text. Both rules were added after checking the peers' "wrong" answers by hand; the earlier, stricter versions favoured weft.
+
+### Feature by feature
+
+| | Merge that understands code | Warns before a clash | Catches "breaks together" | Safe rename | Landing |
+|---|---|---|---|---|---|
+| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
+| [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ many languages; replaces git's merge | claims/locks via MCP | per-file gate (lost changes, duplicates, syntax) + your verify command | – | ✓ one at a time, retries, publishes to a remote |
+| [Mergiraf](https://mergiraf.org) | ✓ 33 languages | – | – | – | – |
+| Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per pull request |
+| Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – (each agent gets a copy; merging is plain git, the "plain git" arm above) |
+
+If you only need better merging across many languages, Mergiraf and Weave cover far more languages than weft. weft is for the whole loop when many agents share one JavaScript/TypeScript repo, and that's where the measurements above come from.
 
 ## Limitations
 

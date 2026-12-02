@@ -133,12 +133,13 @@ save('how', howItWorks);
 
 // ---- 1, 2: live scaling (real agents) ----
 if (existsSync(R('live.jsonl')) && readFileSync(R('live.jsonl'), 'utf8').trim()) {
-  const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  // For each team size, use only the newest weft version that has runs for both arms, so a
+  const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded); // excluded rounds keep their reason in the file
+  // For each team size, use only the newest weft version with a full set (2+ rounds of both arms), so a
   // chart never averages an old version's runs with a newer one's.
   const runs = [...new Set(all.map(r => r.agents))].flatMap(n => {
     const here = all.filter(r => r.agents === n), versions = [...new Set(here.sort((a, b) => (a.at < b.at ? 1 : -1)).map(r => r.weft))];
-    const v = versions.find(v => ['plain', 'weft'].every(a => here.some(r => r.weft === v && r.arm === a)));
+    const full = k => v => ['plain', 'weft'].every(a => here.filter(r => r.weft === v && r.arm === a).length >= k);
+    const v = versions.find(full(2)) ?? versions.find(full(1));
     return here.filter(r => r.weft === v);
   });
   const sizes = [...new Set(runs.map(r => r.agents))].filter(n => ['plain', 'weft'].every(a => runs.some(r => r.agents === n && r.arm === a))).sort((a, b) => a - b); // sizes both arms have run
@@ -193,7 +194,7 @@ if (existsSync(R('peers-merge.json'))) {
 
 // ---- peers: live trial with every tool ----
 if (existsSync(R('live.jsonl'))) {
-  const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded); // excluded rounds keep their reason in the file
   const arms = ['plain', 'mergiraf', 'weave', 'weft'], names = { plain: 'plain git', mergiraf: 'git + Mergiraf', weave: 'Weave', weft: 'weft' };
   const n = Math.max(0, ...all.filter(r => r.arm === 'mergiraf' || r.arm === 'weave').map(r => r.agents)); // size the peer runs used
   const v = [...all.filter(r => r.agents === n && r.arm === 'weave')].sort((a, b) => (a.at < b.at ? 1 : -1))[0]?.weft;
