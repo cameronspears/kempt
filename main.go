@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -82,13 +81,27 @@ func upstream(common string) string {
 	if os_ == "" || os_ == tip(common, m) {
 		return m
 	}
-	if _, ok := TryGit("merge-base", "--is-ancestor", o, m); ok {
+	// Which is ahead never changes for a given pair of commits: ask git once, remember it.
+	memo, k := openMemo(common), "up|"+os_+"|"+tip(common, m)
+	if v, ok := memo.get(k); ok {
+		if string(v) == `"o"` {
+			return o
+		}
 		return m
 	}
-	if _, ok := TryGit("merge-base", "--is-ancestor", m, o); ok {
-		return o
+	ans := m
+	if _, ok := TryGit("merge-base", "--is-ancestor", o, m); !ok {
+		if _, ok := TryGit("merge-base", "--is-ancestor", m, o); ok {
+			ans = o
+		}
 	}
-	return m
+	if ans == o {
+		memo.set(k, "o")
+	} else {
+		memo.set(k, "m")
+	}
+	memo.save()
+	return ans
 }
 
 func self() string {
@@ -870,45 +883,17 @@ func lines(s string) []string { // s.split('\n').filter(Boolean)
 // worktrees, so "port already in use" comes with whose server it is. Two lsof calls (~70 ms),
 // run beside status's own git work.
 func devPorts(r *repoInfo) []J {
-	lsof := func(a ...string) string {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second) // a hung mount can stall lsof
-		defer cancel()
-		b, _ := exec.CommandContext(ctx, "lsof", append([]string{"-nP", "-w"}, a...)...).Output()
-		return string(b)
-	}
-	ports, cmds := map[string][]string{}, map[string]string{}
-	var pids []string
-	pid := ""
-	for _, l := range lines(lsof("-iTCP", "-sTCP:LISTEN", "-Fpcn")) {
-		switch l[0] {
-		case 'p':
-			pid = l[1:]
-		case 'c':
-			cmds[pid] = l[1:]
-		case 'n':
-			// 49152 and up: ports the system hands out at random, not a server someone chose
-			if i := strings.LastIndexByte(l, ':'); i >= 0 && atoiJS(l[i+1:]) < 49152 && !contains(ports[pid], l[i+1:]) {
-				ports[pid] = append(ports[pid], l[i+1:])
-			}
-		}
-	}
-	for p := range ports {
-		pids = append(pids, p)
-	}
 	found := []J{}
-	if len(pids) == 0 {
+	ls := listeners()
+	if len(ls) == 0 {
 		return found
 	}
 	wts := worktrees(r.common)
-	for _, l := range lines(lsof("-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fpn")) {
-		if l[0] == 'p' {
-			pid = l[1:]
+	for _, l := range ls {
+		cwd, best := l.cwd, ""
+		if cwd == "" {
 			continue
 		}
-		if l[0] != 'n' {
-			continue
-		}
-		cwd, best := l[1:], ""
 		for _, w := range wts { // the deepest worktree holding it (worktrees can sit inside the main one)
 			if (cwd == w.top || strings.HasPrefix(cwd, w.top+"/")) && len(w.top) > len(best) {
 				best = w.top
@@ -921,8 +906,8 @@ func devPorts(r *repoInfo) []J {
 		if best == r.top {
 			who = "this worktree"
 		}
-		for _, port := range ports[pid] {
-			found = append(found, "port "+port+": "+cmds[pid]+" (pid "+pid+"), running in "+who)
+		for _, port := range l.ports {
+			found = append(found, "port "+port+": "+l.cmd+" (pid "+l.pid+"), running in "+who)
 		}
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].(string) < found[j].(string) })
@@ -988,12 +973,37 @@ func status() {
 		for _, f := range mine {
 			specs = append(specs, base+":"+f)
 		}
-		before := show(r.top, specs)
+		// Remembered by (file, where I left main, my copy's contents): only what changed since the
+		// last run is fetched and split again.
 		got := make([][]string, len(mine))
-		each(len(mine), func(i int) {
+		keys := make([]string, len(mine))
+		var miss []int
+		for i, f := range mine {
+			id, _, _ := fileId(memo, filepath.Join(r.top, f))
+			keys[i] = "m|" + f + "|" + base + "|" + id
+			if v, ok := memo.get(keys[i]); !ok || json.Unmarshal(v, &got[i]) != nil {
+				miss = append(miss, i)
+			}
+		}
+		var missSpecs []string
+		for _, i := range miss {
+			missSpecs = append(missSpecs, specs[i])
+		}
+		before := show(r.top, missSpecs)
+		each(len(miss), func(k int) {
+			i := miss[k]
 			b, err := os.ReadFile(filepath.Join(r.top, mine[i]))
-			got[i] = changedPieces(mine[i], before[i].out, before[i].ok, string(b), err == nil)
+			got[i] = changedPieces(mine[i], before[k].out, before[k].ok, string(b), err == nil)
+			id := "-" // remember it by what was read, in case it changed since it was looked at
+			if err == nil {
+				id = blobId(b)
+			}
+			keys[i] = "m|" + mine[i] + "|" + base + "|" + id
 		})
+		for _, i := range miss {
+			memo.set(keys[i], got[i])
+		}
+		memo.save()
 		for i, f := range mine {
 			changed.Set(f, got[i])
 		}

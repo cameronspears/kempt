@@ -198,8 +198,30 @@ func readFull(r *bufio.Reader, b []byte) (int, error) {
 }
 
 // ---------- git's own files, read directly ----------
+// read: a whole file. Git's small files (HEAD, refs, gitdir) are read with one open, one read and
+// one close: os.ReadFile also asks the file's size twice and reads again to find the end, which
+// doubles the cost of reading 24 worktrees' worth of them on every hook.
 func read(f string) (string, bool) {
-	b, err := os.ReadFile(f)
+	fd, err := syscall.Open(f, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	for err == syscall.EINTR {
+		fd, err = syscall.Open(f, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	}
+	if err != nil {
+		return "", false
+	}
+	var buf [4096]byte
+	n, err := syscall.Read(fd, buf[:])
+	for err == syscall.EINTR {
+		n, err = syscall.Read(fd, buf[:])
+	}
+	syscall.Close(fd)
+	if err != nil {
+		return "", false
+	}
+	if n < len(buf) { // a short read of a plain file is its end
+		return string(buf[:n]), true
+	}
+	b, err := os.ReadFile(f) // bigger than a page: read it the usual way
 	return string(b), err == nil
 }
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -277,20 +299,67 @@ func resolvePath(base, p string) string {
 }
 
 // refSha: a ref's commit, from its own file or the packed-refs list. "" if there is none.
+// Asked once per run: whether a repo keeps refs in a reftable, and its packed-refs list.
+var (
+	reftables = map[string]bool{}
+	packeds   = map[string]packedList{}
+)
+
+type packedList struct {
+	sig  string // size, time and inode: read again when the file changes (a long land, git gc)
+	refs map[string]string
+}
+
+func isReftable(common string) bool {
+	v, ok := reftables[common]
+	if !ok {
+		v = exists(filepath.Join(common, "reftable"))
+		reftables[common] = v
+	}
+	return v
+}
+
+// packedRef: a ref's commit from the packed-refs list, read and indexed once until it changes.
+func packedRef(common, ref string) string {
+	f := filepath.Join(common, "packed-refs")
+	sig := ""
+	if st, err := os.Stat(f); err == nil {
+		sig = statSig(st)
+	}
+	p, ok := packeds[common]
+	if !ok || p.sig != sig {
+		m := map[string]string{}
+		b, _ := os.ReadFile(f)
+		for _, l := range strings.Split(string(b), "\n") {
+			if sp := strings.IndexByte(l, ' '); sp >= 40 && sp <= 64 && isHex(l[:sp]) {
+				if _, seen := m[l[sp+1:]]; !seen {
+					m[l[sp+1:]] = l[:sp]
+				}
+			}
+		}
+		p = packedList{sig, m}
+		packeds[common] = p
+	}
+	return p.refs[ref]
+}
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func refSha(common, ref string) string {
-	if exists(filepath.Join(common, "reftable")) { // newer ref storage: ask git
+	if isReftable(common) { // newer ref storage: ask git
 		s, _ := TryGit("--git-dir", common, "rev-parse", "-q", "--verify", ref)
 		return s
 	}
 	if s, ok := read(filepath.Join(common, ref)); ok && strings.TrimSpace(s) != "" {
 		return strings.TrimSpace(s)
 	}
-	packed, _ := read(filepath.Join(common, "packed-refs"))
-	re := regexp.MustCompile(`(?m)^([0-9a-f]{40,64}) ` + regexp.QuoteMeta(ref) + `$`)
-	if m := re.FindStringSubmatch(packed); m != nil {
-		return m[1]
-	}
-	return ""
+	return packedRef(common, ref)
 }
 
 type head struct{ sha, branch string } // branch "" when detached
@@ -353,7 +422,19 @@ type memoFile struct {
 	dirty bool
 }
 
+// openMemo: one memo per repo per run, read once, shared by everything that asks.
+var memos = map[string]*memoFile{}
+
 func openMemo(common string) *memoFile {
+	if m, ok := memos[common]; ok {
+		return m
+	}
+	m := readMemo(common)
+	memos[common] = m
+	return m
+}
+
+func readMemo(common string) *memoFile {
 	m := &memoFile{f: filepath.Join(common, "weft-cache.json"), data: map[string]json.RawMessage{}}
 	if b, err := os.ReadFile(m.f); err == nil && !m.scan(b) {
 		m.data, m.order = map[string]json.RawMessage{}, nil // not the shape save writes: read it slowly
@@ -486,16 +567,21 @@ func (m *memoFile) save() {
 // never read again. A file changed within the last 2 seconds isn't remembered: a quick second
 // edit could leave its size and time the same (git calls this "racy"). Returns the contents
 // when it had to read them.
+// statSig: a file's size, modification time and inode, the way git's index tells files apart.
+func statSig(st os.FileInfo) string {
+	var ino uint64
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		ino = uint64(sys.Ino)
+	}
+	return strconv.FormatInt(st.Size(), 10) + "." + strconv.FormatInt(st.ModTime().UnixNano(), 10) + "." + strconv.FormatUint(ino, 10)
+}
+
 func fileId(cache *memoFile, p string) (string, []byte, bool) {
 	st, err := os.Stat(p)
 	if err != nil || !st.Mode().IsRegular() {
 		return "-", nil, false
 	}
-	var ino uint64
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		ino = uint64(sys.Ino)
-	}
-	sig := strconv.FormatInt(st.Size(), 10) + "." + strconv.FormatInt(st.ModTime().UnixNano(), 10) + "." + strconv.FormatUint(ino, 10)
+	sig := statSig(st)
 	key := "s|" + p
 	if v, ok := cache.get(key); ok {
 		var e [2]string
