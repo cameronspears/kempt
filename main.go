@@ -950,6 +950,9 @@ func devPorts(r *repoInfo, ls []listener) []J {
 
 func status() {
 	r := repo()
+	for _, note := range recoverLanding(r) {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	portsC := make(chan []listener, 1)
 	go func() { portsC <- listeners() }()
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
@@ -1134,6 +1137,9 @@ func (p *progress) end()            { close(p.done) }
 
 func sync_(args []string) {
 	r := repo()
+	for _, note := range recoverLanding(r) {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	cfg, _ := read(filepath.Join(r.common, "config"))
 	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
 	// fetch every 30 seconds serves every agent on this machine (a fetch from GitHub takes ~0.4 s).
@@ -1365,6 +1371,9 @@ func joinJ(a []J) string {
 
 // ---------- commit: never leave behind changes a hook made ----------
 func commit(args []string) {
+	for _, note := range recoverLanding(repo()) {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	i := indexOf(args, "-m")
 	if i < 0 || i+1 >= len(args) || args[i+1] == "" {
 		die(`usage: weft commit -m "message" [files...]`)
@@ -1491,7 +1500,7 @@ func hook() {
 			}
 		}
 		if r := repoOf(input.Cwd); r != nil {
-			say(inboxTake(r.gitDir))
+			say(append(recoverLanding(r), inboxTake(r.gitDir)...))
 		}
 		return
 	}
@@ -1503,7 +1512,7 @@ func hook() {
 	if r == nil || !weftOn(r.common) {
 		return // not a repo, or weft is off for it: say nothing
 	}
-	inbox := inboxTake(r.gitDir)
+	inbox := append(recoverLanding(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
 	defer func() { say(inbox) }()
 	if tip(r.common, "main") == "" && tip(r.common, "master") == "" {
 		return // never get in the way
@@ -1715,17 +1724,22 @@ func hook() {
 // ---------- checks: pass, or at least add no new errors ----------
 // runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
 func runCmdEnv(check string, env []string) (string, bool) {
-	cmd := exec.Command("sh", "-c", check)
-	cmd.Env = env
+	cmd := checkCmd(check, env)
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	done := make(chan error, 1)
+	gate()
 	if err := cmd.Start(); err != nil {
 		return "exited with code -1", false
 	}
+	checkStarted(cmd)
+	inflight.Add(1)
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		inflight.Add(-1)
+		checkEnded(cmd)
+		gate() // stopped mid-check: the check was killed, which says nothing about the change
 		if err == nil {
 			return "", true
 		}
@@ -1739,7 +1753,9 @@ func runCmdEnv(check string, env []string) (string, bool) {
 		}
 		return s, false
 	case <-time.After(30 * time.Minute):
-		_ = cmd.Process.Kill()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		inflight.Add(-1)
+		checkEnded(cmd)
 		return o.String() + e.String() + "timed out", false
 	}
 }
@@ -1999,35 +2015,35 @@ func paused(pid int) bool {
 	return err == nil && strings.HasPrefix(strings.TrimSpace(string(o)), "T")
 }
 
-// lock: true, or what holds it (after waiting up to waitMs).
-func lock(file, who string, waitMs int) (bool, *Obj) {
-	until := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
-	for {
-		fh, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			_, _ = fh.WriteString(stringify(obj("pid", os.Getpid(), "who", who, "at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z")), ""))
-			fh.Close()
-			return true, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			panic(err)
-		}
-		held := NewObj()
-		if s, ok := read(file); ok {
-			if v, ok := parseJSON(s); ok {
-				if o, ok := v.(*Obj); ok {
-					held = o
-				}
-			}
-		}
-		if p, ok := held.vals["pid"].(float64); ok && p != 0 && !alive(int(p)) {
-			_ = os.Remove(file) // its owner died
-			continue
-		}
-		if time.Now().After(until) {
+// The landing lock: a lock the operating system holds for the process (flock) and gives back the
+// moment the process ends, however it ends. It used to be a file holding a process id, removed
+// by whoever noticed its owner had died; two waiters could both notice, the second removing the
+// first's fresh lock, and both lead (seen in bench/kill.mjs: git refused the second move of main,
+// so nothing broke, but an agent got a raw git error). The file stays; what it says (who, since
+// when) is only for telling waiting agents whose landing they are behind.
+var lockFd *os.File
+
+// lock: true, or what the holder wrote about itself.
+func lock(file, who string) (bool, *Obj) {
+	fh, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0o644)
+	must(err)
+	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		fh.Close()
+		if held := qparse(read(file)); held != nil {
 			return false, held
 		}
-		time.Sleep(300 * time.Millisecond)
+		return false, NewObj()
+	}
+	_ = fh.Truncate(0)
+	_, _ = fh.WriteAt([]byte(stringify(obj("pid", os.Getpid(), "who", who, "at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z")), "")), 0)
+	lockFd = fh
+	return true, nil
+}
+func unlockLanding() {
+	if lockFd != nil {
+		_ = lockFd.Truncate(0)
+		lockFd.Close() // closing gives the lock back
+		lockFd = nil
 	}
 }
 
@@ -2065,6 +2081,23 @@ func qwrite(e *Obj) {
 	t := f + "." + itoa(os.Getpid())
 	must(os.WriteFile(t, []byte(stringify(e, "")), 0o644))
 	must(os.Rename(t, f))
+}
+
+// qsweep: drop what dead weft processes left in the queue (a killed landing can't tidy up).
+func qsweep() {
+	ents, _ := os.ReadDir(qdir())
+	for _, e := range ents {
+		f := filepath.Join(qdir(), e.Name())
+		if i := strings.LastIndex(e.Name(), ".json."); i >= 0 { // a half-written entry: named for its writer
+			if pid, err := strconv.Atoi(e.Name()[i+6:]); err == nil && !alive(pid) {
+				_ = os.Remove(f)
+			}
+			continue
+		}
+		if o := qparse(read(f)); o != nil && num(o, "pid") != 0 && !alive(int(num(o, "pid"))) {
+			_ = os.Remove(f)
+		}
+	}
 }
 func qall() []*Obj {
 	ents, err := os.ReadDir(qdir())
@@ -2108,18 +2141,31 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 
 func land(args []string) {
 	r := repo()
+	for _, note := range recoverLanding(r) {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	anyway := contains(args, "--anyway")
 	m := mainBranch(r.common)
 	h := headOf(r.gitDir, r.common)
-	if h.branch == "" || h.branch == m {
-		b := h.branch
-		if b == "" {
-			b = "a detached HEAD"
-		}
-		die("land from your own branch, not " + b)
+	if h.branch == "" {
+		die("this folder isn't on a branch (a detached HEAD), so there is nothing to land. If your work is on a branch, git checkout <that branch>, then weft land")
+	}
+	if h.branch == m {
+		die("land from your own branch, not " + m)
 	}
 	if _, shared := TryGit("merge-base", h.sha, m); !shared {
 		die(noSharedHistory(r.common, m))
+	}
+	lockFile := filepath.Join(r.common, "weft-land.lock")
+	qsweep()
+	onStop = func() { // stopped politely: leave this folder, the queue and the lock as if I never ran
+		var l leading
+		if s, ok := read(leadingFile(r.gitDir)); ok && json.Unmarshal([]byte(s), &l) == nil && l.Pid == os.Getpid() {
+			backOnBranch(r.top, r.gitDir, l.Branch)
+		}
+		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
+			_ = os.Remove(qfile(h.branch))
+		}
 	}
 	// Say I'm coming before the slower checks, so a leader landing right now waits for me
 	// instead of landing without me and running the checks twice.
@@ -2135,7 +2181,6 @@ func land(args []string) {
 		addReplaces(rp)
 	}
 	h = headOf(r.gitDir, r.common)
-	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
@@ -2148,7 +2193,7 @@ func land(args []string) {
 			settle(e, m, args)
 			return
 		}
-		got, held := lock(lockFile, h.branch, 0)
+		got, held := lock(lockFile, h.branch)
 		if got {
 			break
 		}
@@ -2182,10 +2227,11 @@ func land(args []string) {
 	unlock := func() {
 		if held {
 			held = false
-			_ = os.Remove(lockFile)
+			unlockLanding()
 		}
 	}
 	defer unlock()
+	finishMove(r.common) // if a killed leader moved main without telling its batch, tell them now
 	if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
 		unlock()
 		settle(e, m, args)
@@ -2242,6 +2288,7 @@ type onEntry struct {
 	carried  []J
 	from, to string    // main before and after this entry
 	replaced []clobber // others' recent work it replaces on purpose
+	orig     []string  // the branch's own commits that went on
 }
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
@@ -2256,6 +2303,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	var gd guard
 	gd.load(g.common)
+	leadingStart(g.gitDir, myBranch) // from here until the deferred restore, this folder is off its branch
+	alreadyLanded := landedOrig(g.common)
 	ck := newChecker(check, HEAD)
 	upTo := -1 // while hunting a culprit: the last step to run
 	type stacked struct {
@@ -2320,6 +2369,20 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		}
 		for k, r := range gitAll("", ask) {
 			pre[askAt[k]] = r
+		}
+		// A branch whose landing was cut short can come back with commits that are already on
+		// main under new ids: leave those out, or they would land twice.
+		for i := range entries {
+			if !pre[2*i+1].ok {
+				continue
+			}
+			var fresh []string
+			for _, c := range lines(pre[2*i+1].out) {
+				if !alreadyLanded[c] {
+					fresh = append(fresh, c)
+				}
+			}
+			pre[2*i+1].out = strings.Join(fresh, "\n")
 		}
 		if gd.on() {
 			pre = append(pre, first[1])
@@ -2403,7 +2466,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 						break
 					}
 				}
-				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced})
+				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced, commits})
 				from = i + 1
 			}
 			if from < len(entries) {
@@ -2475,7 +2538,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 					continue
 				}
 			}
-			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced})
+			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced, commits})
 		}
 		return stacked{start, on}
 	}
@@ -2492,29 +2555,39 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	}
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
-		moveMain(t, r.start)
-		// Remember who landed which commit, so the guard knows whose work it protects.
+		gate()
+		commitPoint.Lock()   // a stop now waits until main has moved and the whole batch is told
+		if stopping.Load() { // the stop got in first: let it have the commit point, and wait to be ended
+			commitPoint.Unlock()
+			select {}
+		}
+		committing.Store(true)
+		defer func() { committing.Store(false); commitPoint.Unlock() }()
+		// Everything is worked out and written down before main moves (see finishMove).
 		revs := lines(Git("rev-list", "--reverse", r.start+".."+t))
 		var recs []landRec
 		now := time.Now().UnixMilli()
 		k := 0
 		for _, x := range r.on {
+			first := true
 			for ; k < len(revs) && x.to != x.from; k++ { // (an entry with nothing new owns no commits)
-				recs = append(recs, landRec{revs[k], str(x.e, "branch"), str(x.e, "top"), now})
+				rec := landRec{Sha: revs[k], Branch: str(x.e, "branch"), Top: str(x.e, "top"), At: now}
+				if first {
+					rec.Orig, first = x.orig, false
+				}
+				recs = append(recs, rec)
 				if revs[k] == x.to {
 					k++
 					break
 				}
 			}
-			for _, c := range x.replaced {
-				inboxAdd(g.common, c.rec.Top, "weft: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
-			}
 		}
-		writeLandLog(g.common, recs)
 		cs := obj("step", "checks", "ok", true, "ran", checks)
 		if check == "" {
 			cs = obj("step", "checks", "ok", true, "note", `none set (git config weft.check "npm test")`)
 		}
+		var told []*Obj
+		mv := moving{Main: m, Tip: t, Recs: recs}
 		for _, x := range r.on {
 			steps := []J{obj("step", "catch up with main", "ok", true)}
 			if len(x.carried) > 0 {
@@ -2522,16 +2595,31 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			steps = append(steps, obj("step", "breaks-together check", "ok", true), cs,
 				obj("step", "move main", "ok", true, "main", t[:min(8, len(t))], "landedTogether", size))
-			qwrite(x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps, "landedAs", x.to, "onTopOf", x.from))
+			e := x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps, "landedAs", x.to, "onTopOf", x.from)
+			told = append(told, e)
+			mv.Told = append(mv.Told, stringify(e, ""))
 		}
+		movingStart(g.common, mv)
+		moveMain(t, r.start)
+		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
+		for _, x := range r.on {
+			for _, c := range x.replaced {
+				inboxAdd(g.common, c.rec.Top, "weft: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
+			}
+		}
+		for _, e := range told {
+			qwrite(e)
+		}
+		_ = os.Remove(movingFile(g.common))
 	}
 	refuseCheck := func(e *Obj, c checkResult) {
 		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run weft sync, fix, commit, land again"))
 	}
 	defer func() {
-		TryGit("cherry-pick", "--abort")
-		TryGit("reset", "-q", "--hard")
-		Git("checkout", "-q", myBranch)
+		gate() // if a stop is under way, it does the restore
+		if !backOnBranch(g.top, g.gitDir, myBranch) {
+			Git("checkout", "-q", myBranch) // fails with git's own reason
+		}
 	}()
 	entries := func(on []onEntry) []*Obj {
 		var es []*Obj
@@ -2777,6 +2865,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGQUIT)
 	go func() { <-quit; os.Exit(131) }()
+	catchStops()
 	code := 0
 	func() {
 		defer func() {

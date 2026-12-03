@@ -5,7 +5,9 @@
 #  - lets a real incident happen again: the 2 Dec wipe-out (guard.sh), the 3 Dec 16-minute push
 #    hang (e2e-hang.sh), "passes alone, breaks together" plus a landing rush (e2e-land.sh), and
 #    the ways weft left agents stuck or surprised (e2e-stuck.sh: --help landing work, a main with
-#    rewritten history, a push both sides moved under, a paused process holding the queue).
+#    rewritten history, a push both sides moved under, a paused process holding the queue), or
+#  - is hurt by being killed: landings interrupted at random moments and at the worst ones
+#    (kill.mjs) must never damage main, land work twice, strand an agent or leave a check running.
 # Each real bug found from now on gets a replay here, or a pinned repo that shows it.
 # Usage: bench/safety.sh [workdir]    UPDATE=1 to rewrite the merge baseline after an improvement.
 #        REPOS=<dir> keeps the cloned repos between runs.
@@ -20,6 +22,7 @@ step() { # step <name> <command...>: quiet when it passes, the whole log when it
 }
 # The stuck replay waits out a real 2-minute limit, so it runs alongside everything else.
 bash bench/e2e-stuck.sh "$W/stuck" > "$W/stuck.log" 2>&1 & STUCK=$!
+step "landings killed at random moments and at the worst ones" node bench/kill.mjs "$W/kill" 40
 step "wipe-out replay (2 Dec)" bash bench/guard.sh "$W/guard"
 step "push-hang replay (3 Dec)" bash bench/e2e-hang.sh "$W/hang"
 step "breaks-together and landing rush" bash bench/e2e-land.sh "$W/land"

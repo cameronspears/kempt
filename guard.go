@@ -24,6 +24,76 @@ type landRec struct {
 	Branch string `json:"branch"`
 	Top    string `json:"top"`
 	At     int64  `json:"at"`
+	// Orig: on the first record of a landing, the branch's own commits that this landing put on
+	// main (they get new ids there). A branch that comes back with them is not landed twice.
+	Orig []string `json:"orig,omitempty"`
+}
+
+// landedOrig: every branch commit weft has already put on main (as far back as the log goes).
+func landedOrig(common string) map[string]bool {
+	done := map[string]bool{}
+	for _, r := range readLandLog(common, 0) {
+		for _, o := range r.Orig {
+			done[o] = true
+		}
+	}
+	return done
+}
+
+// ---------- moving main, crash-safe ----------
+// Main moving and the batch being told are two steps, and weft can be killed between them: the
+// agents still waiting then landed their work a second time (2 of 60 landings killed at random
+// moments, bench/kill.mjs). So the plan is written down first (write-ahead, as databases do),
+// and whoever holds the landing lock next finishes it.
+type moving struct {
+	Main string    `json:"main"`
+	Tip  string    `json:"tip"`  // where main is going
+	Recs []landRec `json:"recs"` // what the log will say
+	Told []string  `json:"told"` // each landed agent's queue entry, as it will be written
+}
+
+func movingFile(common string) string { return filepath.Join(common, "weft-moving") }
+
+func movingStart(common string, mv moving) {
+	j, _ := json.Marshal(mv)
+	t := movingFile(common) + "." + itoa(os.Getpid())
+	must(os.WriteFile(t, j, 0o644))
+	must(os.Rename(t, movingFile(common)))
+}
+
+// finishMove: complete a move a killed leader left half-told. Called with the landing lock held.
+func finishMove(common string) {
+	s, ok := read(movingFile(common))
+	if !ok {
+		return
+	}
+	var mv moving
+	if json.Unmarshal([]byte(s), &mv) == nil && mv.Tip != "" && tip(common, mv.Main) == mv.Tip { // main did move
+		have := map[string]bool{}
+		for _, r := range readLandLog(common, 0) {
+			have[r.Sha] = true
+		}
+		var add []landRec
+		for _, r := range mv.Recs {
+			if !have[r.Sha] {
+				add = append(add, r)
+			}
+		}
+		if len(add) > 0 {
+			writeLandLog(common, add)
+		}
+		for _, t := range mv.Told {
+			e := qparse(t, true)
+			if e == nil {
+				continue
+			}
+			// only an agent still waiting with the same work; one that died comes back through the log
+			if cur := qread(str(e, "branch")); cur != nil && str(cur, "status") == "waiting" && str(cur, "head") == str(e, "head") {
+				qwrite(e.copyWith("pid", cur.vals["pid"]))
+			}
+		}
+	}
+	_ = os.Remove(movingFile(common))
 }
 
 func landLogPath(common string) string { return filepath.Join(common, "weft-landed.log") }
@@ -40,11 +110,11 @@ func readLandLog(common string, sinceMs int64) []landRec {
 	return recs
 }
 
-// writeLandLog adds records and drops ones over a day old. Called with the landing lock held.
+// writeLandLog adds records and drops ones over a week old. Called with the landing lock held.
 func writeLandLog(common string, add []landRec) {
 	now := time.Now().UnixMilli()
 	var b strings.Builder
-	for _, r := range append(readLandLog(common, now-864e5), add...) {
+	for _, r := range append(readLandLog(common, now-7*864e5), add...) {
 		j, _ := json.Marshal(r)
 		b.Write(j)
 		b.WriteByte('\n')

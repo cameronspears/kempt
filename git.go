@@ -77,7 +77,11 @@ func runGit(dir string, args []string, env []string) (string, int, string, error
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	gate()
+	inflight.Add(1)
 	err := cmd.Run()
+	inflight.Add(-1)
+	gate()
 	code := 0
 	if err != nil {
 		code = -1
@@ -122,13 +126,19 @@ func gitNetOnce(limit time.Duration, args []string) (string, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so the kill reaches git-remote-https and ssh too
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
+	gate()
 	if err := cmd.Start(); err != nil {
 		return "", &gitErr{-1, "", err.Error(), ""}
 	}
 	var timedOut atomic.Bool
 	t := time.AfterFunc(limit, func() { timedOut.Store(true); _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	checkStarted(cmd) // its own process group too: a stop ends a push or fetch in flight
+	inflight.Add(1)
 	err := cmd.Wait()
+	inflight.Add(-1)
+	checkEnded(cmd)
 	t.Stop()
+	gate()
 	switch {
 	case timedOut.Load():
 		return "", &gitErr{codeTimedOut, o.String(), "timed out after " + itoa(int(limit.Seconds())) + " s with no answer from the remote", ""}
