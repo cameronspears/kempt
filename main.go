@@ -48,7 +48,7 @@ func jsTail(s string, n int) string {
 	return string(utf16.Decode(u[len(u)-n:]))
 }
 
-var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.md", "*.json", "*.css", "*.scss"}
+var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.md", "*.json", "*.css", "*.scss", "*.html", "*.htm"}
 
 func repo() *repoInfo {
 	r := repoOf(".")
@@ -437,16 +437,17 @@ var (
 	htmlClose = regexp.MustCompile(`(?i)^\s*</(script|style)>`)
 )
 
-// splitHtml: a page as its markup plus the functions in its inline scripts and the rules in its
-// inline styles, so a change deep in a one-file app still names the function it's in.
-func splitHtml(text string) []*piece {
+// region: one stretch of a page: markup ("html"), or the inside of an inline <script> ("js") or
+// <style> ("css"). A page's regions, joined, are the page.
+type region struct{ kind, text string }
+
+func htmlRegions(text string) []region {
 	ls := splitLines(text)
-	var out []*piece
-	from, n := 0, 0 // markup runs from line `from`
-	flush := func(to int) {
+	var out []region
+	from := 0 // markup runs from line `from`
+	markup := func(to int) {
 		if to > from {
-			n++
-			out = append(out, &piece{key: "<markup " + itoa(n) + ">", text: strings.Join(ls[from:to], "")})
+			out = append(out, region{"html", strings.Join(ls[from:to], "")})
 		}
 		from = to
 	}
@@ -462,21 +463,41 @@ func splitHtml(text string) []*piece {
 		if e == len(ls) {
 			continue // never closed: leave it as markup
 		}
-		inner := strings.Join(ls[i+1:e], "")
-		flush(i + 1)
-		var kids []*piece
+		markup(i + 1)
+		kind := "js"
 		if strings.EqualFold(m[1], "style") {
-			kids = splitCss(inner)
-		} else {
-			kids = splitCode(inner, "inline.js")
+			kind = "css"
 		}
-		if kids == nil && inner != "" {
-			kids = []*piece{{key: "<" + strings.ToLower(m[1]) + " " + itoa(n) + ">", text: inner}}
+		if e > i+1 {
+			out = append(out, region{kind, strings.Join(ls[i+1:e], "")})
 		}
-		out = append(out, kids...)
 		from, i = e, e-1
 	}
-	flush(len(ls))
+	markup(len(ls))
+	return out
+}
+
+// splitHtml: a page as its markup plus the functions in its inline scripts and the rules in its
+// inline styles, so a change deep in a one-file app still names the function it's in.
+func splitHtml(text string) []*piece {
+	var out []*piece
+	n := 0
+	for _, r := range htmlRegions(text) {
+		var kids []*piece
+		switch r.kind {
+		case "html":
+			n++
+			kids = []*piece{{key: "<markup " + itoa(n) + ">", text: r.text}}
+		case "css":
+			kids = splitCss(r.text)
+		default:
+			kids = splitCode(r.text, "inline.js")
+		}
+		if kids == nil {
+			kids = []*piece{{key: "<" + r.kind + " " + itoa(n) + ">", text: r.text}}
+		}
+		out = append(out, kids...)
+	}
 	return out
 }
 

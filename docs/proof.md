@@ -219,7 +219,7 @@ The same right-answer benchmark, with each tool run exactly as git runs a merge 
 
 | | Merge that understands code | Warns before a clash | Catches "breaks together" | Safe rename | Landing |
 |---|---|---|---|---|---|
-| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
+| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON, HTML; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
 | [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ 38 languages; replaces git's merge | advisory claims (experimental, off by default) | per-file gate (lost changes, duplicates, syntax), `weave check` for names left dangling in other files, + your verify command | – | ✓ one at a time, retries, publishes to a remote (a queue is experimental) |
 | [Mergiraf](https://mergiraf.org) | ✓ 30 languages + 11 file formats | – | – | – | – |
 | Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per pull request |

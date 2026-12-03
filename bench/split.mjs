@@ -10,7 +10,7 @@ const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const showWrong = process.argv.includes('--show-wrong');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
-const KIND = /\.(m?[jt]sx?|cjs|md|json|s?css)$/;
+const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|md|json|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
 
 function hunks(p, c, f) {
   const out = [];

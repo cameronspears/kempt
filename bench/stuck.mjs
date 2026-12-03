@@ -14,7 +14,7 @@ const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const show = process.argv.includes('--show');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
-const KIND = /\.(m?[jt]sx?|cjs|md|s?css)$/;
+const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|md|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
 const L = t => t.split(/(?<=\n)/);
 const splice = (lines, at, del, add) => { const o = [...lines]; o.splice(at, del, ...add); return o.join(''); };
 const blank = () => ({ cases: 0, ...Object.fromEntries(TOOLS.map(t => [t, { stuck: 0, right: 0, wrong: 0 }])) });
@@ -23,6 +23,11 @@ const res = { 'same-spot': blank(), neighbours: blank(), 'true-clash': blank() }
 // where can an inserted block be cut into two complete parts?
 function cutPoint(lines, file) {
   if (/\.md$/.test(file)) return lines.length >= 2 ? Math.ceil(lines.length / 2) : -1;
+  if (/\.html?$/.test(file) && /^\s*</.test(lines[0])) { // markup: cut only between whole elements
+    const depth = t => { let d = 0; for (const m of t.matchAll(/<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w-]*)\b[^>]*?(\/?)>/g)) { const n = (m[2] || '').toLowerCase(); if (!n || m[3] || /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/.test(n)) continue; d += m[1] ? -1 : 1; if (d < 0) return -1; } return d; };
+    const cuts = []; for (let k = 1; k < lines.length; k++) if (depth(lines.slice(0, k).join('')) === 0 && depth(lines.slice(k).join('')) === 0) cuts.push(k);
+    return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
+  }
   const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file)), ind = l => l.length - l.trimStart().length;
   const base = ind(lines[0]), cuts = [];
   for (let k = 1; k < lines.length; k++)

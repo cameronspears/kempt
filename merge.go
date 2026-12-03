@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -1078,6 +1079,9 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 		if kind == "css" {
 			return !jsre(`^\s*}`).MatchString(t) && splitCss(t) != nil
 		}
+		if kind == "html" {
+			return htmlBalanced(t)
+		}
 		d := lineDepths(t, jsx, nil)
 		last := d[len(d)-1]
 		return last.depth == 0 && !last.inside && !jsre(`^\s*[)\]}.,?:]`).MatchString(t)
@@ -1178,6 +1182,78 @@ var (
 	cssFile   = `(?i)\.(css|scss)$`
 )
 
+var (
+	htmlTag  = regexp.MustCompile(`<!--[\s\S]*?-->|<(/?)([a-zA-Z][\w-]*)\b[^>]*?(/?)>`)
+	htmlVoid = map[string]bool{"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true, "img": true, "input": true, "link": true, "meta": true, "source": true, "track": true, "wbr": true}
+)
+
+// htmlBalanced: is this markup whole: every tag it opens it closes, and nothing it closes was
+// opened outside it? (Two agents each adding a whole element at the same spot can keep both.)
+func htmlBalanced(t string) bool {
+	if strings.Count(t, "<") != strings.Count(t, ">") {
+		return false // something half-written
+	}
+	var open []string
+	for _, m := range htmlTag.FindAllStringSubmatch(t, -1) {
+		name := strings.ToLower(m[2])
+		switch {
+		case name == "" || m[3] == "/" || htmlVoid[name]: // comment, <x/>, <br>
+		case m[1] == "/":
+			if len(open) == 0 || open[len(open)-1] != name {
+				return false
+			}
+			open = open[:len(open)-1]
+		default:
+			open = append(open, name)
+		}
+	}
+	return len(open) == 0
+}
+
+// mergeHtml: a page cut into its markup, inline scripts and inline styles (the way editors
+// "inject" one language into another), each stretch merged by the merger for its own language:
+// scripts as code, styles as CSS, markup line by line. Only when all three versions have the
+// same stretches in the same order; otherwise ok=false and git's answer stands.
+func mergeHtml(base, ours, theirs string) (mergeResult, bool) {
+	B, O, T := htmlRegions(base), htmlRegions(ours), htmlRegions(theirs)
+	if len(B) != len(O) || len(B) != len(T) {
+		return mergeResult{}, false
+	}
+	var sb strings.Builder
+	conflict := false
+	for i, b := range B {
+		o, t := O[i], T[i]
+		if o.kind != b.kind || t.kind != b.kind {
+			return mergeResult{}, false
+		}
+		switch {
+		case o.text == t.text || t.text == b.text:
+			sb.WriteString(o.text)
+		case o.text == b.text:
+			sb.WriteString(t.text)
+		default:
+			var r mergeResult
+			var err error
+			if b.kind == "html" {
+				var l mergeText
+				l, err = lineMerge(o.text, b.text, t.text)
+				r = mergeResult{l.text, l.conflict, "line"}
+				if both := keepBothAdds(o.text, b.text, t.text, "html", ""); err == nil && r.conflict && both != nil {
+					r = *both
+				}
+			} else {
+				r, err = mergeAfter("inline."+b.kind, b.text, o.text, t.text, false)
+			}
+			if err != nil {
+				return mergeResult{}, false
+			}
+			conflict = conflict || r.conflict
+			sb.WriteString(r.text)
+		}
+	}
+	return mergeResult{sb.String(), conflict, "html"}, true
+}
+
 func merge(file, base, ours, theirs string) (mergeResult, error) {
 	return mergeAfter(file, base, ours, theirs, false)
 }
@@ -1203,6 +1279,12 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 		}
 	}
 	// 2. Git is stuck. Do better only with results we can check.
+	if jsre(`(?i)\.html?$`).MatchString(file) {
+		if r, ok := mergeHtml(base, ours, theirs); ok {
+			return r, nil
+		}
+		return stuck()
+	}
 	kind := ""
 	switch {
 	case jsre(`(?i)\.json$`).MatchString(file):
