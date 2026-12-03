@@ -17,6 +17,8 @@ jobs:
       - run: go vet . && go build .
       - run: node bench/charts.mjs --check
       - uses: actions/cache@v4 # the pinned repos the merge scores come from
-        with: { path: ~/safety-repos, key: safety-repos-${{ hashFiles('bench/safety.sh') }} }
+        with:
+          path: ~/safety-repos
+          key: safety-repos-${{ hashFiles('bench/safety.sh') }}
       - run: git config --global user.name ci && git config --global user.email ci@ci
       - run: REPOS=~/safety-repos bench/safety.sh "$RUNNER_TEMP/safety"
