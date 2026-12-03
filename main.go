@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -869,7 +871,9 @@ func lines(s string) []string { // s.split('\n').filter(Boolean)
 // run beside status's own git work.
 func devPorts(r *repoInfo) []J {
 	lsof := func(a ...string) string {
-		b, _ := exec.Command("lsof", append([]string{"-nP", "-w"}, a...)...).Output()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second) // a hung mount can stall lsof
+		defer cancel()
+		b, _ := exec.CommandContext(ctx, "lsof", append([]string{"-nP", "-w"}, a...)...).Output()
 		return string(b)
 	}
 	ports, cmds := map[string][]string{}, map[string]string{}
@@ -921,6 +925,7 @@ func devPorts(r *repoInfo) []J {
 			found = append(found, "port "+port+": "+cmds[pid]+" (pid "+pid+"), running in "+who)
 		}
 	}
+	sort.Slice(found, func(i, j int) bool { return found[i].(string) < found[j].(string) })
 	return found
 }
 
@@ -1159,13 +1164,28 @@ func sync_() {
 			if near != "" {
 				c += ", in " + near
 			}
-			if who := blameOn(f, upText, strings.Join(ours, "\n"), base, upSha); who != "" {
+			if who := blameOn(f, upText, strings.Join(ours, "\n"), at, base, upSha); who != "" {
 				c += ": main has " + who
 			}
 			conflicts = append(conflicts, c)
 		}
 	}
-	next := "edit the marked spots, keeping what both sides wanted, then: git add " + strings.Join(files, " ") +
+	if len(files) == 0 { // not a conflict: the rebase stopped for another reason, or weft's check after it failed
+		next := "run git status to see why the rebase stopped; to give up: git rebase --abort"
+		if !exists(filepath.Join(r.gitDir, "rebase-merge")) && !exists(filepath.Join(r.gitDir, "rebase-apply")) {
+			next = "your commits are on top of " + up + ", but weft's check afterwards failed; weft land checks again before main moves"
+		}
+		out(obj("ok", false, "next", next))
+		exit(1)
+	}
+	quoted := make([]string, len(files))
+	for i, f := range files {
+		quoted[i] = f
+		if strings.ContainsAny(f, " '\"$`\\&;|()<>*?!#~") {
+			quoted[i] = "'" + strings.ReplaceAll(f, "'", `'\''`) + "'"
+		}
+	}
+	next := "edit the marked spots, keeping what both sides wanted, then: git add " + strings.Join(quoted, " ") +
 		" && git -c core.editor=true rebase --continue, then weft sync again. (To give up: git rebase --abort)"
 	o := obj("ok", false, "files", files, "next", next)
 	if mine != "" {
@@ -1176,12 +1196,31 @@ func sync_() {
 	exit(1)
 }
 
-// blameOn: the newest main commit (since `base`) behind the lines `chunk` of file f, as
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// blameOn: the newest main commit (since `base`) behind the lines `chunk` of file f, found where
+// main has that text closest to line `near` (a chunk like "}" occurs all over), as
 // `abc1234 "subject"`; or the newest main commit to touch f, if the chunk can't be placed.
-func blameOn(f, upText, chunk, base, upSha string) string {
+func blameOn(f, upText, chunk string, near int, base, upSha string) string {
 	var args []string
-	if pos := strings.Index(upText, chunk); chunk != "" && pos >= 0 {
-		a := strings.Count(upText[:pos], "\n") + 1
+	a := -1
+	for off := 0; chunk != ""; {
+		i := strings.Index(upText[off:], chunk)
+		if i < 0 {
+			break
+		}
+		l := strings.Count(upText[:off+i], "\n") + 1
+		if a < 0 || abs(l-near) < abs(a-near) {
+			a = l
+		}
+		off += i + 1
+	}
+	if a >= 0 {
 		args = []string{"blame", "--porcelain", "-L", itoa(a) + "," + itoa(a+strings.Count(chunk, "\n")), base + ".." + upSha, "--", f}
 	}
 	if args != nil {
@@ -1565,7 +1604,11 @@ func hook() {
 			switch st.Is {
 			case "landed":
 				mineNow := string(cur)
-				if n := namedPieces(rel, mineNow, err == nil); n != nil && !strings.HasPrefix(k, "(") {
+				if !strings.HasPrefix(k, "(") {
+					n := namedPieces(rel, mineNow, err == nil)
+					if n == nil {
+						continue // my copy can't be split right now (mid-edit): can't tell, so don't nag
+					}
 					mineNow = jsTrimEnd(n.m[k])
 				}
 				if err == nil && blobId([]byte(mineNow)) == st.Main {
@@ -1581,7 +1624,8 @@ func hook() {
 			notes = append(notes, "- "+name+": "+who+" "+say+".")
 		}
 	}
-	if more > 0 && len(notes) > 0 {
+	if more > 0 { // said even when the five shown were all settled: the rest weren't looked at
+
 		notes = append(notes, "- and "+itoa(more)+" more agents are changing this file.")
 	}
 	if len(notes) == 0 {
