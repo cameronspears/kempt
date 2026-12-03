@@ -896,11 +896,11 @@ func lines(s string) []string { // s.split('\n').filter(Boolean)
 }
 
 // devPorts: local servers listening on a port whose process runs inside one of this repo's
-// worktrees, so "port already in use" comes with whose server it is. Two lsof calls (~70 ms),
-// run beside status's own git work.
-func devPorts(r *repoInfo) []J {
+// worktrees, so "port already in use" comes with whose server it is. The listeners are asked
+// for beside status's own git work; matching them to worktrees stays on the main thread, so
+// the two never share git's remembered answers.
+func devPorts(r *repoInfo, ls []listener) []J {
 	found := []J{}
-	ls := listeners()
 	if len(ls) == 0 {
 		return found
 	}
@@ -932,8 +932,8 @@ func devPorts(r *repoInfo) []J {
 
 func status() {
 	r := repo()
-	portsC := make(chan []J, 1)
-	go func() { portsC <- devPorts(r) }()
+	portsC := make(chan []listener, 1)
+	go func() { portsC <- listeners() }()
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
 	g := func(a ...string) []string { return append([]string{"-C", r.top}, a...) }
 	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
@@ -1067,7 +1067,7 @@ func status() {
 		}
 		s.Set("overlaps", overlaps)
 	}
-	if ps := <-portsC; len(ps) > 0 {
+	if ps := devPorts(r, <-portsC); len(ps) > 0 {
 		s.Set("devServers", ps)
 	}
 	out(s)

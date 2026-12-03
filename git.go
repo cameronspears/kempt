@@ -235,15 +235,10 @@ func realPath(p string) string {
 
 // realOf: a path with every link followed. Folders already resolved are remembered, so the
 // worktrees side by side in one folder cost one lookup each instead of one per folder above.
-var (
-	realSeen = map[string]string{}
-	realMu   sync.Mutex // status looks for dev servers' worktrees on the side
-)
+var realSeen = map[string]string{}
 
 func realOf(a string) (string, bool) {
-	realMu.Lock()
 	r, ok := realSeen[a]
-	realMu.Unlock()
 	if ok {
 		return r, true
 	}
@@ -266,9 +261,7 @@ func realOf(a string) (string, bool) {
 		}
 		r = filepath.Join(rd, filepath.Base(a))
 	}
-	realMu.Lock()
 	realSeen[a] = r
-	realMu.Unlock()
 	return r, true
 }
 
