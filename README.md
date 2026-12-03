@@ -20,6 +20,7 @@ With <!--n:live.maxAgents-->48<!--/n--> Claude Code agents working at once on a 
 - **Renames safely in one step.** `weft rename old new` changes every real use and nothing else, runs your checks, and puts everything back if they fail. <!--n:renames.tried-->220<!--/n--> random renames, <!--n:renames.broken-->0<!--/n--> left a project broken.
 - **Lands everyone together.** `weft land` is a merge queue on your own machine. Agents that finish together land in one batch with one run of your checks: <!--n:landing.maxAgents-->96<!--/n--> agents in <!--n:landing.batch-->3.7<!--/n--> seconds instead of <!--n:landing.single-->130<!--/n--> one at a time.
 - **Runs slow checks once.** Agents don't run your checks themselves: `land` runs them once per batch, never twice on the same code, and finds a broken change using just the fast step that failed. With <!--n:checksLive.agents-->20<!--/n--> real agents and a slow check, the slow step ran <!--n:checksLive.slowNow-->27<!--/n--> times instead of <!--n:checksLive.slowBefore-->56<!--/n--> over <!--n:checksLive.rounds-->2<!--/n--> rounds; one broken change among <!--n:checks.n-->12<!--/n--> costs <!--n:checks.brokenNow-->444<!--/n--> seconds instead of <!--n:checks.brokenBefore-->1272<!--/n-->.
+- **Won't let one agent wipe out another's work.** Before main moves, weft checks what the landing does to the lines other agents landed in the last 6 hours. If it would remove most of one of their commits (a squash with `git reset --soft main` onto a stale tree, a file rewritten from an old copy), it refuses, names the commit, and tells its owner. Real reverts and moved code go through; `--replaces <commit>` says you mean it.
 - **Warns before a clash.** Before an agent edits, a Claude Code hook tells it if another agent is changing the same function. It never blocks the edit.
 
 ## Install
@@ -39,7 +40,7 @@ You start agents as usual, each in its own git worktree. They use three commands
 ```bash
 weft sync              # catch up with what the other agents have landed
 weft rename old new    # rename a function, method, class or constant everywhere
-weft land              # put my finished work on main
+weft land              # put my finished work on main (--squash -m "..." to land it as one commit)
 ```
 
 For agents other than Claude Code (Cursor, Codex, Aider), `weft notes >> AGENTS.md` adds the same instructions to your repo.

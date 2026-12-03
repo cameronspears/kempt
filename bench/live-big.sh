@@ -156,7 +156,7 @@ elif [ "$ARM" = weft ]; then
 "
   [ -n "${ONCE:-}" ] && LAND="When the task is done, commit your work, then run: weft land   (it runs the check once, on everyone's work combined, and tells you exactly what failed; don't run the check yourself first)
 "; [ -n "${ONCE:-}" ] && CHECK_NOTE="weft land runs it for you"
-  LAND="${LAND}If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true.
+  LAND="${LAND}If it refuses, do what it says (fix, commit) and run 'weft land' again until it says landed.
 To rename a function, method, class or constant everywhere, use: weft rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
   SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else

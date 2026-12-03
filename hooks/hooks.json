@@ -1,8 +1,8 @@
 {
-  "description": "Warn when another worktree is changing the same function",
+  "description": "Warn when another worktree is changing the same function; stop a reset --soft that would undo landed work",
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit",
+      { "matcher": "Edit|Write|MultiEdit|Bash",
         "hooks": [ { "type": "command", "command": "weft hook", "timeout": 10 } ] }
     ]
   }

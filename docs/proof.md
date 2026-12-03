@@ -233,6 +233,7 @@ If you only need better merging across many languages, Mergiraf and Weave cover 
 go build                                                   # the benchmarks run ./weft
 bench/e2e.sh /tmp/w-git && bench/e2e.sh /tmp/w-weft weft   # three agents, plain git vs weft
 bench/e2e-land.sh /tmp/w-land                              # breaks-together + simultaneous landing
+bench/guard.sh /tmp/w-guard                                # wiping out another agent's landed work is refused; honest changes land
 bench/scaling.sh ~/code/your-ts-repo "6 12 24"            # real agents, both arms (rewrite the tasks in bench/live-big.sh)
 bench/landing.sh "6 12 24 48 96"                           # simultaneous landings, no AI
 node bench/speed.mjs ~/code/your-ts-repo 24                # how fast each command is, with 24 agents

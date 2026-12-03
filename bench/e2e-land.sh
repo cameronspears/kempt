@@ -15,8 +15,8 @@ cd ../E; python3 -c "
 s=open('game.ts').read(); k='  build(d: BuildDef) {'; open('game.ts','w').write(s.replace(k,'  canPlace(d: BuildDef) { return this.placeAt(d)[2]; }\n'+k,1))"
 git commit -qam "use placeAt"
 cd ../main; git merge-tree --write-tree agent-D agent-E >/dev/null && echo "plain git: merges D and E cleanly (the result calls a function that no longer exists)"
-cd ../D; weft land | python3 -c "import json,sys;print('D lands:', json.load(sys.stdin)['ok'])"
-cd ../E; weft land | python3 -c "
+cd ../D; weft land --json | python3 -c "import json,sys;print('D lands:', json.load(sys.stdin)['ok'])"
+cd ../E; weft land --json | python3 -c "
 import json,sys; d=json.load(sys.stdin); print('E lands:', d['ok'])
 for s in d['steps']:
   if not s['ok']: print('  refused at:', s['step'], '-', s.get('problems',[{}])[0].get('detail',''))"
@@ -24,7 +24,7 @@ for s in d['steps']:
 cd ../F; sed -i.bak 's/    return x \* 10;/    return x * 10; \/\/ F/' game.ts && rm game.ts.bak; git commit -qam F
 cd ../G; sed -i.bak 's/    return x \* 20;/    return x * 20; \/\/ G/' game.ts && rm game.ts.bak; git commit -qam G
 cd ../H; printf '\nexport const H = 1;\n' >> game.ts; git commit -qam H
-for a in F G H; do (cd ../$a && weft land > ../land-$a.json 2>&1) & done; wait
+for a in F G H; do (cd ../$a && weft land --json > ../land-$a.json 2>&1) & done; wait
 for a in F G H; do python3 -c "import json;print('$a lands:', json.load(open('../land-$a.json'))['ok'])"; done
 m=$(git -C ../main show main:game.ts)
 echo "main has F: $(grep -c '// F' <<<"$m"), G: $(grep -c '// G' <<<"$m"), H: $(grep -c 'const H = 1' <<<"$m"), rename: $(grep -c 'placeAtCell(d' <<<"$m")"

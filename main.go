@@ -162,7 +162,7 @@ const agentNote = "<!-- weft:start -->\n" + `# Git with several agents (weft)
 
 Several agents may work in this repo at once, each in its own worktree. weft handles that; keep using plain git for everything else.
 - Before starting work in a worktree, and before landing: ` + "`weft sync`" + `. If it's stuck, it names the function and what each side was doing: keep both intents.
-- To put finished work on main: ` + "`weft land`" + ` (` + "`--push`" + ` to push too). Don't merge or push to main by hand. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
+- To put finished work on main: ` + "`weft land`" + ` (` + "`--push`" + ` to push too, ` + "`--squash -m \"...\"`" + ` to land it as one commit). Don't merge or push to main by hand, and don't squash with ` + "`git reset --soft main`" + `. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
 - ` + "`weft land`" + ` runs the project's checks once, on everyone's work combined, and says exactly which change failed and why. Quick checks while you work are fine; don't run the slow full checks yourself before landing.
 - If a hook says another agent is changing the same function, change something else if you can, keep the edit small, and land soon.
 - To rename a function, method, class, type or constant: ` + "`weft rename <old> <new>`" + `, not by hand. If it refuses, run the command it suggests.
@@ -271,11 +271,11 @@ func install(args []string) {
 		}
 		pre, _ := hooks.vals["PreToolUse"].([]J)
 		pre = dropWeftHooks(pre)
-		pre = append(pre, obj("matcher", "Edit|Write|MultiEdit", "hooks", []J{obj("type", "command", "command", `"`+bin+`" hook`, "timeout", 10)}))
+		pre = append(pre, obj("matcher", "Edit|Write|MultiEdit|Bash", "hooks", []J{obj("type", "command", "command", `"`+bin+`" hook`, "timeout", 10)}))
 		hooks.Set("PreToolUse", pre)
 		_ = os.MkdirAll(claudeDir(), 0o755)
 		must(os.WriteFile(sp, []byte(stringify(st, "  ")+"\n"), 0o644))
-		done = append(done, "Claude Code warns an agent before it edits a function another agent is changing")
+		done = append(done, "Claude Code warns an agent before it edits a function another agent is changing, and stops a `git reset --soft main` that would undo others' work")
 		// 3. Claude Code: how to use weft, in the global CLAUDE.md
 		mp := filepath.Join(claudeDir(), "CLAUDE.md")
 		md, _ := read(mp)
@@ -1088,7 +1088,7 @@ func startProgress(cmd, first string) *progress {
 func (p *progress) at(stage string) { p.mu.Lock(); p.now = stage; p.mu.Unlock() }
 func (p *progress) end()            { close(p.done) }
 
-func sync_() {
+func sync_(args []string) {
 	r := repo()
 	cfg, _ := read(filepath.Join(r.common, "config"))
 	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
@@ -1123,6 +1123,9 @@ func sync_() {
 			"A normal commit is fine: git add -A && git commit -m \"what you changed\". Then run weft sync again.")
 	}
 	up := upstream(r.common)
+	if contains(args, "--squash") { // one commit to rebase: conflicts get resolved once, not once per commit
+		fold(up, flagValue(args, "-m"))
+	}
 	before := headOf(r.gitDir, r.common).sha
 	upSha := tip(r.common, up)
 	if _, anc := TryGit("merge-base", "--is-ancestor", upSha, before); before == upSha || anc {
@@ -1408,7 +1411,9 @@ func piecesAt(sp []pieceSpan, text, needle string) ([]string, bool) {
 func hook() {
 	defer func() { recover() }() // a broken hook must never block an edit
 	var input struct {
+		Cwd       string `json:"cwd"`
 		ToolInput struct {
+			Command   string  `json:"command"`
 			FilePath  string  `json:"file_path"`
 			OldString *string `json:"old_string"`
 			Edits     []struct {
@@ -1420,6 +1425,23 @@ func hook() {
 	if json.Unmarshal(data, &input) != nil {
 		return
 	}
+	say := func(notes []string) { // tell the agent, without blocking anything
+		if len(notes) > 0 {
+			out(obj("hookSpecificOutput", obj("hookEventName", "PreToolUse", "additionalContext", strings.Join(notes, "\n"))))
+		}
+	}
+	if cmd := input.ToolInput.Command; cmd != "" { // a shell command
+		if strings.Contains(cmd, "--soft") {
+			if why := softResetDenial(cmd, input.Cwd); why != "" {
+				out(obj("hookSpecificOutput", obj("hookEventName", "PreToolUse", "permissionDecision", "deny", "permissionDecisionReason", why)))
+				return
+			}
+		}
+		if r := repoOf(input.Cwd); r != nil {
+			say(inboxTake(r.gitDir))
+		}
+		return
+	}
 	file := input.ToolInput.FilePath
 	if file == "" {
 		return
@@ -1428,6 +1450,8 @@ func hook() {
 	if r == nil || !weftOn(r.common) {
 		return // not a repo, or weft is off for it: say nothing
 	}
+	inbox := inboxTake(r.gitDir)
+	defer func() { say(inbox) }()
 	if tip(r.common, "main") == "" && tip(r.common, "master") == "" {
 		return // never get in the way
 	}
@@ -1631,9 +1655,8 @@ func hook() {
 	if len(notes) == 0 {
 		return
 	}
-	out(obj("hookSpecificOutput", obj("hookEventName", "PreToolUse", "additionalContext",
-		"weft: another agent is changing the same part of "+rel+".\n"+strings.Join(notes, "\n")+"\n"+
-			"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (weft land).")))
+	inbox = append(inbox, "weft: another agent is changing the same part of "+rel+".\n"+strings.Join(notes, "\n")+"\n"+
+		"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (weft land).")
 }
 
 func diary() {
@@ -2075,8 +2098,15 @@ func land(args []string) {
 		_ = os.Remove(qfile(h.branch))
 		die(`you have uncommitted changes: commit them first (weft commit -m "...")`)
 	}
+	if contains(args, "--squash") {
+		fold(m, flagValue(args, "-m"))
+	}
+	if rp := flagValue(args, "--replaces"); rp != "" {
+		addReplaces(rp)
+	}
+	h = headOf(r.gitDir, r.common)
 	lockFile := filepath.Join(r.common, "weft-land.lock")
-	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway))
+	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	for {                              // wait for my turn, unless a leader lands (or refuses) me first
 		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
@@ -2142,8 +2172,10 @@ func sortStable(a []*Obj, less func(a, b *Obj) bool) {
 }
 
 type onEntry struct {
-	e       *Obj
-	carried []J
+	e        *Obj
+	carried  []J
+	from, to string    // main before and after this entry
+	replaced []clobber // others' recent work it replaces on purpose
 }
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
@@ -2156,6 +2188,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		check = autoCheck()
 	}
 	env := append(os.Environ(), "GIT_EDITOR=true")
+	var gd guard
+	gd.load(g.common)
 	ck := newChecker(check, HEAD)
 	upTo := -1 // while hunting a culprit: the last step to run
 	type stacked struct {
@@ -2169,11 +2203,24 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		Git("checkout", "-q", "--detach", start)
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
+		// With recent landings to protect, also what all their commits add and remove, in one call.
 		var calls [][]string
+		heads := []string{"log", "--no-merges"}
+		heads = append(heads, patchFlags...)
 		for _, e := range entries {
 			calls = append(calls, []string{"merge-base", str(e, "head"), start}, []string{"rev-list", "--reverse", "--no-merges", str(e, "head"), "^" + start})
+			heads = append(heads, str(e, "head"))
+		}
+		if gd.on() {
+			calls = append(calls, append(heads, "^"+start))
 		}
 		pre := gitAll("", calls)
+		patchOf := map[string]*patch{}
+		if gd.on() && pre[len(pre)-1].ok {
+			for _, p := range parsePatches(pre[len(pre)-1].out) {
+				patchOf[p.sha] = p
+			}
+		}
 		var pairs [][2]string
 		for i, e := range entries {
 			if pre[2*i].ok {
@@ -2231,7 +2278,27 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "breaks-together check", "ok", false, "problems", ps)}, "next", "fix these (run weft sync first to get main's changes), commit, and land again; or `weft land --anyway` if they are false alarms"))
 				continue
 			}
-			on = append(on, onEntry{e, carried})
+			var replaced []clobber
+			if gd.on() {
+				var mine []*patch
+				for _, c := range commits {
+					if p := patchOf[c]; p != nil {
+						mine = append(mine, p)
+					}
+				}
+				var refuse []clobber
+				refuse, replaced = gd.check(str(e, "branch"), save, HEAD(), mine)
+				if len(refuse) > 0 {
+					Git("reset", "-q", "--hard", save)
+					why := refusal(refuse)
+					qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "keeps others' recent work", "ok", false, "why", why)}, "next", refuseNext))
+					for _, c := range refuse {
+						inboxAdd(g.common, c.rec.Top, "weft: "+str(e, "branch")+" tried to land a change that removes "+itoa(c.pct)+"% of what "+c.yours()+". weft stopped it and told them.")
+					}
+					continue
+				}
+			}
+			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced})
 		}
 		return stacked{start, on}
 	}
@@ -2249,6 +2316,24 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
 		moveMain(t, r.start)
+		// Remember who landed which commit, so the guard knows whose work it protects.
+		revs := lines(Git("rev-list", "--reverse", r.start+".."+t))
+		var recs []landRec
+		now := time.Now().UnixMilli()
+		k := 0
+		for _, x := range r.on {
+			for ; k < len(revs) && x.to != x.from; k++ { // (an entry with nothing new owns no commits)
+				recs = append(recs, landRec{revs[k], str(x.e, "branch"), str(x.e, "top"), now})
+				if revs[k] == x.to {
+					k++
+					break
+				}
+			}
+			for _, c := range x.replaced {
+				inboxAdd(g.common, c.rec.Top, "weft: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
+			}
+		}
+		writeLandLog(g.common, recs)
 		cs := obj("step", "checks", "ok", true, "ran", checks)
 		if check == "" {
 			cs = obj("step", "checks", "ok", true, "note", `none set (git config weft.check "npm test")`)
@@ -2260,7 +2345,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			steps = append(steps, obj("step", "breaks-together check", "ok", true), cs,
 				obj("step", "move main", "ok", true, "main", t[:min(8, len(t))], "landedTogether", size))
-			qwrite(x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps))
+			qwrite(x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps, "landedAs", x.to, "onTopOf", x.from))
 		}
 	}
 	refuseCheck := func(e *Obj, c checkResult) {
@@ -2343,35 +2428,91 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	}
 }
 
-// settle: report how my entry went; if it landed, bring my branch level with main.
+// settle: report how my entry went; if it landed, bring my branch level with main. One plain
+// line first (so it survives `| tail`), then the details; --json for the full report.
 func settle(e *Obj, m string, args []string) {
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
 	}
 	report := obj("branch", e.vals["branch"], "onto", m, "steps", steps)
-	if n, ok := e.vals["next"]; ok && n != nil && n != "" {
+	next := ""
+	if n, ok := e.vals["next"].(string); ok && n != "" {
+		next = n
 		report.Set("next", n)
 	}
 	_ = os.Remove(qfile(str(e, "branch")))
 	code := 1
+	var summary string
+	var details []string
 	if str(e, "status") == "landed" {
+		summary, details = landNews(e, m)
 		TryGit("reset", "-q", "--keep", m) // my work is on main now
 		if contains(args, "--push") {
 			if _, err := gitIn("", []string{"push", "-q", "origin", m}, nil); err == nil {
 				steps = append(steps, obj("step", "push", "ok", true))
+				summary += ", pushed"
 			} else {
 				steps = append(steps, obj("step", "push", "ok", false, "output", jsTail(err.(*gitErr).stderr, 1000)))
+				summary += ", but the push failed: " + jsTrim(jsTail(err.(*gitErr).stderr, 300))
 			}
 			report.Set("steps", steps)
 		}
 		code = 0
+	} else {
+		summary = "not landed"
+		for _, st := range steps {
+			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
+				why, more := stepWhy(o)
+				summary = "not landed: " + why
+				details = append(details, more...)
+				break
+			}
+		}
 	}
 	report.Set("ok", code == 0)
-	out(report)
+	report.Set("summary", summary)
+	if len(details) > 0 {
+		report.Set("details", details)
+	}
+	if contains(args, "--json") {
+		out(report)
+	} else {
+		if next != "" {
+			details = append(details, "next: "+next)
+		}
+		if msgs := inboxTake(repo().gitDir); len(msgs) > 0 {
+			details = append(details, msgs...)
+		}
+		out(strings.Join(append([]string{summary}, details...), "\n"))
+	}
 	if code != 0 {
 		exit(code)
 	}
+}
+
+// stepWhy: a failed step in a few words, and anything worth showing under it.
+func stepWhy(o *Obj) (string, []string) {
+	name := str(o, "step")
+	if w := str(o, "why"); w != "" {
+		if name == "catch up with main" {
+			return "it can't go on top of main (" + w + ")", nil
+		}
+		return w, nil
+	}
+	if ps, ok := o.vals["problems"].([]J); ok {
+		var more []string
+		for _, p := range ps {
+			if po, ok := p.(*Obj); ok {
+				more = append(more, "  "+str(po, "detail"))
+			}
+		}
+		return "your change and main's would break each other", more
+	}
+	if out := str(o, "output"); out != "" {
+		return "the checks fail with your change on main", []string{jsTrim(out)}
+	}
+	return name + " failed", nil
 }
 
 // autoCheck: no check set? Use the project's own quick check if package.json has one.
@@ -2408,12 +2549,15 @@ const usage = `usage: weft <command>
   diary     every merge weft made in this repo, and how it went
   setup     turn on for this repo only
   status    where am I, and which other agents are editing the same functions
-  sync      catch up with main; if stuck, says exactly which functions clash
+  sync      catch up with main; if stuck, says exactly which functions clash. --squash folds your
+            commits into one first, so a conflict is resolved once
   commit    weft commit -m "msg" [files]  (also catches changes made by commit hooks)
   land      put my branch on main, together with everyone else waiting, checked for 'breaks
             together' and by the project's checks (git config weft.check "npm test"): run once
             per batch, never twice on the same code; a failing change is found with the fast
-            step that failed. --push to push main after
+            step that failed. Refuses a change that wipes out most of what another agent landed
+            in the last 6 hours (--replaces <commit> if you mean it). --push to push main after;
+            --squash [-m "msg"] to land your commits as one; --json for the full report
   rename    weft rename <old> <new>: rename a function, method, class, type or constant everywhere it's
             used (only real code: not strings, comments or same-named fields of other objects);
             runs the checks and undoes everything if they fail. --dry-run to preview
@@ -2451,7 +2595,7 @@ func main() {
 		case "status":
 			status()
 		case "sync":
-			sync_()
+			sync_(rest)
 		case "commit":
 			commit(rest)
 		case "land":

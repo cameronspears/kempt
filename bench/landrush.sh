@@ -24,7 +24,7 @@ PY
   git commit -qam "agent $i" )
 done
 start=$(python3 -c 'import time; print(time.time())')
-for ((i = 0; i < N; i++)); do ( cd "../a$i" && weft land > "../land-$i.json" 2>&1 ) & done; wait
+for ((i = 0; i < N; i++)); do ( cd "../a$i" && weft land --json > "../land-$i.json" 2>&1 ) & done; wait
 end=$(python3 -c 'import time; print(time.time())')
 ok=$(grep -l '"ok": true' ../land-*.json | wc -l | tr -d ' ')
 onmain=$(git show main:game.ts | grep -c '// agent ')

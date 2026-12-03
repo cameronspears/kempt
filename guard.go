@@ -1,0 +1,517 @@
+package main
+
+// Guard by result: before main moves, check that a landing doesn't quietly wipe out what another
+// agent landed recently. It looks at what the landing does to the lines, not at how the agent
+// got there, so it catches `git reset --soft main` onto a stale tree and a file rewritten from a
+// copy read an hour ago alike. (Jeff King's advice for spotting evil merges, on the git list:
+// replay and compare the result, since the commands can't tell you.)
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const recentMs = 6 * 3600e3 // how far back "landed recently" reaches
+
+// ---------- what weft landed, and for whom (weft-landed.log: one JSON line per commit) ----------
+type landRec struct {
+	Sha    string `json:"sha"`
+	Branch string `json:"branch"`
+	Top    string `json:"top"`
+	At     int64  `json:"at"`
+}
+
+func landLogPath(common string) string { return filepath.Join(common, "weft-landed.log") }
+
+func readLandLog(common string, sinceMs int64) []landRec {
+	s, _ := read(landLogPath(common))
+	var recs []landRec
+	for _, l := range lines(s) {
+		var r landRec
+		if json.Unmarshal([]byte(l), &r) == nil && r.At >= sinceMs {
+			recs = append(recs, r)
+		}
+	}
+	return recs
+}
+
+// writeLandLog adds records and drops ones over a day old. Called with the landing lock held.
+func writeLandLog(common string, add []landRec) {
+	now := time.Now().UnixMilli()
+	var b strings.Builder
+	for _, r := range append(readLandLog(common, now-864e5), add...) {
+		j, _ := json.Marshal(r)
+		b.Write(j)
+		b.WriteByte('\n')
+	}
+	p := landLogPath(common)
+	t := p + "." + itoa(os.Getpid())
+	if os.WriteFile(t, []byte(b.String()), 0o644) == nil {
+		_ = os.Rename(t, p)
+	}
+}
+
+// ---------- notes for another agent, shown by its next `weft` hook or sync ----------
+func inboxAdd(common, top, msg string) {
+	if top == "" {
+		return
+	}
+	for _, w := range worktrees(common) {
+		if w.top == top {
+			f, err := os.OpenFile(filepath.Join(w.gitDir, "weft-inbox"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, _ = f.WriteString(msg + "\n")
+				f.Close()
+			}
+			return
+		}
+	}
+}
+func inboxTake(gitDir string) []string {
+	f := filepath.Join(gitDir, "weft-inbox")
+	s, ok := read(f)
+	if !ok {
+		return nil
+	}
+	_ = os.Remove(f)
+	return lines(s)
+}
+
+// ---------- patches: the lines each commit added and removed, by file ----------
+type patch struct {
+	sha, subject, msg string
+	add, del          map[string]map[string]bool // file -> meaningful lines (trimmed)
+}
+
+// meaningful: a line worth counting. Braces, blank lines and the like turn up everywhere.
+func meaningful(l string) (string, bool) {
+	t := strings.TrimSpace(l)
+	if len(t) < 3 {
+		return t, false
+	}
+	return t, strings.IndexFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
+}
+
+var patchFlags = []string{"-U0", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--format=%x01%H%x02%s%n%B%x03"}
+
+func parsePatches(s string) []*patch {
+	var ps []*patch
+	var p *patch
+	oldF, newF, inMsg, inHead := "", "", false, false
+	put := func(m map[string]map[string]bool, f, l string) {
+		if t, ok := meaningful(l); ok && f != "" {
+			if m[f] == nil {
+				m[f] = map[string]bool{}
+			}
+			m[f][t] = true
+		}
+	}
+	for _, l := range strings.Split(s, "\n") {
+		switch {
+		case strings.HasPrefix(l, "\x01"):
+			h := strings.SplitN(l[1:], "\x02", 2)
+			p = &patch{sha: h[0], add: map[string]map[string]bool{}, del: map[string]map[string]bool{}}
+			if len(h) > 1 {
+				p.subject = h[1]
+			}
+			ps = append(ps, p)
+			inMsg, inHead = true, false
+		case p == nil:
+		case inMsg:
+			if i := strings.Index(l, "\x03"); i >= 0 {
+				p.msg += l[:i]
+				inMsg = false
+			} else {
+				p.msg += l + "\n"
+			}
+		case strings.HasPrefix(l, "diff --git "):
+			inHead, oldF, newF = true, "", ""
+		case inHead && strings.HasPrefix(l, "--- "):
+			oldF = strings.TrimPrefix(l[4:], "a/")
+		case inHead && strings.HasPrefix(l, "+++ "):
+			newF = strings.TrimPrefix(l[4:], "b/")
+		case strings.HasPrefix(l, "@@"):
+			inHead = false
+		case inHead || l == "":
+		case l[0] == '+':
+			put(p.add, newF, l[1:])
+		case l[0] == '-':
+			put(p.del, oldF, l[1:])
+		}
+	}
+	return ps
+}
+
+// ---------- the guard itself ----------
+type clobber struct {
+	rec     landRec
+	subject string
+	pct     int
+	file    string // set when it's most of what they added to this one file (a file rewritten from an old copy)
+}
+
+func (c clobber) short() string { return c.rec.Sha[:min(7, len(c.rec.Sha))] }
+func (c clobber) describe() string {
+	s := c.short() + " (" + c.rec.Branch + ", " + ago(c.rec.At) + ") added"
+	if c.file != "" {
+		s += " to " + c.file
+	}
+	return s
+}
+func (c clobber) yours() string { // the same, told to its owner
+	s := "your " + c.short() + " (\"" + c.subject + "\") added"
+	if c.file != "" {
+		s += " to " + c.file
+	}
+	return s
+}
+func ago(ms int64) string {
+	d := time.Since(time.UnixMilli(ms))
+	switch {
+	case d < time.Minute:
+		return itoa(int(d.Seconds())) + " s ago"
+	case d < time.Hour:
+		return itoa(int(d.Minutes())) + " min ago"
+	}
+	return itoa(int(d.Hours())) + " h ago"
+}
+
+type guard struct {
+	recent []landRec
+	bySha  map[string]*patch // what each still-findable one added
+}
+
+// load reads the recent landings, once per batch. on() is false when there are none: then the
+// guard costs nothing.
+func (g *guard) load(common string) {
+	g.recent = readLandLog(common, time.Now().UnixMilli()-int64(recentMs))
+	if len(g.recent) == 0 {
+		return
+	}
+	g.bySha = map[string]*patch{}
+	args := append([]string{"show"}, patchFlags...)
+	for _, r := range g.recent {
+		args = append(args, r.Sha)
+	}
+	if s, ok := TryGit(args...); ok {
+		for _, p := range parsePatches(s) {
+			g.bySha[p.sha] = p
+		}
+	}
+}
+func (g *guard) on() bool { return len(g.bySha) > 0 }
+
+var revertRe = regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`)
+var replacesRe = regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`)
+
+// check: for an entry stacked from `save` to `head` (its own commits as patches), the recent
+// landings by other branches it would mostly wipe out (refuse), and those it replaces on purpose
+// (--replaces trailer, or a real `git revert`).
+func (g *guard) check(branch, save, head string, mine []*patch) (refuse, replaced []clobber) {
+	removed, added := map[string]bool{}, map[string]bool{}
+	var names []string
+	for _, p := range mine {
+		for _, ls := range p.del {
+			for l := range ls {
+				removed[l] = true
+			}
+		}
+		for _, ls := range p.add {
+			for l := range ls {
+				added[l] = true
+			}
+		}
+		for _, m := range revertRe.FindAllStringSubmatch(p.msg, -1) {
+			names = append(names, m[1])
+		}
+		for _, m := range replacesRe.FindAllStringSubmatch(p.msg, -1) {
+			names = append(names, strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ' ' })...)
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil // adds only: nothing of anyone's can be lost
+	}
+	exempt := func(sha string) bool {
+		for _, n := range names {
+			if len(n) >= 7 && strings.HasPrefix(sha, n) {
+				return true
+			}
+		}
+		return false
+	}
+	afterOf := map[string]map[string]bool{} // file -> lines on main after this landing
+	beforeOf := map[string]map[string]bool{}
+	setOf := func(text string) map[string]bool {
+		m := map[string]bool{}
+		for _, l := range strings.Split(text, "\n") {
+			if t, ok := meaningful(l); ok {
+				m[t] = true
+			}
+		}
+		return m
+	}
+	for _, r := range g.recent {
+		c := g.bySha[r.Sha]
+		if c == nil || r.Branch == branch {
+			continue // gone from history, or this branch's own earlier work
+		}
+		hits := 0
+		for _, ls := range c.add {
+			for l := range ls {
+				if removed[l] {
+					hits++
+				}
+			}
+		}
+		if hits < 3 {
+			continue
+		}
+		var need []string // file versions not read yet
+		for f := range c.add {
+			if afterOf[f] == nil {
+				need = append(need, f)
+			}
+		}
+		var specs []string
+		for _, f := range need {
+			specs = append(specs, save+":"+f, head+":"+f)
+		}
+		vs := show(".", specs)
+		for i, f := range need {
+			beforeOf[f], afterOf[f] = setOf(vs[2*i].out), setOf(vs[2*i+1].out)
+		}
+		// Most of it gone, overall or from one file.
+		present, gone, worst := 0, 0, clobber{}
+		for f, ls := range c.add {
+			fp, fg := 0, 0
+			for l := range ls {
+				if !beforeOf[f][l] {
+					continue // someone changed it since: not theirs to lose any more
+				}
+				fp++
+				if !afterOf[f][l] && !added[l] { // (moved code shows up as added somewhere)
+					fg++
+				}
+			}
+			present, gone = present+fp, gone+fg
+			if fg >= 3 && fg*2 > fp && fg*100/fp > worst.pct {
+				worst = clobber{r, c.subject, fg * 100 / fp, f}
+			}
+		}
+		if gone >= 3 && gone*2 > present {
+			worst = clobber{r, c.subject, gone * 100 / present, ""}
+		}
+		if worst.pct > 0 {
+			cl := worst
+			if exempt(r.Sha) {
+				replaced = append(replaced, cl)
+			} else {
+				refuse = append(refuse, cl)
+			}
+		}
+	}
+	return refuse, replaced
+}
+
+// refusal: what the landing agent is told.
+func refusal(cs []clobber) string {
+	var what, shas []string
+	for _, c := range cs {
+		what = append(what, itoa(c.pct)+"% of what "+c.describe())
+		shas = append(shas, c.short())
+	}
+	return "this removes " + strings.Join(what, ", and ") + ". If that's intended, land with `weft land --replaces " + strings.Join(shas, ",") + "`."
+}
+
+const refuseNext = "if it's not intended, you are probably working from an old copy: run `git diff main` to see what you would remove, put their work back, commit, and land again"
+
+// ---------- folding a branch into one commit (land --squash, sync --squash) ----------
+// fold: everything since the branch left main, as one commit with msg ("" = the last message).
+// Safe where `git reset --soft main` isn't: it resets to where the branch left main, so the
+// commit holds exactly this branch's changes.
+func fold(m, msg string) {
+	base := Git("merge-base", "HEAD", m)
+	if n := Git("rev-list", "--count", base+"..HEAD"); n == "0" || (n == "1" && msg == "") {
+		return
+	}
+	if msg == "" {
+		msg = Git("log", "-1", "--format=%B")
+	}
+	Git("reset", "-q", "--soft", base)
+	Git("commit", "-q", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-m", msg)
+}
+
+// addReplaces: put a Weft-Replaces trailer on the last commit.
+func addReplaces(shas string) {
+	msg := Git("log", "-1", "--format=%B")
+	if replacesRe.MatchString(msg) {
+		return
+	}
+	msg = strings.TrimRight(msg, "\n") + "\n\nWeft-Replaces: " + shas + "\n"
+	Git("commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-m", msg)
+}
+
+func flagValue(args []string, name string) string {
+	if i := indexOf(args, name); i >= 0 && i+1 < len(args) {
+		return args[i+1]
+	}
+	return ""
+}
+
+// ---------- the Bash hook: stop the squash that caused the accident ----------
+var softResetRe = regexp.MustCompile(`(?:^|[;&|(]\s*|\s)git((?:\s+-C\s+\S+)?)\s+reset\b([^;&|\n]*)`)
+
+// softResetDenial: why a `git reset --soft main` should not run here, or "".
+func softResetDenial(cmd, cwd string) string {
+	for _, m := range softResetRe.FindAllStringSubmatch(cmd, -1) {
+		f := strings.Fields(m[2])
+		if !contains(f, "--soft") {
+			continue
+		}
+		target := ""
+		for _, a := range f {
+			if a == "main" || a == "master" || a == "origin/main" || a == "origin/master" {
+				target = a
+			}
+		}
+		if target == "" {
+			continue
+		}
+		dir := cwd
+		if c := strings.Fields(m[1]); len(c) == 2 {
+			dir = resolvePath(cwd, strings.Trim(c[1], `"'`))
+		}
+		r := repoOf(dir)
+		if r == nil || !weftOn(r.common) {
+			continue
+		}
+		if _, err := gitIn(dir, []string{"merge-base", "--is-ancestor", target, "HEAD"}, nil); err == nil {
+			continue // already contains main: the reset can't undo anyone's work
+		}
+		return "weft: " + target + " has moved on since your branch left it, so `git reset --soft " + target + "` would make your next commit quietly undo the work other agents just landed. " +
+			"To fold your commits into one, use `weft land --squash -m \"...\"` (or `weft sync --squash` to catch up first); it squashes from where your branch left main, so nothing is lost."
+	}
+	return ""
+}
+
+// ---------- what a landing did, in plain words ----------
+// landNews: "landed abc on main on top of 78af7e3 (rebased over: 2906a9a buildings, …)", and
+// the other agents' commits since my last sync that changed the same functions I did.
+func landNews(e *Obj, m string) (string, []string) {
+	as, onto := str(e, "landedAs"), str(e, "onTopOf")
+	if as == "" || onto == "" { // landed by an older weft
+		return "landed on " + m, nil
+	}
+	sh := func(s string) string { return s[:min(7, len(s))] }
+	if as == onto {
+		return "nothing new to land: " + m + " is at " + sh(as), nil
+	}
+	summary := "landed " + sh(as) + " on " + m + " on top of " + sh(onto)
+	g := repo()
+	mine, base := headOf(g.gitDir, g.common).sha, str(e, "base") // (where my branch left main, from the leader)
+	if base == "" {
+		return summary, nil
+	}
+	rs := gitAll("", [][]string{{"log", "--no-merges", "--format=%x01%H%x02%s", "--name-only", base + ".." + onto}, {"diff", "--name-only", base, mine}})
+	var details []string
+	if n := int(num(e, "commits")); n > 1 {
+		details = append(details, "tip: your branch had "+itoa(n)+" commits; `weft land --squash -m \"...\"` puts them on main as one")
+	}
+	var over []string
+	theirFiles := map[string]bool{}
+	count := 0
+	for _, l := range lines(rs[0].out) {
+		if !strings.HasPrefix(l, "\x01") {
+			theirFiles[l] = true
+			continue
+		}
+		if count++; count <= 3 {
+			h := strings.SplitN(l[1:], "\x02", 2)
+			over = append(over, sh(h[0])+" "+h[len(h)-1])
+		}
+	}
+	if count == 0 {
+		return summary, details
+	}
+	if count > 3 {
+		over = append(over, "+"+itoa(count-3)+" more")
+	}
+	summary += " (rebased over: " + strings.Join(over, ", ") + ")"
+	// Functions both sides changed since my last sync: mine (base..me) against main's (base..onto),
+	// and only if some are shared, which of their commits touched them.
+	var files []string
+	for _, f := range lines(rs[1].out) {
+		if theirFiles[f] && splittable.MatchString(f) {
+			files = append(files, f)
+		}
+	}
+	var specs []string
+	for _, f := range files {
+		specs = append(specs, base+":"+f, mine+":"+f, onto+":"+f)
+	}
+	vs := show(".", specs)
+	// The functions I changed, then a text search for each: if main still has my starting text
+	// of it verbatim, nobody else changed it.
+	both := map[string][]string{} // file -> pieces both changed
+	var bothFiles []string
+	for i, f := range files {
+		b, me, on := vs[3*i], vs[3*i+1], vs[3*i+2]
+		was := namedPieces(f, b.out, b.ok)
+		if was == nil || !on.ok {
+			continue
+		}
+		for _, n := range changedPieces(f, b.out, b.ok, me.out, me.ok) {
+			if t, ok := was.m[n]; ok && !strings.Contains(on.out, jsTrimEnd(t)) {
+				both[f] = append(both[f], n)
+			}
+		}
+		if len(both[f]) > 0 {
+			bothFiles = append(bothFiles, f)
+		}
+	}
+	if len(bothFiles) == 0 {
+		return summary, details
+	}
+	who := map[string]string{}
+	for _, r := range readLandLog(g.common, 0) {
+		who[r.Sha] = r.Branch
+	}
+	ps := parsePatches(Git(append(append(append([]string{"log", "--no-merges"}, patchFlags...), base+".."+onto, "--"), bothFiles...)...))
+	var clash []string
+	for _, p := range ps {
+		var hit []string
+		for i, f := range files {
+			now := namedPieces(f, vs[3*i+2].out, vs[3*i+2].ok)
+			if now == nil {
+				continue
+			}
+			for _, n := range both[f] {
+				for l := range p.add[f] {
+					if strings.Contains(now.m[n], l) {
+						hit = append(hit, short(n))
+						break
+					}
+				}
+			}
+		}
+		if len(hit) > 0 {
+			line := "  " + sh(p.sha) + " " + p.subject
+			if w := who[p.sha]; w != "" {
+				line += " (" + w + ")"
+			}
+			clash = append(clash, line+": "+strings.Join(hit, ", "))
+		}
+	}
+	if len(clash) > 0 {
+		if len(clash) > 5 {
+			clash = append(clash[:5], "  +"+itoa(len(clash)-5)+" more")
+		}
+		details = append([]string{"other agents changed the same functions since your last sync (check they still fit together):"}, append(clash, details...)...)
+	}
+	return summary, details
+}

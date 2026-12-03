@@ -52,7 +52,7 @@ TASKS=(
 )
 if [ "$ARM" = weft ]; then
   LAND="When the task is done and 'npm test' passes, commit your work, then run: weft land
-If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true."
+If it refuses, do what it says (fix, commit) and run 'weft land' again until it says landed."
   SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
   LAND="When the task is done and 'npm test' passes, commit your work, then put it on main:
