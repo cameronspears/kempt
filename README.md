@@ -45,6 +45,8 @@ weft land              # put my finished work on main (--squash -m "..." to land
 
 For agents other than Claude Code (Cursor, Codex, Aider), `weft notes >> AGENTS.md` adds the same instructions to your repo.
 
+To see whether weft is helping in your own work, not just on benchmarks, run `weft report` (or `weft report --all` for every repo on your machine). It reads the diaries weft keeps in each repo: how many merges git couldn't finish, how many of those weft finished, which files it handed back most, and how your landings went. Nothing leaves your machine.
+
 ## How it works
 
 <!--b:chart:how-->
@@ -76,7 +78,7 @@ weft is a git merge driver, so every `merge`, `rebase`, `pull` and `cherry-pick`
 
 ## The proof
 
-Every number on this page is written from the measurements in [`bench/results/`](bench/results) by [`bench/charts.mjs`](bench/charts.mjs), and every chart says when it was measured and with which version. [The proof](docs/proof.md) has all of it: the trials, the method, and how to repeat each one.
+Every number on this page is written from the measurements in [`bench/results/`](bench/results) by [`bench/charts.mjs`](bench/charts.mjs), and every chart says when it was measured and with which version. On every push, [`bench/safety.sh`](bench/safety.sh) scores weft's merges against exact right answers on real commits of pinned public repos, and replays every real incident so far. It fails if anything got worse. [The proof](docs/proof.md) has all of it: the trials, the method, and how to repeat each one.
 
 ## License
 

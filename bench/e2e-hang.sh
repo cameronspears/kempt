@@ -2,6 +2,7 @@
 # GitHub goes silent mid-push (accepts the connection, never answers): does `weft land --push`
 # give up, free the queue for the next agent, and say honestly that the push failed?
 # Then a push that fails for another reason (a pre-push hook that prints noise and refuses).
+# Exits 1 if weft hangs, blocks the next agent, or reports a failed push as a success.
 # Usage: bench/e2e-hang.sh <workdir> [weft binary]
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/weft}
 cap() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"; }
@@ -30,5 +31,11 @@ echo "  main has A: $(git -C ../main show main:a.txt | grep -c A), B: $(git -C .
 cd ../main && git init -q --bare ../bare.git && git remote set-url origin ../bare.git
 mkdir -p .git/hooks && printf '#!/bin/sh\nfor i in $(seq 40); do echo "vite: some unrelated warning $i" >&2; done\nexit 1\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 git worktree add -q ../C -b agent-C main && cd ../C && echo C >> a.txt && git commit -qam C
-cap 120 "$CLI" land --push > ../C.out 2>&1; echo "hook refuses the push: exit $?"
+cap 120 "$CLI" land --push > ../C.out 2>&1; c=$?; echo "hook refuses the push: exit $c"
 echo "  C said: $(head -1 ../C.out)"
+bad=0; want() { if eval "$2"; then echo "ok    $1"; else echo "WRONG $1"; bad=1; fi; }
+want "A gives up on the silent remote within 60 s, exit 1" "[ \"\$(cat ../A.code)\" = 1 ] && [ \$(echo \"$a < 60\" | bc) = 1 ]"
+want "B, behind A in the queue, lands within 10 s" "[ \"\$(cat ../B.code)\" = 0 ] && [ \$(echo \"$b < 10\" | bc) = 1 ]"
+want "main has both A and B" "git -C ../main show main:a.txt | grep -q A && git -C ../main show main:b.txt | grep -q B"
+want "a push the hook refuses exits 1 and says so" "[ $c = 1 ] && grep -q 'push failed' ../C.out"
+exit $bad

@@ -1,0 +1,311 @@
+package main
+
+// weft report: is weft helping in real work, not just on benchmarks? Read from the diaries weft
+// already keeps in each repo's shared git dir: weft-merges.log (every merge git sent to weft) and
+// weft-lands.log (every `weft land`, and how it ended). Nothing leaves the machine.
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// one line of weft-lands.log, written by settle when a `weft land` ends
+type landTry struct {
+	At     int64  `json:"at"`
+	Branch string `json:"branch"`
+	Ok     bool   `json:"ok"`
+	Step   string `json:"step,omitempty"` // the step that stopped it
+	Ms     int64  `json:"ms"`             // from `weft land` to the answer
+}
+
+func logLand(common string, t landTry) {
+	j, _ := json.Marshal(t)
+	if fh, err := os.OpenFile(filepath.Join(common, "weft-lands.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		_, _ = fh.Write(append(j, '\n'))
+		fh.Close()
+	}
+}
+
+type mergeRec struct {
+	At       string `json:"at"`
+	File     string `json:"file"`
+	How      string `json:"how"`
+	Conflict bool   `json:"conflict"`
+}
+
+type repoReport struct {
+	Repo     string            `json:"repo"`
+	From     string            `json:"from,omitempty"`
+	To       string            `json:"to,omitempty"`
+	Stuck    int               `json:"gitStuck"`     // merges git couldn't finish alone
+	Finished int               `json:"weftFinished"` // of those, weft finished
+	Left     int               `json:"leftToAgents"`
+	ByKind   map[string][2]int `json:"byKind"`  // kind -> [finished, stuck]
+	StopsAt  []fileCount       `json:"stopsAt"` // files weft most often handed back
+	Tried    int               `json:"landsTried"`
+	Landed   int               `json:"landed"`
+	Refused  map[string]int    `json:"notLanded"` // step -> count
+	MedianMs int64             `json:"medianLandMs"`
+}
+
+type fileCount struct {
+	File string `json:"file"`
+	N    int    `json:"n"`
+}
+
+func reportOf(common string, since time.Time) *repoReport {
+	r := &repoReport{Repo: filepath.Base(strings.TrimSuffix(common, string(filepath.Separator)+".git")), ByKind: map[string][2]int{}, Refused: map[string]int{}}
+	if filepath.Base(common) != ".git" { // a bare repo or odd layout: name it by its folder
+		r.Repo = filepath.Base(common)
+	}
+	var first, last time.Time
+	seen := func(t time.Time) {
+		if first.IsZero() || t.Before(first) {
+			first = t
+		}
+		if t.After(last) {
+			last = t
+		}
+	}
+	stops := map[string]int{}
+	s, _ := read(filepath.Join(common, "weft-merges.log"))
+	for _, l := range lines(s) {
+		var m mergeRec
+		if json.Unmarshal([]byte(l), &m) != nil {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, m.At)
+		if err != nil || t.Before(since) {
+			continue
+		}
+		if m.How == "line" && !m.Conflict {
+			continue // git finished it alone: weft only passed it through
+		}
+		seen(t)
+		k := kindOf(m.File)
+		c := r.ByKind[k]
+		r.Stuck++
+		c[1]++
+		if m.Conflict {
+			r.Left++
+			stops[m.File]++
+		} else {
+			r.Finished++
+			c[0]++
+		}
+		r.ByKind[k] = c
+	}
+	for f, n := range stops {
+		r.StopsAt = append(r.StopsAt, fileCount{f, n})
+	}
+	sort.Slice(r.StopsAt, func(i, j int) bool {
+		a, b := r.StopsAt[i], r.StopsAt[j]
+		return a.N > b.N || a.N == b.N && a.File < b.File
+	})
+	if len(r.StopsAt) > 3 {
+		r.StopsAt = r.StopsAt[:3]
+	}
+	var waits []int64
+	s, _ = read(filepath.Join(common, "weft-lands.log"))
+	for _, l := range lines(s) {
+		var t landTry
+		if json.Unmarshal([]byte(l), &t) != nil || time.UnixMilli(t.At).Before(since) {
+			continue
+		}
+		seen(time.UnixMilli(t.At))
+		r.Tried++
+		if t.Ok {
+			r.Landed++
+			waits = append(waits, t.Ms)
+		} else {
+			r.Refused[t.Step]++
+		}
+	}
+	if len(waits) > 0 {
+		sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
+		r.MedianMs = waits[len(waits)/2]
+	}
+	if !first.IsZero() {
+		r.From, r.To = first.Local().Format("2006-01-02"), last.Local().Format("2006-01-02")
+	}
+	return r
+}
+
+func kindOf(file string) string {
+	e := strings.ToLower(filepath.Ext(file))
+	switch e {
+	case ".mjs", ".cjs", ".jsx":
+		return ".js"
+	case ".mts", ".cts":
+		return ".ts"
+	case ".htm":
+		return ".html"
+	case ".scss":
+		return ".css"
+	case "":
+		return "other"
+	}
+	return e
+}
+
+// repos on this machine that have a weft diary: folders under home, a few levels down
+func diaryRepos() []string {
+	home, _ := os.UserHomeDir()
+	skip := map[string]bool{"Library": true, "node_modules": true, ".Trash": true, ".cache": true, ".npm": true, ".cargo": true, ".rustup": true, "go": true}
+	set := map[string]bool{}
+	base := strings.Count(home, string(filepath.Separator))
+	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return fs.SkipDir
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		n := d.Name()
+		if skip[n] || strings.Count(p, string(filepath.Separator))-base > 5 {
+			return fs.SkipDir
+		}
+		if n == ".git" {
+			if exists(filepath.Join(p, "weft-merges.log")) || exists(filepath.Join(p, "weft-lands.log")) {
+				set[p] = true
+			}
+			return fs.SkipDir
+		}
+		if strings.HasPrefix(n, ".") && p != home && n != ".claude" { // agents' worktrees live under .claude
+			return fs.SkipDir
+		}
+		return nil
+	})
+	var out []string
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func report(args []string) {
+	since := time.Time{}
+	if d := flagValue(args, "--days"); d != "" {
+		n, err := strconv.Atoi(d)
+		if err != nil || n < 1 {
+			die("--days takes a number of days, like --days 7")
+		}
+		since = time.Now().AddDate(0, 0, -n)
+	}
+	var commons []string
+	if contains(args, "--all") {
+		commons = diaryRepos()
+	} else {
+		commons = []string{repo().common}
+	}
+	var rs []*repoReport
+	for _, c := range commons {
+		if r := reportOf(c, since); r.Stuck+r.Tried > 0 || !contains(args, "--all") {
+			rs = append(rs, r)
+		}
+	}
+	if contains(args, "--json") {
+		b, _ := json.MarshalIndent(rs, "", " ")
+		fmt.Println(string(b))
+		return
+	}
+	if len(rs) == 0 {
+		out("No weft diaries found yet. They fill in as agents merge and land.")
+		return
+	}
+	var all repoReport
+	all.Refused = map[string]int{}
+	for i, r := range rs {
+		if i > 0 {
+			fmt.Println()
+		}
+		fmt.Print(r.text())
+		all.Stuck += r.Stuck
+		all.Finished += r.Finished
+		all.Tried += r.Tried
+		all.Landed += r.Landed
+	}
+	if len(rs) > 1 {
+		fmt.Printf("\nAll %d repos: weft finished %d of %d merges git couldn't (%s)", len(rs), all.Finished, all.Stuck, pct(all.Finished, all.Stuck))
+		if all.Tried > 0 {
+			fmt.Printf("; %d of %d landings went through", all.Landed, all.Tried)
+		}
+		fmt.Println(".")
+	}
+	fmt.Println("\nNot measured: whether a merge weft finished was quietly wrong. Your checks at landing are the guard for that.")
+}
+
+func pct(n, d int) string {
+	if d == 0 {
+		return "-"
+	}
+	return strconv.Itoa((100*n+d/2)/d) + "%"
+}
+
+func (r *repoReport) text() string {
+	var b strings.Builder
+	when := "no activity yet"
+	if r.From != "" {
+		when = r.From
+		if r.To != r.From {
+			when += " to " + r.To
+		}
+	}
+	fmt.Fprintf(&b, "%s, %s\n", r.Repo, when)
+	if r.Stuck == 0 {
+		b.WriteString("  Merges: git finished every one on its own.\n")
+	} else {
+		fmt.Fprintf(&b, "  Merges git couldn't finish: %d. weft finished %d (%s); %d went back to an agent.\n", r.Stuck, r.Finished, pct(r.Finished, r.Stuck), r.Left)
+		var ks []string
+		for k := range r.ByKind {
+			ks = append(ks, k)
+		}
+		sort.Slice(ks, func(i, j int) bool {
+			return r.ByKind[ks[i]][1] > r.ByKind[ks[j]][1] || r.ByKind[ks[i]][1] == r.ByKind[ks[j]][1] && ks[i] < ks[j]
+		})
+		var parts []string
+		for _, k := range ks {
+			c := r.ByKind[k]
+			parts = append(parts, fmt.Sprintf("%s %d of %d", k, c[0], c[1]))
+		}
+		b.WriteString("    by kind: " + strings.Join(parts, " · ") + "\n")
+		for i, f := range r.StopsAt {
+			if i == 0 {
+				b.WriteString("    handed back most:\n")
+			}
+			fmt.Fprintf(&b, "      %d× %s\n", f.N, f.File)
+		}
+	}
+	if r.Tried == 0 {
+		b.WriteString("  Landings: none recorded yet. weft land records each one from now on.\n")
+	} else {
+		fmt.Fprintf(&b, "  Landings: %d tried, %d landed", r.Tried, r.Landed)
+		if r.Landed > 0 {
+			fmt.Fprintf(&b, " (median %.1f s from weft land to landed)", float64(r.MedianMs)/1000)
+		}
+		b.WriteString(".\n")
+		if n := r.Tried - r.Landed; n > 0 {
+			var ks []string
+			for k := range r.Refused {
+				ks = append(ks, k)
+			}
+			sort.Slice(ks, func(i, j int) bool {
+				return r.Refused[ks[i]] > r.Refused[ks[j]] || r.Refused[ks[i]] == r.Refused[ks[j]] && ks[i] < ks[j]
+			})
+			var parts []string
+			for _, k := range ks {
+				parts = append(parts, fmt.Sprintf("%s %d", k, r.Refused[k]))
+			}
+			fmt.Fprintf(&b, "    not landed, by the step that stopped it: %s\n", strings.Join(parts, " · "))
+		}
+	}
+	return b.String()
+}

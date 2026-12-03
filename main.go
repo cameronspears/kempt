@@ -368,7 +368,7 @@ func mergeDriver(a []string) {
 	r, err := mergeAfter(a[3], rd(a[0]), rd(a[1]), rd(a[2]), gitStuck)
 	must(err)
 	must(os.WriteFile(a[1], []byte(r.text), 0o644))
-	// diary: every merge git couldn't do alone, so anything odd can be traced later (weft diary)
+	// diary: every merge git couldn't do alone, so anything odd can be traced later (weft report)
 	if g := repoOf("."); g != nil {
 		line := stringify(obj("at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "file", a[3], "how", r.how, "conflict", r.conflict, "branch", headOf(g.gitDir, g.common).branch), "")
 		if fh, err := os.OpenFile(filepath.Join(g.common, "weft-merges.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
@@ -1692,38 +1692,6 @@ func hook() {
 		"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (weft land).")
 }
 
-func diary() {
-	f := filepath.Join(Git("rev-parse", "--git-common-dir"), "weft-merges.log")
-	var ls []J
-	s, _ := read(f)
-	for _, l := range lines(jsTrim(s)) {
-		v, ok := parseJSON(l)
-		if !ok {
-			panic("bad diary line")
-		}
-		ls = append(ls, v)
-	}
-	done, stuck := 0, 0
-	for _, l := range ls {
-		o := l.(*Obj)
-		c, _ := o.Get("conflict")
-		h, _ := o.Get("how")
-		if c == true {
-			stuck++
-		} else if h != "line" {
-			done++
-		}
-	}
-	recent := ls
-	if len(recent) > 15 {
-		recent = recent[len(recent)-15:]
-	}
-	if recent == nil {
-		recent = []J{}
-	}
-	out(obj("merges", len(ls), "solvedByAg", done, "stuck", stuck, "recent", recent))
-}
-
 // ---------- checks: pass, or at least add no new errors ----------
 // runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
 func runCmdEnv(check string, env []string) (string, bool) {
@@ -2643,6 +2611,14 @@ func settle(e *Obj, m string, args []string) {
 	}
 	report.Set("ok", code == 0)
 	report.Set("summary", summary)
+	try := landTry{At: time.Now().UnixMilli(), Branch: str(e, "branch"), Ok: code == 0, Ms: time.Now().UnixMilli() - int64(num(e, "at"))}
+	for _, st := range steps {
+		if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
+			try.Step, _ = o.vals["step"].(string)
+			break
+		}
+	}
+	logLand(repo().common, try)
 	if len(details) > 0 {
 		report.Set("details", details)
 	}
@@ -2717,7 +2693,8 @@ const usage = `usage: weft <command>
             notes (--git-only for just git). Undo: weft off
   off       back to plain git everywhere (and removes the Claude Code hook and notes)
   notes     print the agent instructions, to paste into AGENTS.md for other agents
-  diary     every merge weft made in this repo, and how it went
+  report    is weft helping? merges it finished, landings and refusals in this repo, from its
+            own diaries (--all for every repo on this Mac, --days N, --json)
   setup     turn on for this repo only
   status    where am I, and which other agents are editing the same functions
   sync      catch up with main; if stuck, says exactly which functions clash. --squash folds your
@@ -2764,8 +2741,8 @@ func main() {
 			off()
 		case "notes":
 			fmt.Println(strings.TrimSpace(regexp.MustCompile(`<!-- weft:(start|end) -->\n?`).ReplaceAllString(agentNote, "")))
-		case "diary":
-			diary()
+		case "report", "diary":
+			report(rest)
 		case "setup":
 			setup()
 		case "status":

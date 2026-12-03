@@ -1,6 +1,7 @@
-# On every push and pull request: weft builds, and the README, docs and charts are in step with
-# the measurements in bench/results/ (node bench/charts.mjs --check). It also lists results older
-# than the code they measure, as a reminder to re-run them.
+# On every push and pull request: weft builds, the README, docs and charts are in step with the
+# measurements in bench/results/ (node bench/charts.mjs --check, which also lists results older
+# than the code they measure), and the safety net passes (bench/safety.sh: merges scored against
+# exact right answers on pinned public repos, plus replays of real incidents).
 name: check
 on: [push, pull_request]
 jobs:
@@ -15,3 +16,7 @@ jobs:
         with: { node-version: 22 }
       - run: go vet . && go build .
       - run: node bench/charts.mjs --check
+      - uses: actions/cache@v4 # the pinned repos the merge scores come from
+        with: { path: ~/safety-repos, key: safety-repos-${{ hashFiles('bench/safety.sh') }} }
+      - run: git config --global user.name ci && git config --global user.email ci@ci
+      - run: REPOS=~/safety-repos bench/safety.sh "$RUNNER_TEMP/safety"

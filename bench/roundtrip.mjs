@@ -9,3 +9,4 @@ for (const f of files) {
   const r = merge(f, s, s, s); if (r.text !== s) { bad++; console.log('MISMATCH', f); } pieces += r.how === 'pieces';
 }
 console.log(`${files.length} files, ${pieces} split into pieces, ${bad} round-trip failures`);
+process.exitCode = bad ? 1 : 0;

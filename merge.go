@@ -967,12 +967,20 @@ func mergeTextPr(base, ours, theirs string, prose bool) mergeText {
 	}
 	return m
 }
+
+// onlyAdds: side is base with lines added and none changed or removed: every base line is still
+// there, in order. (A set check passed when a rewritten line also appeared elsewhere in the section.)
 func onlyAdds(base, side string) bool {
-	s := setOf(strings.Split(side, "\n"))
+	s := strings.Split(side, "\n")
+	i := 0
 	for _, l := range strings.Split(base, "\n") {
-		if !s[l] {
+		for i < len(s) && s[i] != l {
+			i++
+		}
+		if i == len(s) {
 			return false
 		}
+		i++
 	}
 	return true
 }

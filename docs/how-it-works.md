@@ -56,6 +56,6 @@ weft is a compiled Go program and starts in a few milliseconds, which matters fo
 | `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging |
 | `weft notes` | Print the agent instructions, for `AGENTS.md` |
 | `weft setup` | Turn it on for one repo only |
-| `weft diary` | Every merge git couldn't finish on its own in this repo, and how weft handled it |
+| `weft report` | Is weft helping? Merges git couldn't finish and how many weft did, landings and what stopped them, from weft's own diaries. `--all` for every repo on this Mac |
 
 `land` prints one plain line first (what landed, on top of what, what it was rebased over), then the details; `--json` gives the full report. The other commands print JSON, because the main reader is an agent.

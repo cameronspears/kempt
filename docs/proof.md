@@ -14,6 +14,7 @@ Every measurement behind weft's claims, how it was made, and how to repeat it.
 - [Safe renames](#safe-renames)
 - ["Passes alone, breaks together", on real branches](#passes-alone-breaks-together-on-real-branches)
 - [Against Mergiraf and Weave](#against-mergiraf-and-weave)
+- [The safety net, on every push](#the-safety-net-on-every-push)
 - [Repeat it yourself](#repeat-it-yourself)
 
 ## Real agents working at once
@@ -226,6 +227,15 @@ The same right-answer benchmark, with each tool run exactly as git runs a merge 
 | Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – (each agent gets a copy; merging is plain git) |
 
 If you only need better merging across many languages, Mergiraf and Weave cover far more of them. weft is for the whole loop when many agents share one JavaScript or TypeScript repo, and that's where these measurements come from.
+
+## The safety net, on every push
+
+The trials above are run by hand and cost time or money, so they go stale. [`bench/safety.sh`](../bench/safety.sh) runs on every push and fails if anything got worse:
+
+- **Merges on code weft was never tuned on.** Real commits of two pinned public repos ([zustand](https://github.com/pmndrs/zustand) and [swr](https://github.com/vercel/swr)), cut into two agents' halves and scored against the real commit, the same way as above. Every score is compared with [`bench/results/safety.json`](../bench/results/safety.json): one more wrong merge, or one fewer right answer, fails the push.
+- **Every real incident, replayed.** The 2 December wipe-out ([`guard.sh`](../bench/guard.sh)), the 3 December push that hung the queue for 16 minutes ([`e2e-hang.sh`](../bench/e2e-hang.sh)), and "passes alone, breaks together" with a landing rush ([`e2e-land.sh`](../bench/e2e-land.sh)).
+
+The first run found a bug the benchmarks above had missed: in Markdown, when two agents rewrote the same line differently and that line also appeared elsewhere in the section, weft kept both rewrites instead of stopping. On zustand that was 42 quiet wrong merges in 550 genuine disagreements (last 400 commits). Fixed, and put back on purpose once to check the safety net fails on it (it did: "quiet wrong merges 0 -> 21" on the pinned 300 commits).
 
 ## Repeat it yourself
 

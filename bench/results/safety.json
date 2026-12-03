@@ -1,0 +1,50 @@
+{
+ "zustand · split edits": {
+  "cases": 189,
+  "stuck": 0,
+  "right": 188,
+  "wrong": 1
+ },
+ "zustand · same-spot": {
+  "cases": 54,
+  "stuck": 3,
+  "right": 51,
+  "wrong": 0
+ },
+ "zustand · neighbours": {
+  "cases": 90,
+  "stuck": 0,
+  "right": 90,
+  "wrong": 0
+ },
+ "zustand · true-clash": {
+  "cases": 418,
+  "stuck": 0,
+  "right": 418,
+  "wrong": 0
+ },
+ "swr · split edits": {
+  "cases": 302,
+  "stuck": 1,
+  "right": 301,
+  "wrong": 0
+ },
+ "swr · same-spot": {
+  "cases": 51,
+  "stuck": 0,
+  "right": 51,
+  "wrong": 0
+ },
+ "swr · neighbours": {
+  "cases": 103,
+  "stuck": 4,
+  "right": 99,
+  "wrong": 0
+ },
+ "swr · true-clash": {
+  "cases": 336,
+  "stuck": 0,
+  "right": 336,
+  "wrong": 0
+ }
+}

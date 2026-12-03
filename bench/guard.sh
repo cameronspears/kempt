@@ -42,6 +42,7 @@ cd "$W/B"; git reset -q --soft main; git commit -qm "B work, squashed"; weft lan
 check "  says what it would remove" "grep -q 'removes' ../out.txt && grep -q '${A_SHA:0:7}' ../out.txt"
 check "  main still has the buildings" "git -C ../main show main:buildings.ts >/dev/null 2>&1"
 check "  A is told" "[ -s ../main/.git/worktrees/A/weft-inbox ]"
+check "  weft report counts it as not landed" "grep -q '\"ok\":false,\"step\":\"keeps others' ../main/.git/weft-lands.log && (cd ../main && \"$CLI\" report | grep -q 'keeps others.* recent work 1')"
 head -1 ../out.txt | sed 's/^/        /'
 
 echo "-- B rewrites game.ts from a copy it read before A landed"
