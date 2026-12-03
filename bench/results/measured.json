@@ -4,5 +4,6 @@
  "merge.json": { "weft": "a019f2b", "date": "2026-12-02", "code": ["merge.go", "diff3.go", "jsutil.go"], "rerun": "bench/split.mjs + bench/stuck.mjs on three repos, totalled by bench/peers-merge.mjs" },
  "peers-merge.json": { "weft": "7d684d0", "date": "2026-12-01", "code": ["merge.go", "diff3.go", "jsutil.go"], "rerun": "TOOLS=git,weft,mergiraf,weave bench/split.mjs + bench/stuck.mjs, then bench/peers-merge.mjs" },
  "renames.json": { "weft": "d1b7aca", "date": "2026-12-01", "code": ["rename.go"], "rerun": "bench/renames.mjs" },
- "speed.json": { "weft": "a019f2b", "date": "2026-12-02", "code": ["*.go"], "rerun": "bench/speed.mjs" }
+ "speed.json": { "weft": "a019f2b", "date": "2026-12-02", "code": ["*.go"], "rerun": "bench/speed.mjs" },
+ "checks.json": { "weft": "401a46b", "date": "2026-12-02", "code": ["main.go", "check.go"], "rerun": "bench/checks.sh ~/Projects/ground-rules 12 175", "note": "before: weft b254067" }
 }

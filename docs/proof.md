@@ -76,22 +76,32 @@ Real projects have slow checks. The game these tests use checks itself with a ty
 **No AI.** <!--n:checks.n-->12<!--/n--> branches of the game land at the same instant, with a <!--n:checks.sim-->175<!--/n-->-second simulation step. "Before" is weft b254067, which ran the whole check once per change when it had to find a bad one. ([`bench/checks.sh`](../bench/checks.sh))
 
 <!--b:table:checks-->
+| Branches landing at once | Time (before → now) | Slow step runs | Type check runs | Landed |
+|---|---|---|---|---|
+| all good | 357 s → 357 s | 2 → 2 | 2 → 2 | 12 → 12 of 12 |
+| one with a type error | 1272 s → 444 s | 7 → 2 | 9 → 9 | 7 → 11 of 12 |
 <!--/b-->
 
-With one broken change, the batch fails the type check in a second or two. weft then splits the batch in half and tests each half with the type check only, finds the broken change, and runs the slow step once for the rest: **<!--n:checks.brokenBefore-->0<!--/n--> s → <!--n:checks.brokenNow-->0<!--/n--> s** (<!--n:checks.brokenTimes-->0<!--/n-->×), and the slow step ran <!--n:checks.slowBefore-->0<!--/n--> times → <!--n:checks.slowNow-->0<!--/n-->. Before, it ran once per change, so the gap grows with the batch. <!--n:checks.stamp-->measured<!--/n-->.
+With one broken change, the batch fails the type check in a second or two. weft then splits the batch in half and tests each half with the type check only, finds the broken change, and runs the slow step once for the rest: **<!--n:checks.brokenBefore-->1272<!--/n--> s → <!--n:checks.brokenNow-->444<!--/n--> s** (<!--n:checks.brokenTimes-->2.9<!--/n-->×), and the slow step ran <!--n:checks.slowBefore-->7<!--/n--> times → <!--n:checks.slowNow-->2<!--/n-->. Before, it ran once per change, so the gap grows with the batch. <!--n:checks.stamp-->measured 2 December 2026 · weft 401a46b<!--/n-->.
 
 When every change is good there is nothing to save: one batch, one check, the same time. Before also told only 7 of the 12 agents their change landed: the other waits gave up after 10 minutes while the hunt went on. Now an agent waits up to an hour.
 
 **Real agents.** <!--n:checksLive.agents-->20<!--/n--> Claude Code agents on the same tasks as above, with a <!--n:checksLive.sim-->60<!--/n-->-second simulation step. Before: agents run the check, then land, and `land` runs it again on the combined code. Now: agents land, and `weft land` runs the check (the only change in their instructions); `weft rename` runs only the type check. <!--n:checksLive.rounds-->2<!--/n--> rounds per arm, taking turns. ([`bench/live-big.sh`](../bench/live-big.sh) with `SIM_S=60 AGENTS=20`, and `ONCE=1` for now)
 
 <!--b:table:checksLive-->
+| Round | weft | Last agent started | Time | Slow step runs | Checking time | Cost |
+|---|---|---|---:|---:|---:|---:|
+| a | before | 408 s after the first | 688 s | 30 | 31 min | $2.75 |
+| a | now | 1065 s after the first | 1227 s | 19 | 20 min | $2.79 |
+| b | before | 30 s after the first | 447 s | 26 | 27 min | $2.85 |
+| b | now | 150 s after the first | 359 s | 8 | 8 min | $2.75 |
 <!--/b-->
 
-- **Slow step runs, all rounds: <!--n:checksLive.slowBefore-->0<!--/n--> → <!--n:checksLive.slowNow-->0<!--/n--> (<!--n:checksLive.slowTimes-->0<!--/n-->× fewer).** Checking time across the laptop: <!--n:checksLive.minBefore-->0<!--/n--> minutes → <!--n:checksLive.minNow-->0<!--/n-->. What's left is one run per landing batch. Batches form only when agents finish close together: in round a, the "now" agents started one by one over 18 minutes, so most landed alone and each needed its own run.
+- **Slow step runs, all rounds: <!--n:checksLive.slowBefore-->56<!--/n--> → <!--n:checksLive.slowNow-->27<!--/n--> (<!--n:checksLive.slowTimes-->2.1<!--/n-->× fewer).** Checking time across the laptop: <!--n:checksLive.minBefore-->58<!--/n--> minutes → <!--n:checksLive.minNow-->28<!--/n-->. What's left is one run per landing batch. Batches form only when agents finish close together: in round a, the "now" agents started one by one over 18 minutes, so most landed alone and each needed its own run.
 - **Time isn't a fair comparison here.** Claude Code didn't start all the agents at once (see "last agent started"), and the late starts hit the "now" arm harder in both rounds. Even so, round b finished sooner with weft checking once.
-- **Cost, all rounds: $<!--n:checksLive.costBefore-->0<!--/n--> → $<!--n:checksLive.costNow-->0<!--/n-->**, about the same. Both arms landed <!--n:checksLive.landed-->?<!--/n-->.
+- **Cost, all rounds: $<!--n:checksLive.costBefore-->5.60<!--/n--> → $<!--n:checksLive.costNow-->5.54<!--/n-->**, about the same. Both arms landed <!--n:checksLive.landed-->every task in every round, with the check passing<!--/n-->.
 - **Not measured:** real simulations in parallel. Before, every agent runs its own; on this laptop they'd queue for memory, so the real gap is larger than this test shows.
-- **When:** <!--n:checksLive.stamp-->measured<!--/n-->. Earlier 48-agent rounds stay in the results file but are left out, each with its reason: the first "now" round ran before `weft rename` was limited to the type check, and later rounds timed Claude Code starting sessions in waves rather than weft.
+- **When:** <!--n:checksLive.stamp-->measured 2 December 2026 · weft b254067, 401a46b<!--/n-->. Earlier 48-agent rounds stay in the results file but are left out, each with its reason: the first "now" round ran before `weft rename` was limited to the type check, and later rounds timed Claude Code starting sessions in waves rather than weft.
 
 ## How fast each command is
 
