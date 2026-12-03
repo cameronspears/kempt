@@ -372,7 +372,7 @@ func mergeDriver(a []string) {
 }
 
 // ---------- which functions/sections did a change touch? ----------
-var splittable = regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css)$`)
+var splittable = regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css|html?)$`)
 
 type named struct {
 	keys []string
@@ -411,8 +411,58 @@ func splitAny(file, text string) []*piece {
 		return mdHeads(text)
 	case regexp.MustCompile(`\.s?css$`).MatchString(file):
 		return splitCss(text)
+	case regexp.MustCompile(`\.html?$`).MatchString(file):
+		return splitHtml(text)
 	}
 	return splitCode(text, file)
+}
+
+var (
+	htmlOpen  = regexp.MustCompile(`(?i)<(script|style)\b[^>]*>\s*$`)
+	htmlClose = regexp.MustCompile(`(?i)^\s*</(script|style)>`)
+)
+
+// splitHtml: a page as its markup plus the functions in its inline scripts and the rules in its
+// inline styles, so a change deep in a one-file app still names the function it's in.
+func splitHtml(text string) []*piece {
+	ls := splitLines(text)
+	var out []*piece
+	from, n := 0, 0 // markup runs from line `from`
+	flush := func(to int) {
+		if to > from {
+			n++
+			out = append(out, &piece{key: "<markup " + itoa(n) + ">", text: strings.Join(ls[from:to], "")})
+		}
+		from = to
+	}
+	for i := 0; i < len(ls); i++ {
+		m := htmlOpen.FindStringSubmatch(ls[i])
+		if m == nil {
+			continue
+		}
+		e := i + 1
+		for e < len(ls) && !htmlClose.MatchString(ls[e]) {
+			e++
+		}
+		if e == len(ls) {
+			continue // never closed: leave it as markup
+		}
+		inner := strings.Join(ls[i+1:e], "")
+		flush(i + 1)
+		var kids []*piece
+		if strings.EqualFold(m[1], "style") {
+			kids = splitCss(inner)
+		} else {
+			kids = splitCode(inner, "inline.js")
+		}
+		if kids == nil && inner != "" {
+			kids = []*piece{{key: "<" + strings.ToLower(m[1]) + " " + itoa(n) + ">", text: inner}}
+		}
+		out = append(out, kids...)
+		from, i = e, e-1
+	}
+	flush(len(ls))
+	return out
 }
 
 // namedPieces: every named piece of a file (functions, methods as Class.method, CSS rules,
@@ -568,6 +618,8 @@ func blobId(b []byte) string {
 type other struct {
 	top    string
 	branch string
+	head   string            // the commit its branch is on
+	ids    map[string]string // git's id for its copy of each file
 	files  *omap[[]string]
 }
 
@@ -787,7 +839,11 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			abandoned++
 			continue
 		}
-		others = append(others, other{x.w.top, x.h.branch, x.got})
+		ids := map[string]string{}
+		for _, c := range x.copies {
+			ids[c.f] = c.id
+		}
+		others = append(others, other{x.w.top, x.h.branch, x.h.sha, ids, x.got})
 	}
 	return others, abandoned
 }
@@ -808,8 +864,70 @@ func lines(s string) []string { // s.split('\n').filter(Boolean)
 	return out
 }
 
+// devPorts: local servers listening on a port whose process runs inside one of this repo's
+// worktrees, so "port already in use" comes with whose server it is. Two lsof calls (~70 ms),
+// run beside status's own git work.
+func devPorts(r *repoInfo) []J {
+	lsof := func(a ...string) string {
+		b, _ := exec.Command("lsof", append([]string{"-nP", "-w"}, a...)...).Output()
+		return string(b)
+	}
+	ports, cmds := map[string][]string{}, map[string]string{}
+	var pids []string
+	pid := ""
+	for _, l := range lines(lsof("-iTCP", "-sTCP:LISTEN", "-Fpcn")) {
+		switch l[0] {
+		case 'p':
+			pid = l[1:]
+		case 'c':
+			cmds[pid] = l[1:]
+		case 'n':
+			// 49152 and up: ports the system hands out at random, not a server someone chose
+			if i := strings.LastIndexByte(l, ':'); i >= 0 && atoiJS(l[i+1:]) < 49152 && !contains(ports[pid], l[i+1:]) {
+				ports[pid] = append(ports[pid], l[i+1:])
+			}
+		}
+	}
+	for p := range ports {
+		pids = append(pids, p)
+	}
+	found := []J{}
+	if len(pids) == 0 {
+		return found
+	}
+	wts := worktrees(r.common)
+	for _, l := range lines(lsof("-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fpn")) {
+		if l[0] == 'p' {
+			pid = l[1:]
+			continue
+		}
+		if l[0] != 'n' {
+			continue
+		}
+		cwd, best := l[1:], ""
+		for _, w := range wts { // the deepest worktree holding it (worktrees can sit inside the main one)
+			if (cwd == w.top || strings.HasPrefix(cwd, w.top+"/")) && len(w.top) > len(best) {
+				best = w.top
+			}
+		}
+		if best == "" {
+			continue
+		}
+		who := filepath.Base(best)
+		if best == r.top {
+			who = "this worktree"
+		}
+		for _, port := range ports[pid] {
+			found = append(found, "port "+port+": "+cmds[pid]+" (pid "+pid+"), running in "+who)
+		}
+	}
+	return found
+}
+
 func status() {
 	r := repo()
+	portsC := make(chan []J, 1)
+	go func() { portsC <- devPorts(r) }()
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
 	g := func(a ...string) []string { return append([]string{"-C", r.top}, a...) }
 	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
@@ -918,6 +1036,9 @@ func status() {
 		}
 		s.Set("overlaps", overlaps)
 	}
+	if ps := <-portsC; len(ps) > 0 {
+		s.Set("devServers", ps)
+	}
 	out(s)
 }
 func containsS(a []string, s string) bool { return contains(a, s) }
@@ -931,6 +1052,37 @@ func anyParen(a []string) bool {
 }
 
 // ---------- sync: bring my branch up to date with main ----------
+
+// progress says what a slow command is doing, on stderr (stdout stays the answer), once it has
+// run 5 seconds and every 15 after, so nobody mistakes a long run for a hang.
+type progress struct {
+	mu   sync.Mutex
+	now  string // the one stage it is in
+	done chan struct{}
+}
+
+func startProgress(cmd, first string) *progress {
+	p := &progress{now: first, done: make(chan struct{})}
+	t0 := time.Now()
+	go func() {
+		t := time.NewTimer(5 * time.Second)
+		for {
+			select {
+			case <-p.done:
+				return
+			case <-t.C:
+				p.mu.Lock()
+				fmt.Fprintf(os.Stderr, "weft %s: still working, %d s so far (%s)\n", cmd, int(time.Since(t0).Seconds()), p.now)
+				p.mu.Unlock()
+				t.Reset(15 * time.Second)
+			}
+		}
+	}()
+	return p
+}
+func (p *progress) at(stage string) { p.mu.Lock(); p.now = stage; p.mu.Unlock() }
+func (p *progress) end()            { close(p.done) }
+
 func sync_() {
 	r := repo()
 	cfg, _ := read(filepath.Join(r.common, "config"))
@@ -942,6 +1094,8 @@ func sync_() {
 	if fetch {
 		first = []string{"fetch", "-q"}
 	}
+	p := startProgress("sync", "fetching from the remote")
+	defer p.end()
 	rs := gitAll("", [][]string{first, {"status", "--porcelain", "--untracked-files=no"}}) // both at once
 	if fetch && rs[0].ok {
 		_ = os.WriteFile(stamp, nil, 0o644)
@@ -950,7 +1104,18 @@ func sync_() {
 		die("git status failed here")
 	}
 	if rs[1].out != "" {
-		die(`you have uncommitted changes: commit them first (weft commit -m "...")`)
+		var fs []string
+		for _, l := range lines(rs[1].out) {
+			if len(l) > 3 {
+				fs = append(fs, l[3:])
+			}
+		}
+		more := ""
+		if len(fs) > 3 {
+			fs, more = fs[:3], " and "+itoa(len(fs)-3)+" more"
+		}
+		die("weft sync needs your changes committed first (" + strings.Join(fs, ", ") + more + "). " +
+			"A normal commit is fine: git add -A && git commit -m \"what you changed\". Then run weft sync again.")
 	}
 	up := upstream(r.common)
 	before := headOf(r.gitDir, r.common).sha
@@ -960,49 +1125,96 @@ func sync_() {
 		return
 	}
 	base := Git("merge-base", "HEAD", up)
-	if res, ok := tryRebase(up, before, base); ok {
+	p.at("putting your commits on top of " + up)
+	if res, ok := tryRebase(up, before, base, p); ok {
 		out(res)
 		return
 	}
-	var where []J
+	p.at("finding what each side was doing")
+	// Stuck. Lead with what to do; then each conflict, next to the main commit it collides with.
 	fn := jsre(`^\s*(?:(?:async|static|private|public|protected|get|set)\s+)*(?:function\s+)?([\w$#]+)\s*\(`)
 	kw := jsre(`^\s*(if|for|while|switch|catch|return)\b`)
+	mine, _ := TryGit("log", "-1", "--format=%h %s", "REBASE_HEAD")
 	u, _ := TryGit("diff", "--name-only", "--diff-filter=U")
-	for _, f := range lines(u) {
+	files := lines(u)
+	conflicts := []J{}
+	for _, f := range files {
 		b, _ := os.ReadFile(f)
-		blocks := []J{}
+		upText, _ := TryGit("show", upSha+":"+f)
+		ls := strings.Split(string(b), "\n")
 		near := ""
-		for i, l := range strings.Split(string(b), "\n") {
-			if m := match(fn, l); m != nil && !kw.MatchString(l) {
+		for i := 0; i < len(ls); i++ {
+			if m := match(fn, ls[i]); m != nil && !kw.MatchString(ls[i]) {
 				near = m[1]
 			}
-			if strings.HasPrefix(l, "<<<<<<<") {
-				blocks = append(blocks, obj("line", i+1, "near", near))
+			if !strings.HasPrefix(ls[i], "<<<<<<<") {
+				continue
 			}
+			at := i + 1
+			var ours []string // main's side of the block
+			for i++; i < len(ls) && !strings.HasPrefix(ls[i], "=======") && !strings.HasPrefix(ls[i], "|||||||"); i++ {
+				ours = append(ours, ls[i])
+			}
+			c := f + " line " + itoa(at)
+			if near != "" {
+				c += ", in " + near
+			}
+			if who := blameOn(f, upText, strings.Join(ours, "\n"), base, upSha); who != "" {
+				c += ": main has " + who
+			}
+			conflicts = append(conflicts, c)
 		}
-		// the intent behind each side, so whoever resolves it knows what both were trying to do
-		subjects := func(rng string) []string {
-			s, _ := TryGit("log", "--format=%s", rng, "--", f)
-			l := lines(s)
-			if len(l) > 5 {
-				l = l[:5]
-			}
-			if l == nil {
-				l = []string{}
-			}
-			return l
-		}
-		where = append(where, obj("file", f, "conflicts", blocks, "mainWasDoing", subjects(base+".."+up), "youWereDoing", subjects(base+".."+before)))
 	}
-	if where == nil {
-		where = []J{}
+	next := "edit the marked spots, keeping what both sides wanted, then: git add " + strings.Join(files, " ") +
+		" && git -c core.editor=true rebase --continue, then weft sync again. (To give up: git rebase --abort)"
+	o := obj("ok", false, "files", files, "next", next)
+	if mine != "" {
+		o.Set("yourCommit", mine)
 	}
-	out(obj("ok", false, "stuck", where, "next", "keep both intents where you can. Edit the marked spots, then: git add <file> && git -c core.editor=true rebase --continue   (or give up: git rebase --abort)"))
+	o.Set("conflicts", conflicts)
+	out(o)
 	exit(1)
 }
 
+// blameOn: the newest main commit (since `base`) behind the lines `chunk` of file f, as
+// `abc1234 "subject"`; or the newest main commit to touch f, if the chunk can't be placed.
+func blameOn(f, upText, chunk, base, upSha string) string {
+	var args []string
+	if pos := strings.Index(upText, chunk); chunk != "" && pos >= 0 {
+		a := strings.Count(upText[:pos], "\n") + 1
+		args = []string{"blame", "--porcelain", "-L", itoa(a) + "," + itoa(a+strings.Count(chunk, "\n")), base + ".." + upSha, "--", f}
+	}
+	if args != nil {
+		if s, ok := TryGit(args...); ok {
+			sum, when, sha := map[string]string{}, map[string]int{}, ""
+			for _, l := range strings.Split(s, "\n") {
+				if m := match(jsre(`^([0-9a-f]{40}) \d+ \d+`), l); m != nil {
+					sha = m[1]
+				} else if strings.HasPrefix(l, "committer-time ") {
+					when[sha] = atoiJS(l[15:])
+				} else if strings.HasPrefix(l, "summary ") {
+					sum[sha] = l[8:]
+				} else if l == "boundary" {
+					when[sha] = -1 // older than base: not main's new work
+				}
+			}
+			best := ""
+			for c, t := range when {
+				if t >= 0 && (best == "" || t > when[best]) {
+					best = c
+				}
+			}
+			if best != "" {
+				return best[:7] + ` "` + sum[best] + `"`
+			}
+		}
+	}
+	s, _ := TryGit("log", "-1", "--format=%h \"%s\"", base+".."+upSha, "--", f)
+	return s
+}
+
 // tryRebase: the rebase and what follows it; ok=false if any of it failed (then: stuck).
-func tryRebase(up, before, base string) (res *Obj, ok bool) {
+func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool) {
 	defer func() {
 		if e := recover(); e != nil {
 			if _, isExit := e.(exitCode); isExit {
@@ -1024,6 +1236,7 @@ func tryRebase(up, before, base string) (res *Obj, ok bool) {
 	mainTip := Git("rev-parse", up)
 	var problems []problem
 	if base != mainTip {
+		p.at("checking your code and main's still fit together")
 		problems = breaksTogether(".", base, before, mainTip)
 	}
 	var fixes []*fix
@@ -1106,47 +1319,51 @@ func commit(args []string) {
 }
 
 // ---------- hook: warn an agent *before* it edits a function another agent is changing ----------
-// pieceAt: which pieces the text `needle` (about to be edited) sits in.
-func pieceAt(file, text string, ok bool, needle string) ([]string, bool) {
-	if !splittable.MatchString(file) || !ok {
-		return nil, false
-	}
+type pieceSpan struct {
+	key  string
+	s, e int // byte range in the file
+	kids bool
+}
+
+// pieceSpans: where each named piece sits in the file, children before their parent.
+func pieceSpans(file, text string) []pieceSpan {
 	ps := splitAny(file, text)
 	if ps == nil {
-		return nil, false
-	}
-	pos := strings.Index(text, needle)
-	if pos < 0 {
-		return nil, false
+		return nil
 	}
 	p0 := 0
-	var found []string
+	var out []pieceSpan
 	var walk func(list []*piece, pre string)
 	walk = func(list []*piece, pre string) {
 		for _, p := range list {
+			s := p0
 			if p.kids != nil {
-				s := p0
 				p0 += len(p.head)
 				walk(p.kids, short(p.key)+".")
 				p0 += len(p.tail)
-				if len(found) == 0 && pos >= s && pos < p0 {
-					found = append(found, pre+p.key)
-				}
 			} else {
-				s := p0
 				p0 += len(p.text)
-				if pos < p0 && pos+len(needle) > s {
-					found = append(found, pre+p.key)
-				}
 			}
+			out = append(out, pieceSpan{short(pre + p.key), s, p0, p.kids != nil})
 		}
 	}
 	walk(ps, "")
-	out := []string{}
-	for _, f := range found {
-		out = append(out, short(f))
+	return out
+}
+
+// piecesAt: which pieces (from pieceSpans) the text `needle`, about to be edited, sits in.
+func piecesAt(sp []pieceSpan, text, needle string) ([]string, bool) {
+	pos := strings.Index(text, needle)
+	if sp == nil || pos < 0 {
+		return nil, false
 	}
-	return out, true
+	found := []string{}
+	for _, x := range sp {
+		if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && len(found) == 0 && pos >= x.s && pos < x.e) {
+			found = append(found, x.key)
+		}
+	}
+	return found, true
 }
 
 func hook() {
@@ -1188,11 +1405,18 @@ func hook() {
 	if old == nil && len(input.ToolInput.Edits) > 0 {
 		old = input.ToolInput.Edits[0].OldString
 	}
+	var spans []pieceSpan // where each piece of my copy is: split once, only if another agent changed this file
+	spansOf := sync.OnceValue(func() []pieceSpan {
+		if err == nil && splittable.MatchString(rel) {
+			spans = pieceSpans(rel, string(cur))
+		}
+		return spans
+	})
 	var mine []string
 	hasMine, done := false, false
-	mineOf := func() []string { // only worked out if another agent has changed this file
+	mineOf := func() []string {
 		if !done && old != nil && *old != "" {
-			mine, hasMine = pieceAt(rel, string(cur), err == nil, *old) // Write = whole file
+			mine, hasMine = piecesAt(spansOf(), string(cur), *old) // Write = whole file
 		}
 		done = true
 		return mine
@@ -1201,7 +1425,11 @@ func hook() {
 	if len(others) > 0 {
 		mineOf()
 	}
-	var notes []string
+	type hit struct {
+		o     other
+		clash []string
+	}
+	var hits []hit
 	for _, o := range others {
 		theirs := o.files.m[rel]
 		clash := theirs
@@ -1213,23 +1441,155 @@ func hook() {
 				}
 			}
 		}
-		if len(clash) > 0 {
-			who := o.branch
-			if who == "" {
-				who = o.top
-			}
-			if len(clash) > 5 {
-				clash = clash[:5]
-			}
-			notes = append(notes, who+" (worktree "+o.top+") has unlanded changes to "+strings.Join(clash, ", "))
+		if len(clash) > 5 {
+			clash = clash[:5]
 		}
+		if len(clash) > 0 {
+			hits = append(hits, hit{o, clash})
+		}
+	}
+	if len(hits) == 0 {
+		return
+	}
+	// Five agents say it; more is noise.
+	more := 0
+	if len(hits) > 5 {
+		hits, more = hits[:5], len(hits)-5
+	}
+	// Where each agent's change stands (still being typed, committed, or landed), remembered by
+	// their commit and their copy's contents. Only what's new asks git: main's and each branch's
+	// version in one call, and the latest commit message beside it.
+	memo, upSha := openMemo(r.common), tip(r.common, up)
+	type state struct {
+		Is   string // "editing", "committed" or "landed"
+		Subj string // the commit's message, when committed
+		Main string // git's id for main's text of the piece, when landed
+	}
+	stKey := func(h hit, k string) string {
+		return "st|" + rel + "|" + upSha + "|" + h.o.head + "|" + h.o.ids[rel] + "|" + k
+	}
+	states := make([][]state, len(hits))
+	var miss []int
+	for i, h := range hits {
+		states[i] = make([]state, len(h.clash))
+		for j, k := range h.clash {
+			v, ok := memo.get(stKey(h, k))
+			if !ok || json.Unmarshal(v, &states[i][j]) != nil {
+				miss = append(miss, i)
+				break
+			}
+		}
+	}
+	if len(miss) > 0 {
+		specs := []string{up + ":" + rel}
+		var calls [][]string
+		for _, i := range miss {
+			specs = append(specs, hits[i].o.head+":"+rel)
+			calls = append(calls, []string{"log", "-1", "--format=%s", upSha + ".." + hits[i].o.head, "--", rel})
+		}
+		var vers []res
+		shown := make(chan struct{})
+		go func() { vers = show(r.top, specs); close(shown) }()
+		subj := gitAll("", calls)
+		<-shown
+		if !vers[0].ok { // not on main: maybe a local file git doesn't track (like .claude/launch.json)
+			if _, ignored := TryGit("check-ignore", "-q", rel); ignored {
+				return // every copy differs, and that's fine
+			}
+		}
+		textOf := func(t string, ok bool, k string) (string, bool) { // piece k ("(whole file)" etc.: all of it)
+			if !ok || strings.HasPrefix(k, "(") {
+				return t, ok
+			}
+			n := namedPieces(rel, t, true)
+			if n == nil {
+				return "", false
+			}
+			x, has := n.m[k]
+			return jsTrimEnd(x), has
+		}
+		copies := make([]string, len(miss))
+		copyOk := make([]bool, len(miss))
+		each(len(miss)*2+1, func(n int) { // read and split every version on every core
+			switch {
+			case n == len(miss)*2:
+				namedPieces(rel, vers[0].out, vers[0].ok)
+			case n%2 == 0:
+				b, rerr := os.ReadFile(filepath.Join(hits[miss[n/2]].o.top, rel))
+				copies[n/2], copyOk[n/2] = string(b), rerr == nil
+				namedPieces(rel, copies[n/2], copyOk[n/2])
+			default:
+				namedPieces(rel, vers[n/2+1].out, vers[n/2+1].ok)
+			}
+		})
+		for m, i := range miss {
+			for j, k := range hits[i].clash {
+				theirs, tok := textOf(copies[m], copyOk[m], k)
+				onMain, mok := textOf(vers[0].out, vers[0].ok, k)
+				atHead, hok := textOf(vers[m+1].out, vers[m+1].ok, k)
+				st := state{Is: "editing"}
+				switch {
+				case tok && mok && theirs == onMain:
+					st = state{Is: "landed", Main: blobId([]byte(onMain))}
+				case tok && hok && theirs == atHead:
+					st = state{Is: "committed", Subj: subj[m].out}
+				}
+				states[i][j] = st
+				memo.set(stKey(hits[i], k), st)
+			}
+		}
+		memo.save()
+	}
+	where := map[string]string{} // piece -> "lines a–b" in my copy
+	for _, x := range spansOf() {
+		if _, seen := where[x.key]; !seen && x.e > x.s {
+			a, b := strings.Count(string(cur[:x.s]), "\n")+1, strings.Count(string(cur[:x.e-1]), "\n")+1
+			where[x.key] = "line " + itoa(a)
+			if b > a {
+				where[x.key] = "lines " + itoa(a) + "–" + itoa(b)
+			}
+		}
+	}
+	var notes []string
+	for i, h := range hits {
+		who := h.o.branch
+		if who == "" {
+			who = filepath.Base(h.o.top)
+		}
+		for j, k := range h.clash {
+			name := k
+			if l := where[k]; l != "" {
+				name += " (" + l + ")"
+			}
+			st, say := states[i][j], "is editing it now (not committed yet)"
+			switch st.Is {
+			case "landed":
+				mineNow := string(cur)
+				if n := namedPieces(rel, mineNow, err == nil); n != nil && !strings.HasPrefix(k, "(") {
+					mineNow = jsTrimEnd(n.m[k])
+				}
+				if err == nil && blobId([]byte(mineNow)) == st.Main {
+					continue // landed, and I have it already
+				}
+				say = "already landed it on main: run weft sync to get it before you edit"
+			case "committed":
+				say = "has it committed, not landed yet"
+				if st.Subj != "" {
+					say = "has it committed (\"" + st.Subj + "\"), not landed yet"
+				}
+			}
+			notes = append(notes, "- "+name+": "+who+" "+say+".")
+		}
+	}
+	if more > 0 && len(notes) > 0 {
+		notes = append(notes, "- and "+itoa(more)+" more agents are changing this file.")
 	}
 	if len(notes) == 0 {
 		return
 	}
 	out(obj("hookSpecificOutput", obj("hookEventName", "PreToolUse", "additionalContext",
-		"Heads up from weft: another agent is changing the same part of "+rel+". "+strings.Join(notes, "; ")+". "+
-			"Edits to different functions merge cleanly; edits to the same lines will clash. If you can, make your change somewhere else, keep it small, and land soon (weft land).")))
+		"weft: another agent is changing the same part of "+rel+".\n"+strings.Join(notes, "\n")+"\n"+
+			"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (weft land).")))
 }
 
 func diary() {

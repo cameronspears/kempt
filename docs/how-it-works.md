@@ -30,7 +30,7 @@ The usual way to run agents in parallel is to give each one its own copy of the 
 
 **Rename: only real uses.** `weft rename` works out what a name is (a method of one class, or a top-level function, class, type or constant) and changes only real uses of it: not strings, comments, JSX text, or a same-named field on another object. It follows imports, re-exports, path aliases and whole-module imports. When unsure it refuses and suggests the exact command. Afterwards it runs your check. Where the type checker points at a spot weft got wrong, it fixes that spot and checks again; otherwise every file goes back exactly as it was.
 
-**Warn: before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. It never blocks the edit.
+**Warn: before the collision.** The Claude Code hook runs before every edit, works out which function the edit touches, and tells the agent if another worktree is changing that same function. The warning names the function and its lines, and says whether the other agent is still typing, has committed, or has already landed. It reads functions in inline `<script>` blocks too, so a one-file HTML app gets the same detail. It stays quiet about files git ignores, and it never blocks the edit.
 
 ## Fast because it rarely asks git
 
@@ -48,7 +48,7 @@ weft is a compiled Go program and starts in a few milliseconds, which matters fo
 |---|---|
 | `weft install` / `weft off` | Turn weft on or off for every repo on this machine (git, Claude Code hook, agent notes) |
 | `weft status` | Where am I, and which other worktrees are changing the **same functions** |
-| `weft sync` | Catch up with main; carries renames; if truly stuck, names the function and what each side was doing |
+| `weft sync` | Catch up with main; carries renames; if truly stuck, lists the files and the next command first, then each conflict with the function it's in and the main commit it collides with. Says what it's doing if it runs past 5 seconds |
 | `weft land [--push]` | Put my branch on main through the local merge queue: batch everyone waiting, check once (never twice on the same code), move main |
 | `weft rename <old> <new>` | Rename a function, method, class, type or constant everywhere it's used, and nothing else; checked, all or nothing |
 | `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging |
