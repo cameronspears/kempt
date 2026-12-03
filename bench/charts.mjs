@@ -224,7 +224,7 @@ if (existsSync(R('checks-live.jsonl'))) {
   const all = readFileSync(R('checks-live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded);
   const arm = once => all.filter(r => !!r.once === once), sum = (rs, f) => rs.reduce((a, r) => a + f(r), 0);
   const checkSecs = r => Object.values(r.stepRuns).reduce((a, s) => a + s.seconds, 0), slowRuns = r => r.stepRuns.sim?.runs ?? 0;
-  const [b, n] = [arm(false), arm(true)], localDay = r => new Date(r.at).toLocaleDateString('sv');
+  const [b, n] = [arm(false), arm(true)], localDay = r => r.date; // the day where it was measured, so the stamp doesn't depend on where it's rendered
   if (b.length && n.length) Object.assign(N, { 'checksLive.agents': b[0].agents, 'checksLive.rounds': Math.min(b.length, n.length), 'checksLive.sim': b[0].simSeconds,
     'checksLive.slowBefore': sum(b, slowRuns), 'checksLive.slowNow': sum(n, slowRuns), 'checksLive.slowTimes': (sum(b, slowRuns) / sum(n, slowRuns)).toFixed(1),
     'checksLive.minBefore': Math.round(sum(b, checkSecs) / 60), 'checksLive.minNow': Math.round(sum(n, checkSecs) / 60),
