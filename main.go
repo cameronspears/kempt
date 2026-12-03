@@ -950,7 +950,7 @@ func devPorts(r *repoInfo, ls []listener) []J {
 
 func status() {
 	r := repo()
-	for _, note := range recoverLanding(r) {
+	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	portsC := make(chan []listener, 1)
@@ -1137,7 +1137,7 @@ func (p *progress) end()            { close(p.done) }
 
 func sync_(args []string) {
 	r := repo()
-	for _, note := range recoverLanding(r) {
+	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	cfg, _ := read(filepath.Join(r.common, "config"))
@@ -1156,6 +1156,10 @@ func sync_(args []string) {
 		}()
 	} else {
 		fetched <- false
+	}
+	if exists(filepath.Join(r.gitDir, "rebase-merge")) || exists(filepath.Join(r.gitDir, "rebase-apply")) {
+		// (weft once answered "already up to date" here: mid-rebase, HEAD sits on top of main)
+		die("a rebase is in progress in this folder, so there is nothing to sync yet. If you were fixing a conflict: finish the edit, git add the file, then git -c core.editor=true rebase --continue. To drop it and go back to how your branch was: git rebase --abort. Then run weft sync again.")
 	}
 	status, err := gitIn("", []string{"status", "--porcelain", "--untracked-files=no"}, nil)
 	if err != nil {
@@ -1325,7 +1329,11 @@ func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool) {
 		}
 	}()
 	env := append(os.Environ(), "GIT_EDITOR=true")
-	if _, err := gitIn("", []string{"rebase", "--no-autosquash", up}, env); err != nil {
+	g := repo()
+	busyStart(g.gitDir, "sync", headOf(g.gitDir, g.common).branch) // until the rebase returns: done, or handed to the agent at a conflict
+	_, err := gitLong(g.gitDir, []string{"rebase", "--no-autosquash", up}, env)
+	busyEnd(g.gitDir)
+	if err != nil {
 		return nil, false
 	}
 	// Exact renames meeting the other side's new code get carried here too, not only at landing.
@@ -1371,7 +1379,7 @@ func joinJ(a []J) string {
 
 // ---------- commit: never leave behind changes a hook made ----------
 func commit(args []string) {
-	for _, note := range recoverLanding(repo()) {
+	for _, note := range recoverInterrupted(repo()) {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	i := indexOf(args, "-m")
@@ -1500,7 +1508,7 @@ func hook() {
 			}
 		}
 		if r := repoOf(input.Cwd); r != nil {
-			say(append(recoverLanding(r), inboxTake(r.gitDir)...))
+			say(append(recoverInterrupted(r), inboxTake(r.gitDir)...))
 		}
 		return
 	}
@@ -1512,7 +1520,7 @@ func hook() {
 	if r == nil || !weftOn(r.common) {
 		return // not a repo, or weft is off for it: say nothing
 	}
-	inbox := append(recoverLanding(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
+	inbox := append(recoverInterrupted(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
 	defer func() { say(inbox) }()
 	if tip(r.common, "main") == "" && tip(r.common, "master") == "" {
 		return // never get in the way
@@ -2141,7 +2149,7 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 
 func land(args []string) {
 	r := repo()
-	for _, note := range recoverLanding(r) {
+	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	anyway := contains(args, "--anyway")
@@ -2159,9 +2167,8 @@ func land(args []string) {
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
 	onStop = func() { // stopped politely: leave this folder, the queue and the lock as if I never ran
-		var l leading
-		if s, ok := read(leadingFile(r.gitDir)); ok && json.Unmarshal([]byte(s), &l) == nil && l.Pid == os.Getpid() {
-			backOnBranch(r.top, r.gitDir, l.Branch)
+		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
+			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
 			_ = os.Remove(qfile(h.branch))
@@ -2303,7 +2310,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	var gd guard
 	gd.load(g.common)
-	leadingStart(g.gitDir, myBranch) // from here until the deferred restore, this folder is off its branch
+	busyStart(g.gitDir, "land", myBranch) // from here until the deferred restore, this folder is off its branch
 	alreadyLanded := landedOrig(g.common)
 	ck := newChecker(check, HEAD)
 	upTo := -1 // while hunting a culprit: the last step to run
@@ -2428,7 +2435,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			// driver's three. Anything git can't do stops it, and the one-at-a-time way below uses
 			// the full driver.
 			lineOnly := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
-			if _, err := gitIn("", append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
+			if _, err := gitLong(g.gitDir, append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
 				TryGit("cherry-pick", "--quit") // keep the commits picked before the one git couldn't do
 				Git("reset", "-q", "--hard")
 			}
@@ -2485,7 +2492,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			commits := lines(got(2*i+1, "rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
 			picked := true
 			if len(commits) > 0 {
-				_, err := gitIn("", append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)
+				_, err := gitLong(g.gitDir, append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)
 				picked = err == nil
 			}
 			if !picked {

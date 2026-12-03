@@ -10,6 +10,8 @@
 // Then three aimed cases: weft killed at the very instant main moves (a git hook does it, so no
 // test switch inside weft), and a landing killed, then politely stopped, in the middle of a long
 // check, which must die with it.
+// And `weft sync` killed the same way while it replays 8 commits over a main that moved: the
+// plain retry must leave the branch whole, on top of main, with no rebase half done.
 // A landing that sits for a minute is looked at before it is killed: if something outside weft
 // had paused its processes (a memory manager does that on this laptop), the trial is set aside
 // and counted, not scored.
@@ -35,8 +37,9 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 
 // run `weft land` in an agent's folder: { pid, done: Promise<{code, out}> }; killed if it runs a minute
 let pausedOutside = false; // set when a stalled landing turns out to have stopped (state T) processes
-function land(dir) {
-  const p = spawn(CLI, ['land'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+const land = dir => weft(dir, 'land');
+function weft(dir, what) {
+  const p = spawn(CLI, [what], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
   const t = setTimeout(() => { // a minute for a 1-second job: see why before ending it
     const ps = execFileSync('ps', ['-axo', 'pid=,ppid=,state=,command='], { encoding: 'utf8' }).split('\n').filter(l => l.includes(W) || l.includes(CLI) || / git /.test(l));
@@ -87,7 +90,7 @@ async function verdict(d, base, tag, say) {
   if (existsSync(join(gd, 'weft-moving'))) say('a half-finished plan to move main is left behind');
   const q = existsSync(join(gd, 'weft-queue')) ? readdirSync(join(gd, 'weft-queue')) : [];
   if (q.length) say(`left in the queue: ${q.join(', ')}`);
-  for (const a of AGENTS) { const f = join(gd, 'worktrees', a, 'weft-leading'); if (existsSync(f)) say(`${a}'s interrupted-landing note is left behind: ${readFileSync(f, 'utf8').trim()}`); }
+  for (const a of AGENTS) { const f = join(gd, 'worktrees', a, 'weft-busy'); if (existsSync(f)) say(`${a}'s interrupted-landing note is left behind: ${readFileSync(f, 'utf8').trim()}`); }
 }
 
 async function trial(i) {
@@ -149,6 +152,32 @@ async function killedMidCheck(sig) {
   return { name: `landing ${sig === 'SIGKILL' ? 'killed' : 'stopped politely'} in the middle of a long check`, was: true, bad };
 }
 
+// `weft sync` killed at a random moment while it replays 8 commits; then the agent runs it again.
+async function syncTrial(i) {
+  const d = join(W, `s${i}`), m = join(d, 'm'), A = join(d, 'A'); mkdirSync(m, { recursive: true });
+  git(m, 'init', '-q', '-b', 'main'); writeFileSync(join(m, 'base.txt'), 'base\n'); git(m, 'add', '-A'); git(m, 'commit', '-qm', 'base'); sh(m, CLI, 'setup');
+  git(m, 'worktree', 'add', '-q', '../A', '-b', 'agent-A', 'main');
+  for (let k = 1; k <= 8; k++) { writeFileSync(join(A, `a${k}.txt`), `a${k}\n`); git(A, 'add', '-A'); git(A, 'commit', '-qm', `A ${k}`); }
+  writeFileSync(join(m, 'other.txt'), 'other\n'); git(m, 'add', '-A'); git(m, 'commit', '-qm', 'main moved');
+  const sig = rnd(2) ? 'SIGKILL' : 'SIGTERM', at = rnd(250);
+  const run = weft(A, 'sync'); await sleep(at);
+  const was = alive(run.pid); try { process.kill(run.pid, sig); } catch { /* it had already finished */ }
+  await run.done;
+  const bad = [], say = s => bad.push(s);
+  const again = await weft(A, 'sync').done;
+  if (again.code !== 0) say(`the plain retry of weft sync exited ${again.code}: ${again.out.trim().split('\n')[0]}`);
+  const br = git(A, 'rev-parse', '--abbrev-ref', 'HEAD');
+  if (br !== 'agent-A') say(`the folder is left on ${br === 'HEAD' ? 'no branch (detached)' : br}`);
+  if (git(A, 'status', '--porcelain') !== '') say('the folder has stray changes');
+  const gd = git(A, 'rev-parse', '--absolute-git-dir');
+  if (existsSync(join(gd, 'rebase-merge')) || existsSync(join(gd, 'rebase-apply'))) say('a rebase is left half done');
+  if (existsSync(join(gd, 'weft-busy'))) say('the interrupted-sync note is left behind');
+  const log = git(A, 'log', '--format=%s').split('\n').join(' | '), want = 'A 8 | A 7 | A 6 | A 5 | A 4 | A 3 | A 2 | A 1 | main moved | base';
+  if (log !== want) say(`the branch's history is wrong: ${log}`);
+  if (!bad.length) rmSync(d, { recursive: true, force: true });
+  return { name: `sync ${i}: ${sig} at ${at} ms${was ? '' : ' (already finished)'}`, was, bad };
+}
+
 let failed = 0, hit = 0, setAside = 0, ran = 0; const kinds = {};
 const only = process.env.ONLY ? Number(process.env.ONLY) : null;
 function score(r) {
@@ -163,7 +192,8 @@ for (let i = 1; i <= Number(N); i++) {
   score(await trial(i));
 }
 if (!only) { score(await killedAsMainMoves()); score(await killedMidCheck('SIGKILL')); score(await killedMidCheck('SIGTERM')); }
-console.log(`${ran} landings interrupted (${Number(only ? 1 : N)} at random moments${only ? '' : ', 3 aimed'}; ${hit} caught a live landing): ${ran - failed - setAside} right, ${failed} wrong${setAside ? `, ${setAside} set aside` : ''}`);
+if (!only) for (let i = 1; i <= Number(N); i++) score(await syncTrial(i));
+console.log(`${ran} interrupted (${only ? '1 landing' : `${N} landings and ${N} syncs at random moments, 3 landings at the worst ones`}; ${hit} caught weft still running): ${ran - failed - setAside} right, ${failed} wrong${setAside ? `, ${setAside} set aside` : ''}`);
 for (const [k, v] of Object.entries(kinds).sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(3)}× ${k}`);
 console.log('JSON', JSON.stringify({ trials: ran, killedLive: hit, wrong: failed, setAside, kinds }));
 process.exit(failed ? 1 : 0);

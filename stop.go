@@ -75,18 +75,65 @@ func rawGit(dir string, args ...string) (string, bool) {
 	return strings.TrimSpace(string(o)), err == nil
 }
 
-// ---------- the note a landing leaves while its folder is off its branch ----------
-type leading struct {
+// ---------- the note weft leaves while a folder is part-way through something ----------
+// One file per folder (in its git dir), one stage at a time: `doing` says which.
+type busy struct {
 	Pid    int    `json:"pid"`
-	Branch string `json:"branch"`
+	Doing  string `json:"doing"`           // "land": stacking with HEAD off the branch. "sync": rebasing
+	Branch string `json:"branch"`          // the branch the folder belongs on
+	Group  int    `json:"group,omitempty"` // process group of the long git command running now
 }
 
-func leadingFile(gitDir string) string { return filepath.Join(gitDir, "weft-leading") }
-
-func leadingStart(gitDir, branch string) {
-	j, _ := json.Marshal(leading{os.Getpid(), branch})
-	_ = os.WriteFile(leadingFile(gitDir), j, 0o644)
+func busyFile(gitDir string) string { return filepath.Join(gitDir, "weft-busy") }
+func busyWrite(gitDir string, b busy) {
+	j, _ := json.Marshal(b)
+	t := busyFile(gitDir) + "." + itoa(os.Getpid())
+	if os.WriteFile(t, j, 0o644) == nil {
+		_ = os.Rename(t, busyFile(gitDir))
+	}
 }
+func busyRead(gitDir string) (b busy, ok bool) {
+	s, ok := read(busyFile(gitDir))
+	return b, ok && json.Unmarshal([]byte(s), &b) == nil && b.Branch != ""
+}
+func busyStart(gitDir, doing, branch string) {
+	busyWrite(gitDir, busy{Pid: os.Getpid(), Doing: doing, Branch: branch})
+}
+func busyEnd(gitDir string) { _ = os.Remove(busyFile(gitDir)) }
+
+// gitLong: a git command that rewrites the folder over many steps (rebase, cherry-pick). Run so
+// it cannot outlive weft: a rebase left running after weft was killed would fight the recovery.
+// The note says which process group it is, so recovery can wait for it to be gone.
+func gitLong(gitDir string, args, env []string) (string, error) {
+	cmd := exec.Command("sh", append([]string{"-c", longScript, "weft-git", itoa(os.Getpid()), gitBin()}, args...)...)
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var o, e strings.Builder
+	cmd.Stdout, cmd.Stderr = &o, &e
+	gate()
+	if err := cmd.Start(); err != nil {
+		return "", &gitErr{-1, "", err.Error(), ""}
+	}
+	if b, ok := busyRead(gitDir); ok && b.Pid == os.Getpid() {
+		b.Group = cmd.Process.Pid
+		busyWrite(gitDir, b)
+	}
+	inflight.Add(1)
+	err := cmd.Wait()
+	inflight.Add(-1)
+	gate()
+	if err != nil {
+		code := -1
+		if x, ok := err.(*exec.ExitError); ok {
+			code = x.ExitCode()
+		}
+		return jsTrimEnd(o.String()), &gitErr{code, o.String(), e.String(), strings.Join(args, " ")}
+	}
+	return jsTrimEnd(o.String()), nil
+}
+
+const longScript = `(while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -s KILL -- -$$ || kill -KILL -$$) >/dev/null 2>&1 &
+w=$!; trap 'kill "$w" 2>/dev/null' EXIT; shift; "$@"`
 
 // backOnBranch: undo a half-made stack in the folder at top and return to its branch. Only
 // called for a folder that was clean when its landing began (land refuses otherwise).
@@ -99,43 +146,71 @@ func backOnBranch(top, gitDir, branch string) bool {
 	rawGit(top, "reset", "-q", "--hard")
 	_, ok := rawGit(top, "checkout", "-q", branch)
 	if ok {
-		_ = os.Remove(leadingFile(gitDir))
+		busyEnd(gitDir)
 	}
 	return ok
 }
 
-// recoverLanding: if a landing was killed in this folder, put the folder back on its branch.
-// Returns what to tell the agent (nothing if there was nothing to do).
-func recoverLanding(r *repoInfo) []string {
-	s, ok := read(leadingFile(r.gitDir))
+// recoverInterrupted: if weft was killed part-way through a landing or a sync in this folder, put
+// the folder back as it was before. Returns what to tell the agent (nothing if nothing to do).
+func recoverInterrupted(r *repoInfo) []string {
+	b, ok := busyRead(r.gitDir)
 	if !ok {
+		if _, there := read(busyFile(r.gitDir)); there {
+			busyEnd(r.gitDir) // unreadable: nothing to go on
+		}
 		return nil
 	}
-	var l leading
-	if json.Unmarshal([]byte(s), &l) != nil || l.Branch == "" {
-		_ = os.Remove(leadingFile(r.gitDir))
-		return nil
+	if b.Pid != os.Getpid() && alive(b.Pid) {
+		return nil // still running
 	}
-	if l.Pid != os.Getpid() && alive(l.Pid) {
-		return nil // that landing is still running
+	// Its long git command dies with it within a second (see gitLong); don't start before it has.
+	if b.Group > 1 {
+		for t := time.Now(); syscall.Kill(-b.Group, 0) == nil && time.Since(t) < 3*time.Second; {
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = syscall.Kill(-b.Group, syscall.SIGKILL)
+		_ = os.Remove(filepath.Join(r.gitDir, "index.lock")) // a killed git leaves its lock behind
 	}
-	if headOf(r.gitDir, r.common).branch != "" { // already back on a branch
-		_ = os.Remove(leadingFile(r.gitDir))
+	rebasing := exists(filepath.Join(r.gitDir, "rebase-merge")) || exists(filepath.Join(r.gitDir, "rebase-apply"))
+	picking := exists(filepath.Join(r.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(r.gitDir, "sequencer"))
+	st, _ := rawGit(r.top, "status", "--porcelain", "--untracked-files=no")
+	if b.Doing == "sync" {
+		if !rebasing { // the rebase had finished, or never began
+			busyEnd(r.gitDir)
+			return nil
+		}
+		// What is in the folder may be half of a commit being replayed, or an edit made since:
+		// they can't be told apart, so keep a copy before putting the branch back.
+		kept := ""
+		if st != "" {
+			if sha, ok := rawGit(r.top, "stash", "create"); ok && sha != "" {
+				rawGit(r.top, "update-ref", "refs/weft/rescued", sha)
+				kept = " Uncommitted changes found here were kept as " + sha[:8] + " (git stash apply " + sha[:8] + " brings them back)."
+			}
+		}
+		if _, ok := rawGit(r.top, "rebase", "--abort"); !ok {
+			return []string{"weft: your last sync was stopped part-way and left a rebase half done, and weft couldn't undo it. Your commits are safe on " + b.Branch + ". Run: git rebase --abort   then weft sync." + kept}
+		}
+		busyEnd(r.gitDir)
+		return []string{"weft: your last sync was stopped part-way. This folder is back on " + b.Branch + " as it was before, and nothing was lost; run weft sync again." + kept}
+	}
+	if headOf(r.gitDir, r.common).branch != "" { // a landing, and the folder is already back on a branch
+		busyEnd(r.gitDir)
 		return nil
 	}
 	// Changes made since the kill are the agent's own: never throw them away.
-	picking := exists(filepath.Join(r.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(r.gitDir, "sequencer"))
-	if st, _ := rawGit(r.top, "status", "--porcelain", "--untracked-files=no"); st != "" && !picking {
-		if _, ok := rawGit(r.top, "checkout", "-q", l.Branch); ok {
-			_ = os.Remove(leadingFile(r.gitDir))
-			return []string{"weft: your last landing was stopped part-way and left this folder off its branch. You are back on " + l.Branch + " with your uncommitted changes kept. Nothing was lost; run weft land again when ready."}
+	if st != "" && !picking {
+		if _, ok := rawGit(r.top, "checkout", "-q", b.Branch); ok {
+			busyEnd(r.gitDir)
+			return []string{"weft: your last landing was stopped part-way and left this folder off its branch. You are back on " + b.Branch + " with your uncommitted changes kept. Nothing was lost; run weft land again when ready."}
 		}
-		return []string{"weft: your last landing was stopped part-way and left this folder off its branch (" + l.Branch + "), and you have uncommitted changes that are in the way. Your commits are safe on " + l.Branch + ". To get back: git stash push -m rescue && git checkout " + l.Branch + " && git stash pop"}
+		return []string{"weft: your last landing was stopped part-way and left this folder off its branch (" + b.Branch + "), and you have uncommitted changes that are in the way. Your commits are safe on " + b.Branch + ". To get back: git stash push -m rescue && git checkout " + b.Branch + " && git stash pop"}
 	}
-	if backOnBranch(r.top, r.gitDir, l.Branch) {
-		return []string{"weft: your last landing was stopped part-way. This folder is back on " + l.Branch + " and nothing was lost; if your work isn't on main yet, run weft land again."}
+	if backOnBranch(r.top, r.gitDir, b.Branch) {
+		return []string{"weft: your last landing was stopped part-way. This folder is back on " + b.Branch + " and nothing was lost; if your work isn't on main yet, run weft land again."}
 	}
-	return []string{"weft: your last landing was stopped part-way and weft couldn't put this folder back on " + l.Branch + ". Your commits are safe there: run git checkout " + l.Branch}
+	return []string{"weft: your last landing was stopped part-way and weft couldn't put this folder back on " + b.Branch + ". Your commits are safe there: run git checkout " + b.Branch}
 }
 
 // ---------- checks: stopped with weft, however weft stops ----------
