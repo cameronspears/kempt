@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -2701,6 +2702,11 @@ const usage = `usage: weft <command>
   hook      (for Claude Code) warn an agent before it edits a function another agent is changing`
 
 func main() {
+	// Asked for a goroutine dump (SIGQUIT), Go 1.26 on Apple silicon sometimes loops forever printing
+	// it, spinning a core and holding the landing lock (1 in 60 tries while spawning git). Just exit.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT)
+	go func() { <-quit; os.Exit(131) }()
 	code := 0
 	func() {
 		defer func() {

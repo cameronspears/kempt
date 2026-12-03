@@ -8,7 +8,7 @@
 # Usage: bench/guard.sh <workdir> [path to weft]
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/weft}
-weft() { "$CLI" "$@"; }
+weft() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
 [ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"
 pass=0; fail=0

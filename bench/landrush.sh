@@ -4,7 +4,8 @@
 # Usage: bench/landrush.sh <workdir> [n=24] [check-seconds=1] [path to weft cli]
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; N=${2:-24}; CHECK_S=${3:-1}; CLI=${4:-$HERE/weft}
-weft() { case "$CLI" in *.mjs) node "$CLI" "$@";; *) "$CLI" "$@";; esac; } # an older Node weft, or the program
+cap() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$@"; } # killed if it runs over 5 minutes, so a stuck run can't spin forever
+weft() { case "$CLI" in *.mjs) cap node "$CLI" "$@";; *) cap "$CLI" "$@";; esac; } # an older Node weft, or the program
 [ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
 rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p xdg

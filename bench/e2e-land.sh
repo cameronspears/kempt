@@ -2,7 +2,7 @@
 # "Passes alone, breaks together", then three agents landing at the same instant.
 # Usage: bench/e2e-land.sh <workdir>
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1
-weft() { "$CLI" "$@"; }
+weft() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
 git init -q -b main main && cd main && git config user.email a@a && git config user.name a
 node "$HERE/bench/fixture.mjs" . && git add -A && git commit -qm base && weft setup >/dev/null

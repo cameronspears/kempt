@@ -3,7 +3,7 @@
 # land one by one. Run it twice to compare: plain git vs weft.
 # Usage: bench/e2e.sh <workdir> [weft]
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1; LAYER=${2:-}
-weft() { "$CLI" "$@"; }
+weft() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
 # the plain-git run must ignore a globally installed weft
 [ -z "$LAYER" ] && export GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$W.noconfig"
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
