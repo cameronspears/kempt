@@ -417,36 +417,29 @@ func landNews(e *Obj, m string) (string, []string) {
 	if base == "" {
 		return summary, nil
 	}
-	rs := gitAll("", [][]string{{"log", "--no-merges", "--format=%x01%H%x02%s", "--name-only", base + ".." + onto}, {"diff", "--name-only", base, mine}})
+	// Two cheap questions, side by side (no per-commit diffs): their commits, and my files.
+	rs := gitAll("", [][]string{{"log", "--no-merges", "--format=%H%x02%s", base + ".." + onto}, {"diff", "--name-only", base, mine}})
 	var details []string
 	if n := int(num(e, "commits")); n > 1 {
 		details = append(details, "tip: your branch had "+itoa(n)+" commits; `weft land --squash -m \"...\"` puts them on main as one")
 	}
-	var over []string
-	theirFiles := map[string]bool{}
-	count := 0
-	for _, l := range lines(rs[0].out) {
-		if !strings.HasPrefix(l, "\x01") {
-			theirFiles[l] = true
-			continue
-		}
-		if count++; count <= 3 {
-			h := strings.SplitN(l[1:], "\x02", 2)
-			over = append(over, sh(h[0])+" "+h[len(h)-1])
-		}
-	}
-	if count == 0 {
+	theirs := lines(rs[0].out)
+	if len(theirs) == 0 {
 		return summary, details
 	}
-	if count > 3 {
-		over = append(over, "+"+itoa(count-3)+" more")
+	var over []string
+	for _, l := range theirs[:min(3, len(theirs))] {
+		h := strings.SplitN(l, "\x02", 2)
+		over = append(over, sh(h[0])+" "+h[len(h)-1])
+	}
+	if len(theirs) > 3 {
+		over = append(over, "+"+itoa(len(theirs)-3)+" more")
 	}
 	summary += " (rebased over: " + strings.Join(over, ", ") + ")"
-	// Functions both sides changed since my last sync: mine (base..me) against main's (base..onto),
-	// and only if some are shared, which of their commits touched them.
+	// Functions both sides changed since my last sync, and only then, which of their commits did it.
 	var files []string
 	for _, f := range lines(rs[1].out) {
-		if theirFiles[f] && splittable.MatchString(f) {
+		if splittable.MatchString(f) {
 			files = append(files, f)
 		}
 	}
@@ -455,14 +448,17 @@ func landNews(e *Obj, m string) (string, []string) {
 		specs = append(specs, base+":"+f, mine+":"+f, onto+":"+f)
 	}
 	vs := show(".", specs)
-	// The functions I changed, then a text search for each: if main still has my starting text
-	// of it verbatim, nobody else changed it.
+	// For each function I changed: if main still has my starting text of it verbatim, nobody else
+	// changed it.
 	both := map[string][]string{} // file -> pieces both changed
 	var bothFiles []string
 	for i, f := range files {
 		b, me, on := vs[3*i], vs[3*i+1], vs[3*i+2]
+		if !on.ok || on.out == b.out {
+			continue // they didn't touch it
+		}
 		was := namedPieces(f, b.out, b.ok)
-		if was == nil || !on.ok {
+		if was == nil {
 			continue
 		}
 		for _, n := range changedPieces(f, b.out, b.ok, me.out, me.ok) {
