@@ -17,7 +17,7 @@ cap() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p;
 weft() { cap 300 "$CLI" "$@"; }
 bad=0; want() { if eval "$2"; then echo "ok    $1"; else echo "WRONG $1"; bad=1; fi; }
 repo() { # repo <name>: a repo with a bare origin, main pushed, and nobody on main
-  mkdir -p "$W/$1"; cd "$W/$1"; git init -q --bare origin.git; git init -q -b main m; cd m
+  mkdir -p "$W/$1"; cd "$W/$1"; git init -q --bare -b main origin.git; git init -q -b main m; cd m
   echo one > a.txt; git add -A; git commit -qm one; git remote add origin ../origin.git; git push -q origin main
   weft setup >/dev/null; git checkout -q --detach
 }
