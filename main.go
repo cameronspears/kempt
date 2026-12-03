@@ -85,6 +85,23 @@ func upstream(common string) string {
 	return o
 }
 
+// noSharedHistory: what to say when this branch and `onto` have no commit in common (a history
+// rewritten on one side). Rebasing or landing across that would replay everything or fail with no
+// message; choosing which side is real is the owner's call, so weft stops and says so.
+func noSharedHistory(common, onto string) string {
+	msg := "your branch and " + onto + " share no history: one of them was rewritten or replaced, so there is nothing to put your work on top of. weft changed nothing."
+	m := mainBranch(common)
+	if o := "origin/" + m; onto == m && tip(common, o) != "" {
+		if _, ok := TryGit("merge-base", "HEAD", o); ok {
+			msg += " Your branch does share history with " + o + ", so this machine's " + m + " is the odd one out."
+		}
+		msg += " This needs the owner: ask which is the real " + m + ". If " + o + " is, `git branch -f " + m + " " + o + "` in the main folder fixes it, but that drops anything only on this machine's " + m + ", so don't run it unasked."
+	} else {
+		msg += " This needs the owner: ask which one is the real history."
+	}
+	return msg
+}
+
 // isAncestor: is commit a already in b's history? Never changes for the same two commits, so
 // git is asked once and the answer remembered. (A failed ask, such as a missing commit, isn't.)
 func isAncestor(common, a, b string) bool {
@@ -1165,7 +1182,10 @@ func sync_(args []string) {
 		out(obj("ok", true, "onTopOf", up, "note", "already up to date"))
 		return
 	}
-	base := Git("merge-base", "HEAD", up)
+	base, shared := TryGit("merge-base", "HEAD", up)
+	if !shared {
+		die(noSharedHistory(r.common, up))
+	}
 	p.at("putting your commits on top of " + up)
 	if res, ok := tryRebase(up, before, base, p); ok {
 		out(res)
@@ -1973,6 +1993,12 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// paused: the process is stopped (SIGSTOP, as a memory manager or a debugger does), not working.
+func paused(pid int) bool {
+	o, err := exec.Command("ps", "-o", "state=", "-p", itoa(pid)).Output()
+	return err == nil && strings.HasPrefix(strings.TrimSpace(string(o)), "T")
+}
+
 // lock: true, or what holds it (after waiting up to waitMs).
 func lock(file, who string, waitMs int) (bool, *Obj) {
 	until := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
@@ -2092,6 +2118,9 @@ func land(args []string) {
 		}
 		die("land from your own branch, not " + b)
 	}
+	if _, shared := TryGit("merge-base", h.sha, m); !shared {
+		die(noSharedHistory(r.common, m))
+	}
 	// Say I'm coming before the slower checks, so a leader landing right now waits for me
 	// instead of landing without me and running the checks twice.
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "arriving"))
@@ -2109,16 +2138,41 @@ func land(args []string) {
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
-	for {                              // wait for my turn, unless a leader lands (or refuses) me first
+	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
+	// nothing can't tell slow checks from a hang. A holder that something has paused (a memory
+	// manager stopped two weft runs for hours on 3 Dec 2026, and every landing queued behind them)
+	// can't finish, and its lock can't safely be taken: after 2 minutes of that, stop and say so.
+	said, pausedSince := time.Now().Add(5*time.Second), time.Time{}
+	for { // wait for my turn, unless a leader lands (or refuses) me first
 		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
 			settle(e, m, args)
 			return
 		}
-		if got, _ := lock(lockFile, h.branch, 0); got {
+		got, held := lock(lockFile, h.branch, 0)
+		if got {
 			break
 		}
 		if time.Now().After(until) {
-			die("the landing queue has been busy for over an hour; try again later")
+			_ = os.Remove(qfile(h.branch))
+			die("not landed: the landing queue has been busy for over an hour. Your work is committed and safe on your branch; run weft land again later")
+		}
+		if time.Now().After(said) {
+			said = time.Now().Add(30 * time.Second)
+			pid, who := int(num(held, "pid")), str(held, "who")
+			if pid != 0 && paused(pid) {
+				if pausedSince.IsZero() {
+					pausedSince = time.Now()
+					said = time.Now().Add(5 * time.Second) // look again soon: a short pause is normal
+				}
+				if time.Since(pausedSince) > 2*time.Minute {
+					_ = os.Remove(qfile(h.branch))
+					die("not landed: the landing queue is held by " + who + "'s landing (process " + itoa(pid) + "), and something on this machine has paused that process, so it can't finish. Your work is committed and safe on your branch. Tell the owner; once that process is resumed or stopped, run weft land again")
+				}
+				fmt.Fprintf(os.Stderr, "weft land: waiting for %s's landing, which is paused (process %d)\n", who, pid)
+			} else {
+				pausedSince = time.Time{}
+				fmt.Fprintf(os.Stderr, "weft land: waiting for %s's landing to finish\n", who)
+			}
 		}
 		time.Sleep(50 * time.Millisecond) // a file read: checking often costs nothing
 	}
@@ -2583,7 +2637,13 @@ func settle(e *Obj, m string, args []string) {
 			} else {
 				ge := err.(*gitErr)
 				why, fix := gitReason(ge.stderr), "run weft land --push again to push it"
-				if !netFlaky(ge) {
+				if regexp.MustCompile(`non-fast-forward|fetch first`).MatchString(ge.stderr) {
+					// Both mains have commits the other lacks (a pull request merged on GitHub while work
+					// landed here unpushed). Joining them is a judgement call, and the tempting way out, a
+					// force push, deletes the other side's work.
+					why = "the remote's " + m + " has commits this machine's " + m + " doesn't, and this machine's has commits the remote doesn't"
+					fix = "the two need joining once, which is the owner's call: tell them, and never force-push to get past this"
+				} else if !netFlaky(ge) {
 					fix = "fix that, then run weft land --push again"
 					if prePushHook() && !strings.Contains(ge.stderr, "! [") {
 						why, fix = "the repo's pre-push hook refused it; its output is below", "fix what the hook names, then run weft land --push again"
@@ -2733,6 +2793,15 @@ func main() {
 		cmd, rest := "", []string{}
 		if len(args) > 0 {
 			cmd, rest = args[0], args[1:]
+		}
+		// Nothing runs on arguments weft doesn't understand: asking for help must never land work.
+		if why := checkArgs(cmd, rest); why == "help" {
+			out(usage)
+			return
+		} else if why != "" {
+			fmt.Fprintln(os.Stderr, why+". Nothing was done. Run `weft` to see every command and its options.")
+			code = 2
+			return
 		}
 		switch cmd {
 		case "install":

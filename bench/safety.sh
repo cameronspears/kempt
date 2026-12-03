@@ -3,7 +3,9 @@
 #  - merges anything wrong it merged right before, on real commits of pinned public repos
 #    (scored against exact right answers, compared with bench/results/safety.json), or
 #  - lets a real incident happen again: the 2 Dec wipe-out (guard.sh), the 3 Dec 16-minute push
-#    hang (e2e-hang.sh), and "passes alone, breaks together" plus a landing rush (e2e-land.sh).
+#    hang (e2e-hang.sh), "passes alone, breaks together" plus a landing rush (e2e-land.sh), and
+#    the ways weft left agents stuck or surprised (e2e-stuck.sh: --help landing work, a main with
+#    rewritten history, a push both sides moved under, a paused process holding the queue).
 # Each real bug found from now on gets a replay here, or a pinned repo that shows it.
 # Usage: bench/safety.sh [workdir]    UPDATE=1 to rewrite the merge baseline after an improvement.
 #        REPOS=<dir> keeps the cloned repos between runs.
@@ -16,6 +18,8 @@ step() { # step <name> <command...>: quiet when it passes, the whole log when it
   local name=$1 s=$SECONDS; shift
   if "$@" > "$W/$name.log" 2>&1; then echo "ok    $name ($((SECONDS - s)) s)"; else echo "FAIL  $name"; sed 's/^/      /' "$W/$name.log"; fail=1; fi
 }
+# The stuck replay waits out a real 2-minute limit, so it runs alongside everything else.
+bash bench/e2e-stuck.sh "$W/stuck" > "$W/stuck.log" 2>&1 & STUCK=$!
 step "wipe-out replay (2 Dec)" bash bench/guard.sh "$W/guard"
 step "push-hang replay (3 Dec)" bash bench/e2e-hang.sh "$W/hang"
 step "breaks-together and landing rush" bash bench/e2e-land.sh "$W/land"
@@ -34,6 +38,7 @@ done <<'EOF'
 zustand https://github.com/pmndrs/zustand e76346b36c1e29e4de747996748fda3b22cda6d9
 swr https://github.com/vercel/swr 8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f
 EOF
+step "stuck and surprised replays (1-3 Dec)" sh -c "wait_for() { while kill -0 $STUCK 2>/dev/null; do sleep 1; done; }; wait_for; cat '$W/stuck.log'; ! grep -q '^WRONG' '$W/stuck.log' && grep -q '^ok    B left the queue' '$W/stuck.log'"
 if node bench/safety.mjs "$W/merge.out" > "$W/score.log" 2>&1; then cat "$W/score.log"; else cat "$W/score.log"; fail=1; fi
 
 echo "$([ $fail = 0 ] && echo 'safety net: all passed' || echo 'safety net: FAILED') in $((SECONDS - t0)) s"

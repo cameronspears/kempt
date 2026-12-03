@@ -61,6 +61,7 @@ weft is a git merge driver, so every `merge`, `rebase`, `pull` and `cherry-pick`
 - **It never guesses.** When two agents genuinely disagree, it stops and says where.
 - **It never second-guesses git.** If git can combine a file on its own, weft leaves git's result alone.
 - **It never puts unchecked work on main.**
+- **It never acts on what it didn't understand, and never stops without saying why.** An option it doesn't know is refused, not ignored; when it can't go on, it changes nothing and says what happened and who needs to act.
 - **It never locks you in.** It's plain git underneath, and `weft off` removes it.
 
 [How it works in detail](docs/how-it-works.md) covers every command and each step.

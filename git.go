@@ -56,9 +56,17 @@ func findGit() {
 type gitErr struct {
 	code           int
 	stdout, stderr string
+	what           string // the git command, for when git itself said nothing
 }
 
-func (e *gitErr) Error() string { return e.stderr }
+// Error: git's own message. When git failed without one (merge-base on two histories that share
+// nothing does), say which command failed: weft must never stop with nothing said.
+func (e *gitErr) Error() string {
+	if jsTrim(e.stderr) != "" || e.what == "" {
+		return e.stderr
+	}
+	return "weft stopped: `git " + e.what + "` failed without saying why (exit " + itoa(e.code) + "). Nothing was landed."
+}
 
 // runGit runs git in dir ("" = here): raw stdout, exit code, stderr.
 func runGit(dir string, args []string, env []string) (string, int, string, error) {
@@ -115,7 +123,7 @@ func gitNetOnce(limit time.Duration, args []string) (string, error) {
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	if err := cmd.Start(); err != nil {
-		return "", &gitErr{-1, "", err.Error()}
+		return "", &gitErr{-1, "", err.Error(), ""}
 	}
 	var timedOut atomic.Bool
 	t := time.AfterFunc(limit, func() { timedOut.Store(true); _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
@@ -123,13 +131,13 @@ func gitNetOnce(limit time.Duration, args []string) (string, error) {
 	t.Stop()
 	switch {
 	case timedOut.Load():
-		return "", &gitErr{codeTimedOut, o.String(), "timed out after " + itoa(int(limit.Seconds())) + " s with no answer from the remote"}
+		return "", &gitErr{codeTimedOut, o.String(), "timed out after " + itoa(int(limit.Seconds())) + " s with no answer from the remote", ""}
 	case err != nil:
 		code := -1
 		if x, ok := err.(*exec.ExitError); ok {
 			code = x.ExitCode()
 		}
-		return "", &gitErr{code, o.String(), e.String()}
+		return "", &gitErr{code, o.String(), e.String(), strings.Join(args, " ")}
 	}
 	return jsTrimEnd(o.String()), nil
 }
@@ -170,7 +178,7 @@ func gitIn(dir string, args []string, env []string) (string, error) {
 	raw, code, stderr, err := runGit(dir, args, env)
 	s := jsTrimEnd(raw)
 	if err != nil {
-		return s, &gitErr{code, raw, stderr}
+		return s, &gitErr{code, raw, stderr, strings.Join(args, " ")}
 	}
 	return s, nil
 }
