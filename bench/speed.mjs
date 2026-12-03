@@ -93,7 +93,7 @@ for (const cli of CLIS) {
   const sh = Array.from({ length: N }, (_, a) => `(cd "${join(W, `a${a}`)}" && ${launch(cli).map(x => `"${x}"`).join(' ')} land > land.out 2>&1) &`).join('\n') + '\nwait';
   execFileSync('sh', ['-c', sh], { env });
   const ms = Number(process.hrtime.bigint() - t) / 1e6;
-  const landed = Array.from({ length: N }, (_, a) => readFileSync(join(W, `a${a}`, 'land.out'), 'utf8')).filter(o => /"ok": true/.test(o)).length;
+  const landed = Array.from({ length: N }, (_, a) => readFileSync(join(W, `a${a}`, 'land.out'), 'utf8')).filter(o => /"ok": true|^landed /m.test(o)).length;
   (res[`land, ${N} agents at once ms`] ??= []).push(`${ms.toFixed(0)} (${landed}/${N} landed)`);
 }
 console.log(`${N} agents, ${big} (${base.split('\n').length} lines). ms: first run / best of the next ${R - 1}\n`);

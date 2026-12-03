@@ -77,31 +77,26 @@ func mainBranch(common string) string {
 func upstream(common string) string {
 	m := mainBranch(common)
 	o := "origin/" + m
-	os_ := tip(common, o)
-	if os_ == "" || os_ == tip(common, m) {
+	os_, ms := tip(common, o), tip(common, m)
+	if os_ == "" || os_ == ms || isAncestor(common, os_, ms) || !isAncestor(common, ms, os_) {
 		return m
 	}
-	// Which is ahead never changes for a given pair of commits: ask git once, remember it.
-	memo, k := openMemo(common), "up|"+os_+"|"+tip(common, m)
+	return o
+}
+
+// isAncestor: is commit a already in b's history? Never changes for the same two commits, so
+// git is asked once and the answer remembered. (A failed ask, such as a missing commit, isn't.)
+func isAncestor(common, a, b string) bool {
+	memo, k := openMemo(common), "anc|"+a+"|"+b
 	if v, ok := memo.get(k); ok {
-		if string(v) == `"o"` {
-			return o
-		}
-		return m
+		return string(v) == "true"
 	}
-	ans := m
-	if _, ok := TryGit("merge-base", "--is-ancestor", o, m); !ok {
-		if _, ok := TryGit("merge-base", "--is-ancestor", m, o); ok {
-			ans = o
-		}
+	_, code, _, _ := runGit("", []string{"merge-base", "--is-ancestor", a, b}, nil)
+	if code == 0 || code == 1 {
+		memo.set(k, code == 0)
+		memo.save()
 	}
-	if ans == o {
-		memo.set(k, "o")
-	} else {
-		memo.set(k, "m")
-	}
-	memo.save()
-	return ans
+	return code == 0
 }
 
 func self() string {
@@ -1159,7 +1154,7 @@ func sync_(args []string) {
 	}
 	before := headOf(r.gitDir, r.common).sha
 	upSha := tip(r.common, up)
-	if _, anc := TryGit("merge-base", "--is-ancestor", upSha, before); before == upSha || anc {
+	if before == upSha || isAncestor(r.common, upSha, before) {
 		out(obj("ok", true, "onTopOf", up, "note", "already up to date"))
 		return
 	}
@@ -2235,17 +2230,60 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
 		// With recent landings to protect, also what all their commits add and remove, in one call.
-		var calls [][]string
 		heads := []string{"log", "--no-merges"}
 		heads = append(heads, patchFlags...)
+		graph := []string{"rev-list", "--parents"}
 		for _, e := range entries {
-			calls = append(calls, []string{"merge-base", str(e, "head"), start}, []string{"rev-list", "--reverse", "--no-merges", str(e, "head"), "^" + start})
 			heads = append(heads, str(e, "head"))
+			graph = append(graph, str(e, "head"))
 		}
+		calls := [][]string{append(graph, "^"+start)}
 		if gd.on() {
 			calls = append(calls, append(heads, "^"+start))
 		}
-		pre := gitAll("", calls)
+		first := gitAll("", calls)
+		// pre: per entry, where it left main and its commits (oldest first), then the patches.
+		// For a branch that is a simple chain of commits, both come from the one graph above:
+		// walk back from its head to the first commit already on main. Anything else (a merge,
+		// a root commit) asks git, as before.
+		pre := make([]res, 2*len(entries), 2*len(entries)+1)
+		parent := map[string][]string{}
+		for _, l := range lines(first[0].out) {
+			f := strings.Fields(l)
+			parent[f[0]] = f[1:]
+		}
+		var ask [][]string
+		var askAt []int
+		for i, e := range entries {
+			h, chain, simple := str(e, "head"), []string{}, first[0].ok
+			for c := h; simple; {
+				ps, mine := parent[c]
+				if !mine {
+					pre[2*i] = res{c, true}
+					break
+				}
+				chain = append(chain, c)
+				simple = len(ps) == 1
+				if simple {
+					c = ps[0]
+				}
+			}
+			if simple {
+				for a, b := 0, len(chain)-1; a < b; a, b = a+1, b-1 {
+					chain[a], chain[b] = chain[b], chain[a]
+				}
+				pre[2*i+1] = res{strings.Join(chain, "\n"), true}
+				continue
+			}
+			ask = append(ask, []string{"merge-base", h, start}, []string{"rev-list", "--reverse", "--no-merges", h, "^" + start})
+			askAt = append(askAt, 2*i, 2*i+1)
+		}
+		for k, r := range gitAll("", ask) {
+			pre[askAt[k]] = r
+		}
+		if gd.on() {
+			pre = append(pre, first[1])
+		}
 		patchOf := map[string]*patch{}
 		if gd.on() && pre[len(pre)-1].ok {
 			for _, p := range parsePatches(pre[len(pre)-1].out) {
@@ -2259,7 +2297,76 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 		}
 		touchesDefsAll(".", pairs)
-		for i, e := range entries {
+		mineOf := func(commits []string) []*patch {
+			var mine []*patch
+			for _, c := range commits {
+				if p := patchOf[c]; p != nil {
+					mine = append(mine, p)
+				}
+			}
+			return mine
+		}
+		// Fast way: every entry's commits in one cherry-pick (one git process, not one per entry),
+		// then every entry's breaks-together check side by side. Each entry's commits still go on
+		// top of the entries before it, as one at a time would. From the first entry that needs
+		// anything else (a conflict, a problem, the guard), the rest go one at a time below.
+		from := 0
+		var all []string
+		allOk := len(entries) > 1
+		for i := range entries {
+			allOk = allOk && pre[2*i].ok && pre[2*i+1].ok
+			if allOk {
+				all = append(all, lines(pre[2*i+1].out)...)
+			}
+		}
+		if allOk && len(all) > 0 {
+			// Merges git does cleanly alone are weft's answer anyway (the driver tries git's line
+			// merge first), so this pass merges with git alone, one process per file instead of the
+			// driver's three. Anything git can't do stops it, and the one-at-a-time way below uses
+			// the full driver.
+			lineOnly := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
+			if _, err := gitIn("", append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
+				TryGit("cherry-pick", "--quit") // keep the commits picked before the one git couldn't do
+				Git("reset", "-q", "--hard")
+			}
+			// One new commit per pick, in order: entry i's commits end at its tip.
+			revs := lines(Git("rev-list", "--reverse", start+"..HEAD"))
+			saves, tips := make([]string, len(entries)+1), make([]string, len(entries))
+			cur, k, full := start, 0, 0
+			for i := range entries {
+				saves[i] = cur
+				if k += len(lines(pre[2*i+1].out)); k > len(revs) {
+					break
+				}
+				if k > 0 {
+					cur = revs[k-1]
+				}
+				tips[i], full = cur, i+1
+			}
+			saves[full] = cur
+			probs := make([][]problem, full)
+			each(full, func(i int) { probs[i] = breaksTogether(".", pre[2*i].out, str(entries[i], "head"), saves[i]) })
+			for i, e := range entries[:full] {
+				if len(probs[i]) > 0 {
+					break
+				}
+				commits := lines(pre[2*i+1].out)
+				var replaced []clobber
+				if gd.on() {
+					var refuse []clobber
+					if refuse, replaced = gd.check(str(e, "branch"), saves[i], tips[i], mineOf(commits)); len(refuse) > 0 {
+						break
+					}
+				}
+				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced})
+				from = i + 1
+			}
+			if from < len(entries) {
+				Git("reset", "-q", "--hard", saves[from])
+			}
+		}
+		for i := from; i < len(entries); i++ {
+			e := entries[i]
 			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
 				if pre[k].ok {
 					return pre[k].out
@@ -2311,14 +2418,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			var replaced []clobber
 			if gd.on() {
-				var mine []*patch
-				for _, c := range commits {
-					if p := patchOf[c]; p != nil {
-						mine = append(mine, p)
-					}
-				}
 				var refuse []clobber
-				refuse, replaced = gd.check(str(e, "branch"), save, HEAD(), mine)
+				refuse, replaced = gd.check(str(e, "branch"), save, HEAD(), mineOf(commits))
 				if len(refuse) > 0 {
 					Git("reset", "-q", "--hard", save)
 					why := refusal(refuse)
