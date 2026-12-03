@@ -161,6 +161,7 @@ const agentNote = "<!-- weft:start -->\n" + `# Git with several agents (weft)
 Several agents may work in this repo at once, each in its own worktree. weft handles that; keep using plain git for everything else.
 - Before starting work in a worktree, and before landing: ` + "`weft sync`" + `. If it's stuck, it names the function and what each side was doing: keep both intents.
 - To put finished work on main: ` + "`weft land`" + ` (` + "`--push`" + ` to push too). Don't merge or push to main by hand. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
+- ` + "`weft land`" + ` runs the project's checks once, on everyone's work combined, and says exactly which change failed and why. Quick checks while you work are fine; don't run the slow full checks yourself before landing.
 - If a hook says another agent is changing the same function, change something else if you can, keep the edit small, and land soon.
 - To rename a function, method, class, type or constant: ` + "`weft rename <old> <new>`" + `, not by hand. If it refuses, run the command it suggests.
 - ` + "`weft status`" + ` shows where you are and who else is touching what.
@@ -1264,9 +1265,10 @@ func diary() {
 }
 
 // ---------- checks: pass, or at least add no new errors ----------
-// runCheckCmd: "" and ok=true when the check passes; its output when it fails.
-func runCheckCmd(check string) (string, bool) {
+// runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
+func runCmdEnv(check string, env []string) (string, bool) {
 	cmd := exec.Command("sh", "-c", check)
+	cmd.Env = env
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	done := make(chan error, 1)
@@ -1410,9 +1412,20 @@ func rename(args []string) {
 		out(withOk("ok", true))
 		return
 	}
+	// Only the check's first step (usually the type check): the rest run once, for everyone, when
+	// this lands, so a rename doesn't run a slow test suite of its own.
+	steps := checkSteps(check)
+	later := ""
+	if len(steps) > 1 {
+		later = " (the other " + itoa(len(steps)-1) + " steps run when you land)"
+		if len(steps) == 2 {
+			later = " (the other step runs when you land)"
+		}
+	}
+	check = steps[0].cmd
 	baseline, haveBaseline := "", false // the project's errors before the rename, fetched only if the check fails
 	run := func() string {              // "" = passed
-		o, ok := runCheckCmd(check)
+		o, ok := steps[0].run()
 		if ok {
 			return ""
 		}
@@ -1426,7 +1439,7 @@ func rename(args []string) {
 					write(p, before[p])
 				}
 			}
-			baseline, _ = runCheckCmd(check)
+			baseline, _ = steps[0].run()
 			haveBaseline = true
 			for _, p := range order {
 				if now[p] != before[p] {
@@ -1499,9 +1512,9 @@ func rename(args []string) {
 		exit(1)
 	}
 	if baseline != "" {
-		summary.Set("check", "no new errors: "+check+" (it already failed before)")
+		summary.Set("check", "no new errors: "+check+" (it already failed before)"+later)
 	} else {
-		summary.Set("check", "passed: "+check)
+		summary.Set("check", "passed: "+check+later)
 	}
 	if guided > 0 {
 		summary.Set("fixedWithChecks", itoa(guided)+" spots adjusted where the type checker showed weft was wrong")
@@ -1660,8 +1673,8 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway))
-	until := time.Now().Add(10 * time.Minute)
-	for { // wait for my turn, unless a leader lands (or refuses) me first
+	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
+	for {                              // wait for my turn, unless a leader lands (or refuses) me first
 		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
 			settle(e, m, args)
 			return
@@ -1670,7 +1683,7 @@ func land(args []string) {
 			break
 		}
 		if time.Now().After(until) {
-			die("the landing queue has been busy for over 10 minutes; try again later")
+			die("the landing queue has been busy for over an hour; try again later")
 		}
 		time.Sleep(50 * time.Millisecond) // a file read: checking often costs nothing
 	}
@@ -1697,6 +1710,7 @@ func land(args []string) {
 	}
 	settle(qread(h.branch), m, args)
 }
+
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
 // but are still checking their work, so one batch and one run of the checks covers them all.
 // Group commit, as databases do it; with nobody else on the way it doesn't wait at all.
@@ -1738,33 +1752,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		check = autoCheck()
 	}
 	env := append(os.Environ(), "GIT_EDITOR=true")
-	baselines := map[string]string{} // main commit -> its check output ("" = passed)
-	type checkRes struct {
-		ok     bool
-		output string
-	}
-	runCheck := func(start string) checkRes {
-		if check == "" {
-			return checkRes{ok: true}
-		}
-		o, ok := runCheckCmd(check)
-		if ok {
-			return checkRes{ok: true}
-		}
-		if _, has := baselines[start]; !has {
-			here := HEAD()
-			Git("checkout", "-q", "--detach", start)
-			b, _ := runCheckCmd(check)
-			baselines[start] = b
-			Git("checkout", "-q", "--detach", here)
-		}
-		if bl := baselines[start]; bl != "" {
-			if fresh, ok := newErrors(bl, o); ok && len(fresh) == 0 {
-				return checkRes{ok: true}
-			}
-		}
-		return checkRes{false, jsTail(o, 3000)}
-	}
+	ck := newChecker(check, HEAD)
+	upTo := -1 // while hunting a culprit: the last step to run
 	type stacked struct {
 		start string
 		on    []onEntry
@@ -1853,57 +1842,100 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		}
 		Git("update-ref", "refs/heads/"+m, tipSha, before)
 	}
-	checkStep := "checks"
-	if check != "" {
-		checkStep = "checks: " + check
-	}
-	landed := func(r stacked, size int) {
+	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
 		moveMain(t, r.start)
+		cs := obj("step", "checks", "ok", true, "ran", checks)
+		if check == "" {
+			cs = obj("step", "checks", "ok", true, "note", `none set (git config weft.check "npm test")`)
+		}
 		for _, x := range r.on {
 			steps := []J{obj("step", "catch up with main", "ok", true)}
 			if len(x.carried) > 0 {
 				steps = append(steps, obj("step", "carry renames", "ok", true, "renames", x.carried))
 			}
-			steps = append(steps, obj("step", "breaks-together check", "ok", true))
-			cs := obj("step", checkStep, "ok", true)
-			if check == "" {
-				cs.Set("note", `none set (git config weft.check "npm test")`)
-			}
-			steps = append(steps, cs, obj("step", "move main", "ok", true, "main", t[:min(8, len(t))], "landedTogether", size))
+			steps = append(steps, obj("step", "breaks-together check", "ok", true), cs,
+				obj("step", "move main", "ok", true, "main", t[:min(8, len(t))], "landedTogether", size))
 			qwrite(x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps))
 		}
 	}
-	refuseCheck := func(e *Obj, output string) {
-		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks: "+check, "ok", false, "output", output)}, "next", "the combined code fails the checks: run weft sync, fix, commit, land again"))
+	refuseCheck := func(e *Obj, c checkResult) {
+		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run weft sync, fix, commit, land again"))
 	}
 	defer func() {
 		TryGit("cherry-pick", "--abort")
 		TryGit("reset", "-q", "--hard")
 		Git("checkout", "-q", myBranch)
 	}()
-	r := stack(batch)
-	if len(r.on) == 0 {
-		return
+	entries := func(on []onEntry) []*Obj {
+		var es []*Obj
+		for _, x := range on {
+			es = append(es, x.e)
+		}
+		return es
 	}
-	c := runCheck(r.start)
-	switch {
-	case c.ok:
-		landed(r, len(r.on))
-	case len(r.on) == 1:
-		refuseCheck(r.on[0].e, c.output)
-	default: // the batch failed: find the culprit by landing one at a time
-		for _, one := range r.on {
-			r1 := stack([]*Obj{one.e})
-			if len(r1.on) == 0 {
-				continue
+	// culprits: which of these changes, stacked on main plus `good`, fail step `upTo`? Halve and
+	// test (adaptive group testing), running only the steps up to the one that failed, so a
+	// broken change costs a few type checks instead of a slow full check per change.
+	var culprits func(good, these []*Obj, known bool) (pass []*Obj, bad map[*Obj]checkResult)
+	culprits = func(good, these []*Obj, known bool) ([]*Obj, map[*Obj]checkResult) {
+		bad := map[*Obj]checkResult{}
+		if !known {
+			r := stack(append(append([]*Obj{}, good...), these...))
+			on := map[*Obj]bool{}
+			for _, x := range r.on {
+				on[x.e] = true
 			}
-			if c1 := runCheck(r1.start); c1.ok {
-				landed(r1, 1)
-			} else {
-				refuseCheck(one.e, c1.output)
+			var kept []*Obj // stacking can refuse a change; it then drops out here
+			for _, e := range these {
+				if on[e] {
+					kept = append(kept, e)
+				}
+			}
+			these = kept
+			if len(these) == 0 {
+				return nil, bad
+			}
+			c := ck.runUpTo(r.start, upTo)
+			if c.ok {
+				return these, bad
+			}
+			if len(these) == 1 {
+				bad[these[0]] = c
+				return nil, bad
 			}
 		}
+		h := len(these) / 2
+		p1, b1 := culprits(good, these[:h], false)
+		p2, b2 := culprits(append(append([]*Obj{}, good...), p1...), these[h:], false)
+		for k, v := range b2 {
+			b1[k] = v
+		}
+		return append(p1, p2...), b1
+	}
+	r := stack(batch)
+	for len(r.on) > 0 {
+		c := ck.runUpTo(r.start, -1)
+		if c.ok {
+			landed(r, len(r.on), c.steps)
+			return
+		}
+		if len(r.on) == 1 {
+			refuseCheck(r.on[0].e, c)
+			return
+		}
+		upTo = c.failed
+		pass, bad := culprits(nil, entries(r.on), true)
+		if len(bad) == 0 { // together they fail, yet no change is to blame: a flaky check?
+			for _, x := range r.on {
+				refuseCheck(x.e, c)
+			}
+			return
+		}
+		for e, br := range bad {
+			refuseCheck(e, br)
+		}
+		r = stack(pass)
 	}
 }
 
@@ -1974,9 +2006,10 @@ const usage = `usage: weft <command>
   status    where am I, and which other agents are editing the same functions
   sync      catch up with main; if stuck, says exactly which functions clash
   commit    weft commit -m "msg" [files]  (also catches changes made by commit hooks)
-  land      put my branch on main, together with everyone else waiting (one check for the batch),
-            checked for 'breaks together' and by the project's checks
-            (git config weft.check "npm test"); --push to push main after
+  land      put my branch on main, together with everyone else waiting, checked for 'breaks
+            together' and by the project's checks (git config weft.check "npm test"): run once
+            per batch, never twice on the same code; a failing change is found with the fast
+            step that failed. --push to push main after
   rename    weft rename <old> <new>: rename a function, method, class, type or constant everywhere it's
             used (only real code: not strings, comments or same-named fields of other objects);
             runs the checks and undoes everything if they fail. --dry-run to preview

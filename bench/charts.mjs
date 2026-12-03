@@ -204,6 +204,37 @@ if (existsSync(R('landing.json'))) {
     stamp: stampOf('landing.json'), desc: `Seconds until all are on main: ${d.map(x => `${x.n} agents: one at a time ${x.single} s, weft batches ${x.batch} s`).join('; ')}.` }));
 }
 
+// ---- 3b: checks run once (no AI, then real agents) ----
+if (existsSync(R('checks.json'))) {
+  const d = JSON.parse(readFileSync(R('checks.json'), 'utf8'));
+  const get = (w, b) => d.find(x => x.weft === w && x.result.broken === b).result, slow = r => r.stepRuns.sim?.runs ?? 0;
+  const [gb, gn, bb, bn] = [get('before', 0), get('now', 0), get('before', 1), get('now', 1)];
+  Object.assign(N, { 'checks.n': bb.n, 'checks.sim': bb.simSeconds, 'checks.brokenBefore': Math.round(bb.seconds), 'checks.brokenNow': Math.round(bn.seconds),
+    'checks.brokenTimes': (bb.seconds / bn.seconds).toFixed(1), 'checks.slowBefore': slow(bb), 'checks.slowNow': slow(bn),
+    'checks.stamp': stampOf('checks.json').replace('Measured ', 'measured ') });
+  const row = (label, b, n) => `| ${label} | ${Math.round(b.seconds)} s → ${Math.round(n.seconds)} s | ${slow(b)} → ${slow(n)} | ${b.stepRuns.typecheck?.runs ?? 0} → ${n.stepRuns.typecheck?.runs ?? 0} | ${b.landed} → ${n.landed} of ${b.n} |`;
+  N['table:checks'] = '| Branches landing at once | Time (before → now) | Slow step runs | Type check runs | Landed |\n|---|---|---|---|---|\n' +
+    row('all good', gb, gn) + '\n' + row('one with a type error', bb, bn);
+}
+if (existsSync(R('real-check.json'))) {
+  const s = JSON.parse(readFileSync(R('real-check.json'), 'utf8')).seconds;
+  Object.assign(N, { 'checks.realMin': Math.min(...s), 'checks.realMax': Math.max(...s), 'checks.realRuns': s.length });
+}
+if (existsSync(R('checks-live.jsonl'))) {
+  const all = readFileSync(R('checks-live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded);
+  const arm = once => all.filter(r => !!r.once === once), sum = (rs, f) => rs.reduce((a, r) => a + f(r), 0);
+  const checkSecs = r => Object.values(r.stepRuns).reduce((a, s) => a + s.seconds, 0), slowRuns = r => r.stepRuns.sim?.runs ?? 0;
+  const [b, n] = [arm(false), arm(true)], localDay = r => new Date(r.at).toLocaleDateString('sv');
+  if (b.length && n.length) Object.assign(N, { 'checksLive.agents': b[0].agents, 'checksLive.rounds': Math.min(b.length, n.length), 'checksLive.sim': b[0].simSeconds,
+    'checksLive.slowBefore': sum(b, slowRuns), 'checksLive.slowNow': sum(n, slowRuns), 'checksLive.slowTimes': (sum(b, slowRuns) / sum(n, slowRuns)).toFixed(1),
+    'checksLive.minBefore': Math.round(sum(b, checkSecs) / 60), 'checksLive.minNow': Math.round(sum(n, checkSecs) / 60),
+    'checksLive.costBefore': sum(b, r => r.costUsd).toFixed(2), 'checksLive.costNow': sum(n, r => r.costUsd).toFixed(2),
+    'checksLive.landed': all.every(r => r.tasksOnMain === `${r.agents} of ${r.agents}` && r.mainCheck === 'pass') ? 'every task in every round, with the check passing' : 'not every task in every round',
+    'checksLive.stamp': `measured ${[...new Set(all.map(r => day(localDay(r))))].join(', ')} · weft ${[...new Set(all.map(r => r.weft))].join(', ')}`,
+    'table:checksLive': '| Round | weft | Last agent started | Time | Slow step runs | Checking time | Cost |\n|---|---|---|---:|---:|---:|---:|\n' +
+      all.map(r => `| ${r.round} | ${r.once ? 'now' : 'before'} | ${r.startedWithin} s after the first | ${r.seconds} s | ${slowRuns(r)} | ${Math.round(checkSecs(r) / 60)} min | $${r.costUsd.toFixed(2)} |`).join('\n') });
+}
+
 // ---- 4: merge correctness ----
 if (existsSync(R('merge.json'))) {
   const d = JSON.parse(readFileSync(R('merge.json'), 'utf8'));

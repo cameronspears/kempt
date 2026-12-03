@@ -1,0 +1,6 @@
+[
+ { "weft": "before", "result": {"n":12,"broken":0,"simSeconds":175,"seconds":356.5,"landed":12,"changesOnMain":12,"stepRuns":{"typecheck":{"runs":2,"seconds":1.6},"sim":{"runs":2,"seconds":350.2}}} },
+ { "weft": "now", "result": {"n":12,"broken":0,"simSeconds":175,"seconds":356.6,"landed":12,"changesOnMain":12,"stepRuns":{"typecheck":{"runs":2,"seconds":1.6},"sim":{"runs":2,"seconds":350.2}}} },
+ { "weft": "before", "result": {"n":12,"broken":1,"simSeconds":175,"seconds":1272.4,"landed":7,"changesOnMain":11,"stepRuns":{"typecheck":{"runs":9,"seconds":21.8},"sim":{"runs":7,"seconds":1228.6}}} },
+ { "weft": "now", "result": {"n":12,"broken":1,"simSeconds":175,"seconds":444.2,"landed":11,"changesOnMain":11,"stepRuns":{"typecheck":{"runs":9,"seconds":33.3},"sim":{"runs":2,"seconds":350.3}}} }
+]

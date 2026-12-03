@@ -24,7 +24,9 @@ The usual way to run agents in parallel is to give each one its own copy of the 
 
 **Check: "passes alone, breaks together".** Before main moves, weft compares what main changed with what your branch changed: a removed or renamed name your new code still uses, a changed signature you call, a function main deleted that you edited. An exact rename meeting the other side's new code is carried over automatically. Anything else is refused with a plain explanation. Then your own checks run on the combined code (`git config weft.check "npm test"`, or your `check`, `typecheck` or `lint` script). If main already fails that check, the bar is "no new errors".
 
-**Land: in batches.** Every agent says it's coming as soon as it runs `weft land`. Whoever holds the lock waits for those on their way (at most 2 seconds), then lands everyone waiting: stacks each branch, runs the checks once, and moves main once (only if nobody moved it meanwhile). A failing batch falls back to one at a time, so one bad change can't block the rest.
+**Land: in batches.** Every agent says it's coming as soon as it runs `weft land`. Whoever holds the lock waits for those on their way (at most 2 seconds), then lands everyone waiting: stacks each branch, runs the checks once, and moves main once (only if nobody moved it meanwhile).
+
+**Checks: once, and never twice on the same code.** Agents don't need to run the slow checks before landing: `land` runs them once for the whole batch and tells each agent exactly what failed. A check written as `a && b && c` (directly, or as an npm script) runs as separate steps, in your order, stopping at the first failure. weft remembers every step that passed on an exact tree of files, so the same code is never checked twice; main's own code is the usual repeat. When a batch fails, weft finds the bad change by splitting the batch in half and testing each half, the way [bors](https://bors.tech) and [Trunk](https://docs.trunk.io/merge-queue/batching) do, but it runs only the steps up to the one that failed. That is often a type check of a second or two. The slow steps then run once more, for the batch that lands. One broken change costs a few type checks instead of a full check per change.
 
 **Rename: only real uses.** `weft rename` works out what a name is (a method of one class, or a top-level function, class, type or constant) and changes only real uses of it: not strings, comments, JSX text, or a same-named field on another object. It follows imports, re-exports, path aliases and whole-module imports. When unsure it refuses and suggests the exact command. Afterwards it runs your check. Where the type checker points at a spot weft got wrong, it fixes that spot and checks again; otherwise every file goes back exactly as it was.
 
@@ -47,7 +49,7 @@ weft is a compiled Go program and starts in a few milliseconds, which matters fo
 | `weft install` / `weft off` | Turn weft on or off for every repo on this machine (git, Claude Code hook, agent notes) |
 | `weft status` | Where am I, and which other worktrees are changing the **same functions** |
 | `weft sync` | Catch up with main; carries renames; if truly stuck, names the function and what each side was doing |
-| `weft land [--push]` | Put my branch on main through the local merge queue: batch everyone waiting, check once, move main |
+| `weft land [--push]` | Put my branch on main through the local merge queue: batch everyone waiting, check once (never twice on the same code), move main |
 | `weft rename <old> <new>` | Rename a function, method, class, type or constant everywhere it's used, and nothing else; checked, all or nothing |
 | `weft commit -m "…" [files]` | Commit, and fold in changes a pre-commit hook made after staging |
 | `weft notes` | Print the agent instructions, for `AGENTS.md` |

@@ -1,0 +1,1 @@
+{ "command": "npm run check", "repo": "ground-rules", "seconds": [91, 306, 97], "note": "wall time of the full check on this 16 GB laptop; the first two were measured on 2 December with 3 to 4 GB free, the third at 21:35 that evening (from the log file's first and last write)" }

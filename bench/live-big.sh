@@ -9,7 +9,9 @@
 # placeAt/danger0 methods, TENETS.md, CLAUDE.md, README.md). Rewrite T=( ) for your own repo.
 set -u
 W=$1; ARM=$2; SRC=$3; MODEL=${4:-sonnet}; BUDGET=${5:-0.8}
-WEFT_CLI="$HOME/.local/share/weft/weft"
+WEFT_CLI="${WEFT_CLI:-$HOME/.local/share/weft/weft}"
+# SIM_S=n: a slow check shaped like a real one (type check, then an n-second simulation stood in for
+# by sleep), every step logged. ONCE=1: weft agents are told land runs the check (not to run it first).
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
 [ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ] || [ "$ARM" = mergiraf ] || [ "$ARM" = weave ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
@@ -23,9 +25,17 @@ export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/x
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n' > "$GIT_CONFIG_GLOBAL"
 [ "$ARM" != weft ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
 git clone -q --no-hardlinks "$SRC" main && cd main && git checkout -q -B main && git remote remove origin
-CHECK="node_modules/.bin/tsc --noEmit"
+CHECK="node_modules/.bin/tsc --noEmit"; WEFT_CHECK=$CHECK; CHECK_NOTE="it must pass before you land; it takes about a second"; SLOW=""
+if [ -n "${SIM_S:-}" ]; then # the step logger, and the check agents run (the same two steps)
+  printf '#!/bin/bash\nn=$1; shift; s=$(date +%%s); "$@"; c=$?; echo "$n $(( $(date +%%s) - s )) $c" >> "%s/steps.log"; exit $c\n' "$W" > "$W/step"
+  printf '#!/bin/bash\n"%s/step" typecheck node_modules/.bin/tsc --noEmit && "%s/step" sim sleep %s\n' "$W" "$W" "$SIM_S" > "$W/check"
+  chmod +x "$W/step" "$W/check"; : > "$W/steps.log"
+  CHECK="$W/check"; WEFT_CHECK="$W/step typecheck node_modules/.bin/tsc --noEmit && $W/step sim sleep $SIM_S"
+  CHECK_NOTE="it must pass before you land; it takes about $((SIM_S + 2)) seconds"
+  SLOW="Commands here can take several minutes: give every Bash call a timeout of 600000 ms."
+fi
 ln -s "$SRC/node_modules" node_modules; echo node_modules >> .git/info/exclude  # never commit the shared packages link
-if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "$CHECK"; fi
+if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "$WEFT_CHECK"; fi
 if [ "$ARM" = mergiraf ]; then # per mergiraf.org/usage: driver in git config, file types in attributes
   git config merge.mergiraf.name mergiraf
   git config merge.mergiraf.driver 'mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P -l %L'
@@ -143,7 +153,10 @@ If it refuses, do what it says (fix, commit) and run it again until it accepts a
   SETTINGS='{}'
 elif [ "$ARM" = weft ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weft land
-If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true.
+"
+  [ -n "${ONCE:-}" ] && LAND="When the task is done, commit your work, then run: weft land   (it runs the check once, on everyone's work combined, and tells you exactly what failed; don't run the check yourself first)
+"; [ -n "${ONCE:-}" ] && CHECK_NOTE="weft land runs it for you"
+  LAND="${LAND}If it refuses, do what it says (fix, commit) and run 'weft land' again until it reports ok: true.
 To rename a function, method, class or constant everywhere, use: weft rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
   SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
@@ -163,16 +176,18 @@ start=$(date +%s)
 for ((i = 0; i < N; i++)); do
   ( cd "../agent-$i" && claude -p "You are one of $N agents working on this repo at the same time, each in its own git worktree. Your folder is this one; main is checked out in ../main.
 Your task: ${T[$i]}
-The check is: $CHECK   (it must pass before you land; it takes about a second)
+The check is: $CHECK   ($CHECK_NOTE)
+$SLOW
 ${LAND//BRANCH/agent-$i}
 Keep the change minimal. Work only in this folder (and use git -C ../main only as told). Use only the tools the instructions above mention (no 'weft' tool unless they say so). Don't ask questions; finish the task." \
     --model "$MODEL" --output-format json --max-budget-usd "$BUDGET" --setting-sources project,local --settings "$SETTINGS" \
     --permission-mode acceptEdits --no-session-persistence --add-dir "$W/main" \
-    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash(weft *)" "Bash(weft:*)" "Bash(weave *)" "Bash(weave:*)" "Bash(mergiraf *)" "Bash(mergiraf:*)" \
+    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash($CHECK)" "Bash($CHECK *)" "Bash(weft *)" "Bash(weft:*)" "Bash(weave *)" "Bash(weave:*)" "Bash(mergiraf *)" "Bash(mergiraf:*)" \
     > "../result-$i.json" 2> "../stderr-$i.txt" ) &
 done
 wait
 secs=$(( $(date +%s) - start ))
+[ -f "$W/steps.log" ] && cp "$W/steps.log" "$W/steps-run.log" # before the final check adds to it
 
 cd "$W/main" || exit 1; if [ "$ARM" = weave ]; then git fetch -q origin && git checkout -q -f origin/main; else git checkout -q -f main; fi
 check=$($CHECK >/dev/null 2>&1 && echo pass || echo FAIL)
@@ -182,4 +197,5 @@ node -e "
 const fs=require('fs'); let cost=0, turns=0, ok=0, errs=[], worst=0;
 for (let i=0;i<$N;i++){ try{ const r=JSON.parse(fs.readFileSync('$W/result-'+i+'.json','utf8')); cost+=r.total_cost_usd||0; turns+=r.num_turns||0; worst=Math.max(worst,r.num_turns||0); if(!r.is_error) ok++; else errs.push(i+':'+(r.subtype||'error')); }catch(e){ errs.push(i+':no result'); } }
 const per=[]; for (let i=0;i<$N;i++){ try{ const r=JSON.parse(fs.readFileSync('$W/result-'+i+'.json','utf8')); per.push({ i, turns:r.num_turns, cost:+(r.total_cost_usd||0).toFixed(3), ms:r.duration_ms, said:String(r.result||'').replace(/\\s+/g,' ').slice(0,280) }); }catch(e){ per.push({ i, error:true }); } }
-console.log(JSON.stringify({ arm:'$ARM', agents:$N, per, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of $N', missing:'$missing'.trim(), agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"
+let steps={}; try{ for (const l of fs.readFileSync('$W/steps-run.log','utf8').trim().split('\\n').filter(Boolean)){ const [n,s]=l.split(' '); steps[n]=steps[n]||{runs:0,seconds:0}; steps[n].runs++; steps[n].seconds+=+s; } }catch(e){}
+console.log(JSON.stringify({ arm:'$ARM', once:'${ONCE:-}', simSeconds:'${SIM_S:-}', stepRuns:steps, agents:$N, per, model:'$MODEL', seconds:$secs, mainCheck:'$check', tasksOnMain:'$done_ of $N', missing:'$missing'.trim(), agentsFinished:ok, costUsd:+cost.toFixed(2), turns, worstAgentTurns:worst, errs }));"
