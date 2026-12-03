@@ -2344,6 +2344,11 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				tips[i], full = cur, i+1
 			}
 			saves[full] = cur
+			var mainSide [][2]string // each entry's breaks-together check asks what main changed under it
+			for i := 0; i < full; i++ {
+				mainSide = append(mainSide, [2]string{pre[2*i].out, saves[i]})
+			}
+			touchesDefsAll(".", mainSide)
 			probs := make([][]problem, full)
 			each(full, func(i int) { probs[i] = breaksTogether(".", pre[2*i].out, str(entries[i], "head"), saves[i]) })
 			for i, e := range entries[:full] {

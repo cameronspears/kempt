@@ -6,6 +6,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -342,15 +343,55 @@ func touchesDefs(repo, a, b string) bool {
 	return touchesIn(s)
 }
 
-// touchesDefsAll: answer touchesDefs for many pairs of commits at once, side by side.
+// touchesDefsAll: answer touchesDefs for many pairs of commits at once, in one git process
+// (diff-tree --stdin reads "commit parent" lines and answers each in turn; --always gives every
+// line its header, even with no diff). Without rename detection a renamed file shows all its old
+// lines as removed: a superset of what git diff shows, and touchesDefs only decides whether to
+// look closer. With the diff algorithm git diff would use. If anything doesn't add up, it asks
+// pair by pair as before.
 var touched = map[string]bool{}
 
 func touchesDefsAll(repo string, pairs [][2]string) {
+	if len(pairs) == 0 {
+		return
+	}
+	var in strings.Builder
+	for _, p := range pairs {
+		in.WriteString(p[1] + " " + p[0] + "\n")
+	}
+	args := []string{"-C", repo, "diff-tree", "--stdin", "--always", "-p", "-U0", "--no-color"}
+	if alg, ok := sgit(repo, "config", "diff.algorithm"); ok && strings.TrimSpace(alg) != "" {
+		args = append(args, "--diff-algorithm="+strings.TrimSpace(alg))
+	}
+	cmd := exec.Command(gitBin(), append(append(args, "--"), codePats...)...)
+	cmd.Stdin = strings.NewReader(in.String())
+	out, err := cmd.Output()
+	var parts []string // each pair's diff, in order
+	if err == nil {
+		var cur *strings.Builder
+		for _, l := range strings.SplitAfter(string(out), "\n") {
+			if t := strings.TrimSuffix(l, "\n"); (len(t) == 40 || len(t) == 64) && isHex(t) { // a header: diff lines never are bare ids
+				parts = append(parts, "")
+				cur = &strings.Builder{}
+				continue
+			}
+			if cur != nil {
+				cur.WriteString(l)
+				parts[len(parts)-1] = cur.String()
+			}
+		}
+	}
 	got := make([]bool, len(pairs))
-	each(len(pairs), func(i int) {
-		s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", pairs[i][0], pairs[i][1], "--"}, codePats...)...)
-		got[i] = touchesIn(s)
-	})
+	if len(parts) == len(pairs) {
+		for i := range pairs {
+			got[i] = touchesIn(parts[i])
+		}
+	} else {
+		each(len(pairs), func(i int) {
+			s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", pairs[i][0], pairs[i][1], "--"}, codePats...)...)
+			got[i] = touchesIn(s)
+		})
+	}
 	for i, p := range pairs {
 		touched[repo+"\x00"+p[0]+"\x00"+p[1]] = got[i]
 	}
