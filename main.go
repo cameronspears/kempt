@@ -1120,24 +1120,30 @@ func sync_(args []string) {
 	cfg, _ := read(filepath.Join(r.common, "config"))
 	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
 	// fetch every 30 seconds serves every agent on this machine (a fetch from GitHub takes ~0.4 s).
-	first := []string{"--version"}
+	// A fetch that fails or stalls costs at most 30 s and isn't fatal: sync goes on with what's here.
 	stamp := filepath.Join(r.common, "weft-fetched")
 	fetch := regexp.MustCompile(`(?m)^\s*\[remote\s`).MatchString(cfg) && nowMs()-mtimeMs(stamp) > 30e3
-	if fetch {
-		first = []string{"fetch", "-q"}
-	}
 	p := startProgress("sync", "fetching from the remote")
 	defer p.end()
-	rs := gitAll("", [][]string{first, {"status", "--porcelain", "--untracked-files=no"}}) // both at once
-	if fetch && rs[0].ok {
-		_ = os.WriteFile(stamp, nil, 0o644)
+	fetched := make(chan bool, 1)
+	if fetch {
+		go func() { // at the same time as the status check
+			_, err := gitNetOnce(30*time.Second, []string{"fetch", "-q"})
+			fetched <- err == nil
+		}()
+	} else {
+		fetched <- false
 	}
-	if !rs[1].ok {
+	status, err := gitIn("", []string{"status", "--porcelain", "--untracked-files=no"}, nil)
+	if err != nil {
 		die("git status failed here")
 	}
-	if rs[1].out != "" {
+	if <-fetched {
+		_ = os.WriteFile(stamp, nil, 0o644)
+	}
+	if status != "" {
 		var fs []string
-		for _, l := range lines(rs[1].out) {
+		for _, l := range lines(status) {
 			if len(l) > 3 {
 				fs = append(fs, l[3:])
 			}
@@ -2148,8 +2154,18 @@ func land(args []string) {
 		}
 		time.Sleep(50 * time.Millisecond) // a file read: checking often costs nothing
 	}
-	defer os.Remove(lockFile)
+	// Hand the lock on before settling: settling may push, and a push can wait on the network for
+	// minutes. Main has already moved here, so nobody needs to wait for it.
+	held := true
+	unlock := func() {
+		if held {
+			held = false
+			_ = os.Remove(lockFile)
+		}
+	}
+	defer unlock()
 	if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
+		unlock()
 		settle(e, m, args)
 		return
 	}
@@ -2169,6 +2185,7 @@ func land(args []string) {
 		sortStable(batch, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
 		leadBatch(batch, m, h.branch)
 	}
+	unlock()
 	settle(qread(h.branch), m, args)
 }
 
@@ -2587,16 +2604,32 @@ func settle(e *Obj, m string, args []string) {
 		summary, details = landNews(e, m)
 		TryGit("reset", "-q", "--keep", m) // my work is on main now
 		if contains(args, "--push") {
-			if _, err := gitIn("", []string{"push", "-q", "origin", m}, nil); err == nil {
+			code = 0
+			limit := 90 * time.Second
+			if prePushHook() {
+				limit = 10 * time.Minute // the hook may be a build
+			}
+			if _, err := gitNet(limit, "push", "-q", "origin", m); err == nil {
 				steps = append(steps, obj("step", "push", "ok", true))
 				summary += ", pushed"
 			} else {
-				steps = append(steps, obj("step", "push", "ok", false, "output", jsTail(err.(*gitErr).stderr, 1000)))
-				summary += ", but the push failed: " + jsTrim(jsTail(err.(*gitErr).stderr, 300))
+				ge := err.(*gitErr)
+				why, fix := gitReason(ge.stderr), "run weft land --push again to push it"
+				if !netFlaky(ge) {
+					fix = "fix that, then run weft land --push again"
+					if prePushHook() && !strings.Contains(ge.stderr, "! [") {
+						why, fix = "the repo's pre-push hook refused it; its output is below", "fix what the hook names, then run weft land --push again"
+						details = append(details, strings.Split(jsTrim(jsTail(ge.stderr, 1500)), "\n")...)
+					}
+				}
+				steps = append(steps, obj("step", "push", "ok", false, "why", why, "output", jsTail(ge.stderr, 1000)))
+				summary = strings.Replace(summary, "landed", "landed here", 1) + ", but the push failed (" + why + "). Your work is safe on this machine's main; " + fix
+				code = 1 // agents read the exit code: a push that didn't happen isn't a success
 			}
 			report.Set("steps", steps)
+		} else {
+			code = 0
 		}
-		code = 0
 	} else {
 		summary = "not landed"
 		for _, st := range steps {

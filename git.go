@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -77,6 +78,91 @@ func runGit(dir string, args []string, env []string) (string, int, string, error
 		}
 	}
 	return out.String(), code, errb.String(), err
+}
+
+// gitNet runs a git command that talks to a remote (push, fetch). git has no network timeout of
+// its own, so a dropped connection can hang it forever: on 3 Dec 2026 a push sat 16 minutes on a
+// closed socket while every other agent waited. Here a stalled transfer ends in 15 s (curl's
+// low-speed limit; SSH keepalives), git never stops to ask for a password nobody will type, and
+// anything still running at `limit` is killed with its helpers. A stall or a dropped connection
+// is tried once more; a hang that ran the whole limit isn't. Borrowed from GitLab's advice for
+// stalled pushes (http.lowSpeedLimit/Time).
+func gitNet(limit time.Duration, args ...string) (string, error) {
+	var out string
+	var err error
+	for try := 0; try < 2; try++ {
+		out, err = gitNetOnce(limit, args)
+		if err == nil || err.(*gitErr).code == codeTimedOut || !netFlaky(err.(*gitErr)) {
+			break // a hang that lasted the whole limit won't clear in a second try
+		}
+	}
+	return out, err
+}
+
+var netFlakyRe = regexp.MustCompile(`(?i)timed out|unable to access|could not resolve|connection (reset|refused|closed)|early EOF|RPC failed|operation too slow|remote end hung up|broken pipe`)
+
+func netFlaky(e *gitErr) bool { return e.code == codeTimedOut || netFlakyRe.MatchString(e.stderr) }
+
+const codeTimedOut = -2
+
+func gitNetOnce(limit time.Duration, args []string) (string, error) {
+	cmd := exec.Command(gitBin(), append([]string{"-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if own, _ := TryGit("config", "--get", "core.sshCommand"); os.Getenv("GIT_SSH_COMMAND") == "" && own == "" {
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o BatchMode=yes")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so the kill reaches git-remote-https and ssh too
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	if err := cmd.Start(); err != nil {
+		return "", &gitErr{-1, "", err.Error()}
+	}
+	var timedOut atomic.Bool
+	t := time.AfterFunc(limit, func() { timedOut.Store(true); _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	err := cmd.Wait()
+	t.Stop()
+	switch {
+	case timedOut.Load():
+		return "", &gitErr{codeTimedOut, o.String(), "timed out after " + itoa(int(limit.Seconds())) + " s with no answer from the remote"}
+	case err != nil:
+		code := -1
+		if x, ok := err.(*exec.ExitError); ok {
+			code = x.ExitCode()
+		}
+		return "", &gitErr{code, o.String(), e.String()}
+	}
+	return jsTrimEnd(o.String()), nil
+}
+
+// gitReason: git's own reason out of a failed command's output, not whatever a hook printed
+// before it (a push once reported 40 lines of a build tool's warnings as its error).
+func gitReason(stderr string) string {
+	var keep []string
+	for _, l := range lines(stderr) {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "error:") || strings.HasPrefix(t, "fatal:") || strings.HasPrefix(t, "! [") || strings.HasPrefix(t, "timed out") {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) == 0 {
+		ls := lines(strings.TrimSpace(stderr))
+		if len(ls) == 0 {
+			return "no message from git"
+		}
+		keep = ls[len(ls)-1:]
+	}
+	return jsTrim(strings.Join(keep, "; "))
+}
+
+// prePushHook: the repo has a pre-push hook. It runs inside git push and may rightly take
+// minutes (a build), so a push with one gets a longer limit.
+func prePushHook() bool {
+	p, _ := TryGit("rev-parse", "--git-path", "hooks/pre-push")
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && st.Mode()&0o111 != 0
 }
 
 // gitIn: git's output without trailing whitespace; an error carries the exit code and output.
