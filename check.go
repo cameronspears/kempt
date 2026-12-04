@@ -170,6 +170,15 @@ type checker struct {
 	passes    *passBook
 	baselines map[string]string // "<main commit> <step key>" → that step's output there ("" = passed)
 	head      func() string
+	ran       bool // a step has run in this folder, and may have changed files in it
+}
+
+// discard: a checkout made with -f once a step has run, dropping what the checks changed.
+func (c *checker) discard(args ...string) []string {
+	if c.ran {
+		return append([]string{args[0], "-f"}, args[1:]...)
+	}
+	return args
 }
 
 type checkResult struct {
@@ -203,6 +212,7 @@ func (c *checker) runUpTo(start string, last int) checkResult {
 			continue
 		}
 		t := time.Now()
+		c.ran = true
 		o, ok := s.run()
 		secs := float64(time.Since(t).Milliseconds()/100) / 10
 		if !ok && c.addsNothing(start, s, o) {
@@ -227,14 +237,14 @@ func (c *checker) addsNothing(start string, s checkStep, o string) bool {
 		startTree := Git("rev-parse", start+"^{tree}")
 		if !c.passes.has(startTree, s) {
 			here := c.head()
-			Git("checkout", "-q", "--detach", start)
+			Git(c.discard("checkout", "-q", "--detach", start)...)
 			b, ok := s.run()
 			if ok {
 				c.passes.add(startTree, s)
 				b = ""
 			}
 			bl = b
-			Git("checkout", "-q", "--detach", here)
+			Git(c.discard("checkout", "-q", "--detach", here)...)
 		}
 		c.baselines[k] = bl
 	}

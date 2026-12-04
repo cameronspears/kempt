@@ -2369,10 +2369,33 @@ func land(args []string) {
 			break
 		}
 		sortStable(batch, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
-		leadBatch(batch, m, h.branch)
+		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
+			// My own landing is settled: a later batch going wrong must not end this run with
+			// its error, as if mine had failed. Its agents are still waiting and land themselves.
+			if !leadLater(batch, m, h.branch) {
+				break
+			}
+		} else if !leadBatch(batch, m, h.branch) {
+			break
+		}
 	}
 	unlock()
 	settle(qread(h.branch), m, args)
+}
+
+// leadLater: lead a batch after my own landing is settled. false if it stopped with an error,
+// which is then said as being about their batch, not mine.
+func leadLater(batch []*Obj, m, myBranch string) (ok bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, quiet := x.(exitCode); !quiet {
+				fmt.Fprintln(os.Stderr, x)
+			}
+			fmt.Fprintln(os.Stderr, "weft land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
+			ok = false
+		}
+	}()
+	return leadBatch(batch, m, myBranch)
 }
 
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
@@ -2417,7 +2440,7 @@ type onEntry struct {
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
 // project's installed packages are there for the checks. My branch is restored afterwards.
-func leadBatch(batch []*Obj, m, myBranch string) {
+func leadBatch(batch []*Obj, m, myBranch string) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
 	check, _ := TryGit("config", "weft.check")
@@ -2439,7 +2462,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	stack := func(entries []*Obj) stacked {
 		start := tip(g.common, m)
 		var on []onEntry
-		Git("checkout", "-q", "--detach", start)
+		// -f once a check has run here: a check can rewrite tracked files (a formatter), and those
+		// edits mean nothing for the next stack (git refused to move over them, ending the land).
+		Git(ck.discard("checkout", "-q", "--detach", start)...)
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
 		// With recent landings to protect, also what all their commits add and remove, in one call.
@@ -2773,13 +2798,13 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		bad := map[*Obj]checkResult{}
 		if !known {
 			r := stack(append(append([]*Obj{}, good...), these...))
-			on := map[*Obj]bool{}
+			on := map[string]bool{} // by branch: stacking hands back copies of the entries
 			for _, x := range r.on {
-				on[x.e] = true
+				on[str(x.e, "branch")] = true
 			}
 			var kept []*Obj // stacking can refuse a change; it then drops out here
 			for _, e := range these {
-				if on[e] {
+				if on[str(e, "branch")] {
 					kept = append(kept, e)
 				}
 			}
@@ -2810,11 +2835,11 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		c := ck.runUpTo(r.start, -1)
 		if c.ok {
 			landed(r, len(r.on), c.steps)
-			return
+			return true
 		}
 		if len(r.on) == 1 {
 			refuseCheck(r.on[0].e, c)
-			return
+			return true
 		}
 		upTo = c.failed
 		pass, bad := culprits(nil, entries(r.on), true)
@@ -2822,13 +2847,14 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			for _, x := range r.on {
 				refuseCheck(x.e, c)
 			}
-			return
+			return true
 		}
 		for e, br := range bad {
 			refuseCheck(e, br)
 		}
 		r = stack(pass)
 	}
+	return true
 }
 
 // settle: report how my entry went; if it landed, bring my branch level with main. One plain

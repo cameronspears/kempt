@@ -1,8 +1,10 @@
 #!/bin/bash
-# "Passes alone, breaks together", then three agents landing at the same instant.
+# "Passes alone, breaks together", then three agents landing at the same instant, then the
+# leader's own files, checks that change files or the shell, and main's folder in the way.
 # Exits 1 if any outcome is wrong (the safety net runs it).
 # Usage: bench/e2e-land.sh <workdir>
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1
+case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
 weft() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
 git init -q -b main main && cd main && git config user.email a@a && git config user.name a
@@ -35,4 +37,35 @@ want "E (calls the old name) lands with the rename carried into its new code" "p
 want "F, G and H all land at once" "[ \$(grep -c True ../FGH.txt) = 3 ]"
 want "main has all three and the rename" "grep -q '// F' <<<\"\$m\" && grep -q '// G' <<<\"\$m\" && grep -q 'const H = 1' <<<\"\$m\" && grep -q 'placeAtCell(d' <<<\"\$m\""
 want "main never calls the old name" "! grep -q 'this.placeAt(' <<<\"\$m\""
+# The leader's own folder, the checks it runs there, and main's folder. Small plain-text repos:
+# plain <name> <agent>...: main checked out in <name>/main, each agent in a worktree of its own.
+plain() {
+  local d="$W/$1"; shift; mkdir -p "$d"; git init -q -b main "$d/main"; cd "$d/main"
+  git config user.email a@a; git config user.name a; seq 1 30 > a.txt; seq 1 30 > b.txt
+  git add -A; git commit -qm base; weft setup >/dev/null
+  for a in "$@"; do git worktree add -q "../$a" -b "agent-$a" main; done
+}
+# lead <name> <leader> <agent>...: the leader takes the lock and lands everyone in one batch (an
+# agent "on its way" for 3 s holds the leader's gathering open while the others queue).
+lead() {
+  local d="$W/$1" l=$2; shift 2; mkdir -p "$d/main/.git/weft-queue"; sleep 3 & local s=$!
+  echo "{\"branch\":\"on-its-way\",\"status\":\"arriving\",\"pid\":$s,\"at\":0}" > "$d/main/.git/weft-queue/on-its-way.json"
+  (cd "$d/$l" && weft land > "../$l.out" 2>&1; echo $? > "../$l.code") & sleep 0.5
+  for a in "$@"; do (cd "$d/$a" && weft land > "../$a.out" 2>&1; echo $? > "../$a.code") & done; wait
+}
+landed() { [ "$(cat "$W/$1/$2.code")" = 0 ]; }
+
+echo "-- a check that rewrites a tracked file, and a broken change to find"
+plain fmt L A B; git config weft.check "echo x >> a.txt && ! grep -q BAD b.txt"
+cd ../L; echo L >> a.txt; git commit -qam "L work"; cd ../A; sed -i.bak 1s/^/A/ a.txt && rm a.txt.bak; git commit -qam "A work"
+cd ../B; echo BAD >> b.txt; git commit -qam "B breaks the check"
+lead fmt L A B
+want "L and A land, B is refused for the check" "landed fmt L && landed fmt A && ! landed fmt B && grep -q 'checks fail' ../B.out"
+plain fmt2 L A B; git config weft.check "sleep 1 && echo x >> a.txt && ! grep -q BAD b.txt"
+cd ../L; echo L >> a.txt; git commit -qam "L work"; cd ../A; sed -i.bak 1s/^/A/ a.txt && rm a.txt.bak; git commit -qam "A work"
+cd ../B; echo BAD >> b.txt; git commit -qam "B breaks the check"
+(cd ../L && weft land > ../L.out 2>&1; echo $? > ../L.code) & sleep 0.5
+for a in A B; do (cd ../$a && weft land > ../$a.out 2>&1; echo $? > ../$a.code) & done; wait
+want "the same in L's second batch: L's own landing still says landed, A lands, B is refused" "landed fmt2 L && grep -q '^landed' ../L.out && landed fmt2 A && ! landed fmt2 B"
+
 exit $bad
