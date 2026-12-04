@@ -73,8 +73,10 @@ func (e *gitErr) Error() string {
 }
 
 // runGit runs git in dir ("" = here): raw stdout, exit code, stderr.
+// File names come back as they are: by default git writes "café.ts" as "caf\303\251.ts", which
+// weft then looked for and called deleted.
 func runGit(dir string, args []string, env []string) (string, int, string, error) {
-	cmd := exec.Command(gitBin(), args...)
+	cmd := exec.Command(gitBin(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = env
