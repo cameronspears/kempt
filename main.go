@@ -2605,6 +2605,9 @@ func land(args []string) {
 			}
 			_ = os.Remove(qfile(h.branch))
 		}
+		if s, _ := settled.Load().(string); s != "" { // settle got there first and removed the entry
+			as = s
+		}
 		if as != "" {
 			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
 		}
@@ -3362,6 +3365,9 @@ func settle(e *Obj, m string, args []string) {
 	if n, ok := e.vals["next"].(string); ok && n != "" {
 		next = n
 		report.Set("next", n)
+	}
+	if str(e, "status") == "landed" { // a stop that arrives now must still say the work landed
+		settled.Store(str(e, "landedAs"))
 	}
 	_ = os.Remove(qfile(str(e, "branch")))
 	code := 1

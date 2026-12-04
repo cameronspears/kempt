@@ -36,6 +36,7 @@ var (
 	checksMu    sync.Mutex
 	checkGroups = map[int]bool{} // process groups of checks running now
 	onStop      func() string    // undo what this command has in progress; or say what had already happened
+	settled     atomic.Value     // landedAs, once settle has read and removed a "landed" queue entry
 	restoring   sync.Mutex       // held while a folder is being put back on its branch
 )
 

@@ -121,11 +121,11 @@ want "  and its git add works from where the agent stands" "grep -q 'git add c.t
 cd ..
 
 echo "-- a sync git refuses to start"
-repo blocked; agent blocked A; echo mine > b.txt
-agent blocked B; echo theirs > b.txt; git add -A; git commit -qm "B adds b.txt"; weft land > /dev/null 2>&1
+repo blocked; agent blocked A; echo mine > new.txt # not b.txt: on a Mac that is B's own B.txt
+agent blocked B; echo theirs > new.txt; git add -A; git commit -qm "B adds new.txt"; weft land > /dev/null 2>&1
 cd ../A; weft sync > ../out.txt 2>&1; code=$?
-want "sync says the untracked b.txt is in the way, and how to fix it" "[ $code = 1 ] && grep -q 'b.txt' ../out.txt && grep -qi 'move or delete' ../out.txt && ! grep -q 'check afterwards failed' ../out.txt"
-want "  and changed nothing" "[ \"\$(cat b.txt)\" = mine ] && [ \$(git rev-list --count HEAD) = 2 ]"
+want "sync says the untracked new.txt is in the way, and how to fix it" "[ $code = 1 ] && grep -q 'new.txt' ../out.txt && grep -qi 'move or delete' ../out.txt && ! grep -q 'check afterwards failed' ../out.txt"
+want "  and changed nothing" "[ \"\$(cat new.txt)\" = mine ] && [ \$(git rev-list --count HEAD) = 2 ]"
 
 echo "-- a carried rename meets a pre-commit hook that says no"
 repo carry; git checkout -q main; printf 'export function placeAt(x: number) {\n  return x;\n}\n' > p.ts; git add -A; git commit -qm p; git checkout -q --detach
@@ -156,7 +156,7 @@ CH="$W/claude-home"; mkdir -p "$CH/.claude"
 printf '\xef\xbb\xbf{"big": 12345678901234567890, "f": 1.50, "s": "\\ud83d", "hooks": {}}\n' > "$CH/.claude/settings.json"
 HOME="$CH" weft install > ../out.txt 2>&1; code=$?
 want "install reads a settings.json that starts with a BOM, and adds the hook" "[ $code = 0 ] && grep -q '\" hook' '$CH/.claude/settings.json'"
-want "  and keeps the BOM, big numbers and odd escapes exactly" "head -c3 '$CH/.claude/settings.json' | od -An -tx1 | grep -q 'ef bb bf' && grep -q '12345678901234567890' '$CH/.claude/settings.json' && grep -q '1.50' '$CH/.claude/settings.json' && grep -q 'ud83d' '$CH/.claude/settings.json'"
+want "  and keeps the BOM, big numbers and odd escapes exactly" "head -c3 '$CH/.claude/settings.json' | od -An -tx1 | tr -s ' ' | grep -q 'ef bb bf' && grep -q '12345678901234567890' '$CH/.claude/settings.json' && grep -q '1.50' '$CH/.claude/settings.json' && grep -q 'ud83d' '$CH/.claude/settings.json'"
 HOME="$CH" weft off > ../out.txt 2>&1
 want "off takes the hook out" "! grep -q '\" hook' '$CH/.claude/settings.json' && grep -q '12345678901234567890' '$CH/.claude/settings.json'"
 HOME="$CH" weft install > /dev/null 2>&1; printf '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "\\"%s/.local/share/weft/weft\\" hook"}]}]},}\n' "$CH" > "$CH/.claude/settings.json"
