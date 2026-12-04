@@ -523,9 +523,17 @@ func cut(lines []string, span func(a, b int) string, depths []depthLine, from, t
 
 // cutWith: cut, reading lines the way a language profile says (nil: JavaScript).
 func cutWith(lg *lang, lines []string, span func(a, b int) string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
-	isCodeStart, isLead := isCodeStart, isLead
-	if lg != nil {
-		isCodeStart, isLead = lg.codeStart, lg.isLead
+	isCodeStart := func(l string) bool { // direct calls on JavaScript's path: they inline
+		if lg == nil {
+			return isCodeStart(l)
+		}
+		return lg.codeStart(l)
+	}
+	isLead := func(l string) bool {
+		if lg == nil {
+			return isLead(l)
+		}
+		return lg.isLead(l)
 	}
 	var starts []int
 	for i := from; i < to; i++ {
@@ -1309,6 +1317,10 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 	}
 	r := diff3Slide(ours, base, theirs, defaultLabels, func(ro, rb, rt []string) []string {
 		if len(rb) == 0 {
+			blank := func(ls []string) bool { return jsTrim(strings.Join(ls, "")) == "" }
+			if lg != nil && blank(ro) != blank(rt) && (blank(ro) && whole(rt) || blank(rt) && whole(ro)) {
+				return joinLines(eolOf(ro, rt), ro, rt) // a blank line beside new code can't change what it means
+			}
 			if !whole(ro) || !whole(rt) {
 				return nil
 			}
@@ -1570,7 +1582,7 @@ func lineName(l, kind string, lg *lang) string {
 // definesName: is this piece a definition that shouldn't appear twice? Plain statements,
 // at-rules (@media) and imports (a type import and a value import from one module) can.
 func definesName(k string) bool {
-	for _, p := range []string{"text:", "<", "css:@", "import:", "export:"} {
+	for _, p := range []string{"text:", "<", "css:@", "import:", "export:", "overload:"} {
 		if strings.HasPrefix(k, p) {
 			return false
 		}
@@ -1928,6 +1940,9 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 	both := keepBothAdds(ours, base, theirs, kind, file)
 	if both != nil && !nameAddedTwice(base, ours, theirs, kind, file) {
 		return *both, nil
+	}
+	if both == nil && langOf(file) != nil && rewriteBoth(base, ours, theirs) {
+		return stuck()
 	}
 	B, O, T := split(base), split(ours), split(theirs)
 	if both != nil {

@@ -31,7 +31,7 @@ function cutPoint(lines, file) {
   const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file), file), ind = l => l.length - l.trimStart().length;
   const base = ind(lines[0]), cuts = [];
   for (let k = 1; k < lines.length; k++)
-    if (d[k].depth === 0 && !d[k].inside && lines[k].trim() && ind(lines[k]) === base && !/^\s*([)\]}.,?:]|\/\/|\*|\/\*)/.test(lines[k])) cuts.push(k);
+    if (d[k].depth === 0 && !d[k].inside && lines[k].trim() && ind(lines[k]) === base && !/^\s*([)\]}.,?:]|\/\/|\*|\/\*)/.test(lines[k]) && !(/\.pyi?$/.test(file) && /^\s*(else|elif|except|finally|#)\b|^\s*#/.test(lines[k]))) cuts.push(k); // (Python's else: is its } else {)
   return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
 }
 

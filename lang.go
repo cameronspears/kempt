@@ -39,6 +39,7 @@ type lang struct {
 	top      []namer        // keys of top-level pieces
 	holders  []holder
 	added    []namer // keys for the pieces of a block both sides added (anywhere in the file)
+	repeats  *regexp.Regexp // a lead line that lets a definition repeat its name (Python's @overload)
 	defName  *regexp.Regexp
 }
 
@@ -126,6 +127,7 @@ var pyLang = &lang{
 		nm(`^import\s+([\w.]+)`, pre("import:")),
 		nm(`^from\s+([\w.]+)\s+import\b`, pre("import:")),
 	},
+	repeats: regexp.MustCompile(`^\s*@(?:\w+\.)*overload\b`),
 	defName: regexp.MustCompile(`^(?:def|class|var|m):(\w+)`),
 }
 
@@ -155,6 +157,17 @@ func rustImpl(s string) string {
 
 var rustGenerics, rustPath = regexp.MustCompile(`<[^<>]*>`), regexp.MustCompile(`\b\w+::`)
 
+// rustVariant: a line that can start an enum variant (Name, Name(..), Name { .. }, Name = 1).
+func rustVariant(l string) bool {
+	m := rustVariantRe.FindStringSubmatch(l)
+	return m != nil && !rustKeywords[m[1]]
+}
+
+var (
+	rustVariantRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*(?:[({=,]|$|//)`)
+	rustKeywords  = setOf(strings.Fields("as break const continue crate else enum extern fn for if impl in let loop match mod move mut pub ref return self static struct super trait type unsafe use where while async await dyn"))
+)
+
 var rustLang = &lang{
 	name: "rust",
 	scan: scanOpts{line: "//", block: true, nested: true, rust: true},
@@ -165,8 +178,8 @@ var rustLang = &lang{
 			nm(`^`+rustVis+`fn\s+(\w+)`, pre("m:")),
 			nm(`^`+rustVis+`(?:const|static|type)\s+(\w+)`, pre("m:")),
 		}, nil},
-		{regexp.MustCompile(`^` + rustVis + `(?:struct|union)\s+\w+[^;(]*\{\s*$`), []namer{nm(`^(?:pub(?:\s*\([^)]*\))?\s+)?(\w+)\s*:`, pre("m:"))}, nil},
-		{regexp.MustCompile(`^` + rustVis + `enum\s+\w+[^;]*\{\s*$`), []namer{nm(`^(\w+)`, pre("m:"))}, nil},
+		{regexp.MustCompile(`^` + rustVis + `(?:struct|union)\s+\w+[^;(]*\{\s*$`), []namer{nm(`^(?:pub(?:\s*\([^)]*\))?\s+)?(\w+)\s*:`, pre("m:"))}, matches(`^(?:pub(?:\s*\([^)]*\))?\s+)?\w+\s*:[^:]`)},
+		{regexp.MustCompile(`^` + rustVis + `enum\s+\w+[^;]*\{\s*$`), []namer{nm(`^(\w+)`, pre("m:"))}, rustVariant},
 	},
 	added: append(append([]namer{}, rustItems...),
 		nm(`^(?:pub(?:\s*\([^)]*\))?\s+)?(\w+)\s*:\s*[^:]`, pre("m:"))),
@@ -342,11 +355,30 @@ func (lg *lang) isLead(l string) bool {
 	return false
 }
 
+// cut: cutWith, where a definition marked as one that repeats (an @overload) is keyed as such.
+func (lg *lang) cut(lines []string, span func(a, b int) string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
+	ps := cutWith(lg, lines, span, depths, from, to, depth, indent, keyOf)
+	if lg.repeats != nil {
+		for _, p := range ps {
+			for _, l := range lines[p.s:p.e] {
+				if lg.codeStart(l) {
+					break
+				}
+				if lg.repeats.MatchString(l) && definesName(p.key) {
+					p.key = "overload:" + p.key[strings.IndexByte(p.key, ':')+1:]
+					break
+				}
+			}
+		}
+	}
+	return ps
+}
+
 func keyBy(ns []namer) func(string) (string, bool) {
 	return func(l string) (string, bool) {
 		for _, n := range ns {
 			if m := match(n.re, l); m != nil {
-				if k := n.key(m); k != "" {
+				if k := n.key(m); k != "" && !strings.HasSuffix(k, ":_") { // _ names nothing: it can repeat
 					return k, true
 				}
 			}
@@ -368,7 +400,7 @@ func (lg *lang) split(text string) []*piece {
 		return nil
 	}
 	var res []*piece
-	for _, p := range cutWith(lg, lines, span, depths, 0, len(lines), 0, 0, keyBy(lg.top)) {
+	for _, p := range lg.cut(lines, span, depths, 0, len(lines), 0, 0, keyBy(lg.top)) {
 		plain := &piece{key: p.key, text: p.text}
 		var h *holder
 		for k := range lg.holders {
@@ -419,7 +451,7 @@ func (lg *lang) split(text string) []*piece {
 			continue
 		}
 		kids, stray := []*piece{}, false
-		for _, k := range cutWith(lg, lines, span, depths, open+1, cl, kidDepth, indentOf(lines[first]), keyBy(h.kids)) {
+		for _, k := range lg.cut(lines, span, depths, open+1, cl, kidDepth, indentOf(lines[first]), keyBy(h.kids)) {
 			kids = append(kids, &piece{key: k.key, text: k.text})
 			stray = stray || h.kid != nil && k.firstCode != "" && !h.kid(k.firstCode)
 		}
@@ -446,7 +478,7 @@ func (lg *lang) addedPieces(ls []string) []*piece {
 			break
 		}
 	}
-	return cutWith(lg, ls, func(a, b int) string { return text[off[a]:off[b]] }, lg.depths(text), 0, len(ls), 0, indent, keyBy(lg.added))
+	return lg.cut(ls, func(a, b int) string { return text[off[a]:off[b]] }, lg.depths(text), 0, len(ls), 0, indent, keyBy(lg.added))
 }
 
 // whole: can an added block stand on its own (brackets balanced, not the tail of a statement,
@@ -491,4 +523,22 @@ func (lg *lang) lineName(l string) string {
 		return k
 	}
 	return ""
+}
+
+// rewriteBoth: did both sides change one and the same line of base, each its own way? Then the
+// two disagree, whatever pieces the changed lines now fall into (in Python, a line moved to
+// column 0 leaves its function), and only a person can say which is right.
+func rewriteBoth(base, ours, theirs string) bool {
+	d := &ider{map[string]int{}}
+	B := d.ids(diffLines(base))
+	O, T := diffLines(ours), diffLines(theirs)
+	ho, ht := diff(B, d.ids(O)), diff(B, d.ids(T))
+	for _, x := range ho {
+		for _, y := range ht {
+			if x.a0 < y.a1 && y.a0 < x.a1 && strings.Join(O[x.b0:x.b1], "") != strings.Join(T[y.b0:y.b1], "") {
+				return true
+			}
+		}
+	}
+	return false
 }

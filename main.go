@@ -689,21 +689,36 @@ func splitNamed(file, text string) *named {
 	return n
 }
 
-var (
-	shortA = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css|func|def|fn|struct|union|trait|impl|mod|macro):`)
-	})
-	shortB = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^([^:.]+\.)(m|var):`) })
-	shortC = sync.OnceValue(func() *regexp.Regexp { return jsre(`^text:(.{0,40}).*`) })
-)
+// shortKinds: the kinds short drops from a key ("func:T.Get" is T.Get).
+var shortKinds = setOf(strings.Fields("m var function function* class interface type enum namespace css func def fn struct union trait impl mod macro overload"))
 
+// short: a piece's key as people read it: no kind, a member as Owner.name, a plain statement as
+// its first 40 characters in quotes. (String checks, not regexes: it runs for every piece.)
 func short(k string) string {
-	k = replaceFirstRe(shortA(), k, "")
-	if m := shortB().FindStringSubmatchIndex(k); m != nil {
-		k = k[:m[0]] + k[m[2]:m[3]] + k[m[1]:]
+	if i := strings.IndexByte(k, ':'); i > 0 && shortKinds[k[:i]] {
+		k = k[i+1:]
 	}
-	if m := shortC().FindStringSubmatchIndex(k); m != nil {
-		k = k[:m[0]] + `"` + k[m[2]:m[3]] + `…"` + k[m[1]:]
+	if i := strings.IndexByte(k, '.'); i > 0 && strings.TrimLeft(k[:i], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ ") == "" {
+		if r := k[i+1:]; strings.HasPrefix(r, "m:") {
+			k = k[:i+1] + r[2:]
+		} else if strings.HasPrefix(r, "var:") {
+			k = k[:i+1] + r[4:]
+		}
+	}
+	if strings.HasPrefix(k, "text:") {
+		line, rest := k[5:], ""
+		if e := strings.IndexFunc(line, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' }); e >= 0 {
+			line, rest = line[:e], line[e:]
+		}
+		n := 0
+		for i := range line {
+			if n == 40 {
+				line = line[:i]
+				break
+			}
+			n++
+		}
+		k = `"` + line + `…"` + rest
 	}
 	return k
 }
