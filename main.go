@@ -731,6 +731,7 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 	if !bok {
 		return []string{"(new file)"}
 	}
+	after = asGitSees(after, before)
 	bm, am := namedPieces(file, before, true), namedPieces(file, after, true)
 	if bm == nil || am == nil {
 		return []string{"(whole file)"}
@@ -750,6 +751,16 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 		}
 	}
 	return out
+}
+
+// asGitSees: a worktree copy as git stores it, beside blob (a version git gave us). With
+// core.autocrlf or an eol attribute the copy has CRLF line ends where git's has LF, and every
+// line would look changed.
+func asGitSees(copy, blob string) string {
+	if strings.IndexByte(blob, '\r') < 0 && strings.Contains(copy, "\r\n") {
+		return strings.ReplaceAll(copy, "\r\n", "\n")
+	}
+	return copy
 }
 
 // Abandoned copies (no commit and no edit to this file in 3 days) don't count as "another agent".
@@ -845,6 +856,34 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			x.copies = append(x.copies, copy_{f, p, id, b, ok}) // not ok: not there (deleted, or never had it)
 		}
 		res = append(res, x)
+	}
+	for _, x := range res { // a file outside a sparse checkout isn't there, and isn't deleted either
+		var gone []string
+		for _, c := range x.copies {
+			if !c.ok {
+				gone = append(gone, c.f)
+			}
+		}
+		if len(gone) == 0 || !exists(filepath.Join(x.w.gitDir, "info", "sparse-checkout")) {
+			continue
+		}
+		o, err := gitIn(x.w.top, append([]string{"ls-files", "-t", "-z", "--"}, gone...), nil)
+		if err != nil {
+			continue
+		}
+		skip := map[string]bool{}
+		for _, e := range strings.Split(o, "\x00") {
+			if strings.HasPrefix(e, "S ") { // S: skip-worktree, git leaves it alone
+				skip[e[2:]] = true
+			}
+		}
+		kept := x.copies[:0]
+		for _, c := range x.copies {
+			if c.ok || !skip[c.f] {
+				kept = append(kept, c)
+			}
+		}
+		x.copies = kept
 	}
 	mbKey := func(h string) string { return "mb|" + h + "|" + upSha }
 	cstr := func(k string) string {
@@ -949,15 +988,16 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			}
 		}
 		var mp *named
+		onMain := ""
 		if len(open) > 0 {
 			s := show(r.top, []string{upSha + ":" + fs[0]})[0] // (the hook asks about one file)
-			mp = namedPieces(fs[0], s.out, s.ok)
+			mp, onMain = namedPieces(fs[0], s.out, s.ok), s.out
 		}
 		misses = misses[:0]
 		for _, m := range open {
 			ok := mp != nil && m.c.ok
 			if ok {
-				text := text(m.c)
+				text := asGitSees(text(m.c), onMain)
 				ok = m.c.ok // (gone since it was looked at)
 				for _, n := range only {
 					t, has := mp.m[n]
@@ -984,7 +1024,7 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 	got := make([][]string, len(misses))
 	each(len(misses), func(i int) {
 		m := misses[i]
-		now := text(m.c)
+		now := asGitSees(text(m.c), before[i].out)
 		if before[i].ok == m.c.ok && before[i].out == now {
 			got[i] = []string{}
 		} else {
@@ -1671,19 +1711,49 @@ func pieceSpans(file, text string) []pieceSpan {
 	return out
 }
 
-// piecesAt: which pieces (from pieceSpans) the text `needle`, about to be edited, sits in.
-func piecesAt(sp []pieceSpan, text, needle string) ([]string, bool) {
-	pos := strings.Index(text, needle)
-	if sp == nil || pos < 0 {
+// piecesAt: which pieces (from pieceSpans) the texts `needles`, about to be edited, sit in:
+// every place each occurs (an edit of text that isn't unique replaces it everywhere, or fails).
+// A needle not in the text (a MultiEdit's later edit of an earlier one's result) is skipped.
+func piecesAt(sp []pieceSpan, text string, needles []string) ([]string, bool) {
+	if sp == nil {
 		return nil, false
 	}
-	found := []string{}
-	for _, x := range sp {
-		if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && len(found) == 0 && pos >= x.s && pos < x.e) {
-			found = append(found, x.key)
+	found, seen := []string{}, false
+	for _, needle := range needles {
+		for from := 0; needle != "" && from <= len(text); {
+			k := strings.Index(text[from:], needle)
+			if k < 0 {
+				break
+			}
+			pos := from + k
+			from = pos + len(needle)
+			seen = true
+			n := 0 // a class's own piece counts only when the edit is in none of the pieces before it
+			for _, x := range sp {
+				if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && n == 0 && pos >= x.s && pos < x.e) {
+					n++
+					if !contains(found, x.key) {
+						found = append(found, x.key)
+					}
+				}
+			}
 		}
 	}
-	return found, true
+	return found, seen
+}
+
+// relIn: file's path in the worktree at top, links followed (an edit through a link changes the
+// file it points to; git keeps only the link's text), or false if it lies outside.
+func relIn(top, file string) (string, bool) {
+	dir := realPath(filepath.Dir(file)) // the same spelling of the path as top (/tmp vs /private/tmp)
+	full := filepath.Join(dir, filepath.Base(file))
+	if st, err := os.Lstat(full); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		full = realPath(full)
+	}
+	if !strings.HasPrefix(full, top+"/") {
+		return "", false
+	}
+	return full[len(top)+1:], true
 }
 
 func hook() {
@@ -1734,17 +1804,20 @@ func hook() {
 		return // never get in the way
 	}
 	must(os.Chdir(r.top))
-	dir := realPath(filepath.Dir(file)) // the same spelling of the path as r.top (/tmp vs /private/tmp)
-	full := filepath.Join(dir, filepath.Base(file))
-	if len(full) <= len(r.top) {
-		return
+	rel, in := relIn(r.top, file)
+	if !in {
+		return // outside this worktree: not a file git has here
 	}
-	rel := full[len(r.top)+1:]
 	up := upstream(r.common)
 	cur, err := os.ReadFile(file)
-	old := input.ToolInput.OldString
-	if old == nil && len(input.ToolInput.Edits) > 0 {
-		old = input.ToolInput.Edits[0].OldString
+	var olds []string // the texts about to be edited: an Edit's, or every one of a MultiEdit's
+	if o := input.ToolInput.OldString; o != nil && *o != "" {
+		olds = append(olds, *o)
+	}
+	for _, e := range input.ToolInput.Edits {
+		if e.OldString != nil && *e.OldString != "" {
+			olds = append(olds, *e.OldString)
+		}
 	}
 	var spans []pieceSpan // where each piece of my copy is: split once, only if another agent changed this file
 	spansOf := sync.OnceValue(func() []pieceSpan {
@@ -1753,7 +1826,7 @@ func hook() {
 		}
 		return spans
 	})
-	if old != nil && *old != "" {
+	if len(olds) > 0 {
 		go func() { // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
 			defer func() { _ = recover() }() // a panic here would exit 2 and block the edit; the next call re-panics where hook recovers
 			spansOf()
@@ -1762,8 +1835,8 @@ func hook() {
 	var mine []string
 	hasMine, done := false, false
 	mineOf := func() []string {
-		if !done && old != nil && *old != "" {
-			mine, hasMine = piecesAt(spansOf(), string(cur), *old) // Write = whole file
+		if !done && len(olds) > 0 {
+			mine, hasMine = piecesAt(spansOf(), string(cur), olds) // Write = whole file
 		}
 		done = true
 		return mine
@@ -1862,7 +1935,7 @@ func hook() {
 				namedPieces(rel, vers[0].out, vers[0].ok)
 			case n%2 == 0:
 				b, rerr := os.ReadFile(filepath.Join(hits[miss[n/2]].o.top, rel))
-				copies[n/2], copyOk[n/2] = string(b), rerr == nil
+				copies[n/2], copyOk[n/2] = asGitSees(string(b), vers[0].out), rerr == nil
 				namedPieces(rel, copies[n/2], copyOk[n/2])
 			default:
 				namedPieces(rel, vers[n/2+1].out, vers[n/2+1].ok)
@@ -1918,8 +1991,8 @@ func hook() {
 					}
 					mineNow = jsTrimEnd(n.m[k])
 				}
-				if err == nil && blobId([]byte(mineNow)) == st.Main {
-					continue // landed, and I have it already
+				if err == nil && (blobId([]byte(mineNow)) == st.Main || blobId([]byte(asGitSees(mineNow, ""))) == st.Main) {
+					continue // landed, and I have it already (CRLF line ends or not)
 				}
 				say = "already landed it on main: run weft sync to get it before you edit"
 			case "committed":

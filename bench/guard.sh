@@ -86,6 +86,8 @@ echo "-- the hook"
 fresh; buildings; cd "$W/B"
 d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git reset --soft main && git commit -m x"}}' "$W/B" | weft hook)
 check "refuses reset --soft main when behind" "grep -q '\"deny\"' <<<'$d'"
+d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git commit -m \\"docs: never run git reset --soft main here\\""}}' "$W/B" | weft hook)
+check "allows a commit message that only mentions it" "! grep -q deny <<<'$d'"
 weft sync >/dev/null
 d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git reset --soft main"}}' "$W/B" | weft hook)
 check "allows it when up to date" "! grep -q deny <<<'$d'"

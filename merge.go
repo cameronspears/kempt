@@ -111,6 +111,17 @@ const regexAfter = "(,=:[!&|?{};+-*%<>~^" // a '/' after one of these starts a r
 // literals, comments and regexes, and notes the bracket depth at the start of every line.
 // onIdent(start, end, jsxSlot), if given, is called for every identifier in code.
 func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []depthLine {
+	return scanCode(text, jsx, onIdent, nil)
+}
+
+// scanCode: lineDepths, and onBracket(i), if given, is called for every bracket in code (the
+// ${ and } of a template's slots included).
+func scanCode(text string, jsx bool, onIdent func(a, b int, jsxSlot bool), onBracket func(i int)) []depthLine {
+	bracket := func(i int) {
+		if onBracket != nil {
+			onBracket(i)
+		}
+	}
 	out := make([]depthLine, 1, strings.Count(text, "\n")+1)
 	depth, i, n := 0, 0, len(text)
 	var prev byte // 0 = nothing yet, 'x' = a value
@@ -124,6 +135,9 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			}
 			if d == '\\' {
 				i++
+				if at(text, i) == '\n' { // a line continuation: the string goes on below
+					out = append(out, depthLine{depth, true})
+				}
 			} else if d == '\n' {
 				i--
 				break
@@ -136,6 +150,9 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 		for i < n {
 			c := text[i]
 			if c == '\\' {
+				if at(text, i+1) == '\n' {
+					out = append(out, depthLine{depth, true})
+				}
 				i += 2
 				continue
 			}
@@ -184,7 +201,8 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 					}
 					if text[i] == '\\' {
 						i++
-					} else if text[i] == '\n' {
+					}
+					if at(text, i) == '\n' {
 						nl()
 					}
 				}
@@ -206,12 +224,16 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			case startsName():
 				ident(d == 1)
 			case c == '{':
+				bracket(i)
 				d++
 			case c == '}':
+				bracket(i)
 				d--
 				if d == 0 {
 					return
 				}
+			case c == '(' || c == ')' || c == '[' || c == ']':
+				bracket(i)
 			}
 		}
 	}
@@ -289,9 +311,13 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 				i += 2
 				if startsName() {
 					ident(false)
-				}
-				for i < n && text[i] != '>' {
 					i++
+				}
+				for i < n && (isWordB(text[i]) || strings.IndexByte(".:- \t", text[i]) >= 0) {
+					i++
+				}
+				if at(text, i) != '>' {
+					i-- // a closer still being typed: what follows is code again
 				}
 				k = i
 				nest--
@@ -323,7 +349,7 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 	}
 	kwBefore := jsre(`\b(return|typeof|case|do|else|in|of|void|yield|await)$`)
 	for ; i < n; i++ {
-		if onIdent == nil {
+		if onIdent == nil && onBracket == nil {
 			// Fast path for ordinary characters, with the position in a local so it stays in a
 			// register (the helpers above share i, which keeps it in memory). Anything that
 			// needs them (quotes, comments, regexes, JSX, template closers, !) falls through.
@@ -400,6 +426,7 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 		}
 		if c == '`' {
 			if skipTemplate() {
+				bracket(i)
 				stack = append(stack, depth)
 				depth++
 			}
@@ -411,7 +438,7 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			cls := false
 			for i < n && text[i] != '\n' {
 				d := text[i]
-				if d == '\\' {
+				if d == '\\' && at(text, i+1) != '\n' {
 					i++
 				} else if d == '[' {
 					cls = true
@@ -429,12 +456,15 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			continue
 		}
 		if c == '{' || c == '(' || c == '[' {
+			bracket(i)
 			depth++
 		} else if c == '}' || c == ')' || c == ']' {
+			bracket(i)
 			depth--
 			if c == '}' && len(stack) > 0 && stack[len(stack)-1] == depth {
 				stack = stack[:len(stack)-1]
 				if skipTemplate() {
+					bracket(i)
 					stack = append(stack, depth)
 					depth++
 				}
