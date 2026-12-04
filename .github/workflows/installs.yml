@@ -1,0 +1,25 @@
+# After each release: run the one-line install from the README on a fresh Mac and Linux machine
+# of each chip type, and check the weft it puts there is the version just released. (A release
+# made by the release workflow can't start this one by itself, so it follows that run.)
+name: installs
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+jobs:
+  install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-13]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: |
+          want=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh" | sh
+          got=$("$HOME/.local/bin/weft" version)
+          echo "$(uname -sm): $got (latest release $want)"
+          [ "$got" = "weft $want" ]
+        env: { GH_TOKEN: '${{ github.token }}' }
