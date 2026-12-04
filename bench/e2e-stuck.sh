@@ -72,10 +72,14 @@ want "it stops itself (exit 143) and says why" "[ $code = 143 ] && grep -q 'over
 
 echo "-- a bad release can be undone: weft rollback"
 H="$W/home"; mkdir -p "$H/.local/bin"; cp "$CLI" "$H/.local/bin/weft"
-printf '#!/bin/sh\necho "weft the-one-before $1"\n' > "$H/.local/bin/weft.prev"; chmod +x "$H/.local/bin/weft.prev"
+printf '#!/bin/sh\n[ "$1" = version ] && echo "weft v0.0.1" || echo "(noise from install)"\n' > "$H/.local/bin/weft.prev"; chmod +x "$H/.local/bin/weft.prev"
 HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1; code=$?
-want "rollback swaps the earlier weft back in and says which it is" "[ $code = 0 ] && grep -q 'back on weft the-one-before' '$W/rb.out' && [ \"\$(\"$H/.local/bin/weft\" version)\" = 'weft the-one-before version' ]"
+want "rollback swaps the earlier weft back in and says which it is, in one line" "[ $code = 0 ] && grep -q 'back on v0.0.1' '$W/rb.out' && [ \$(wc -l < '$W/rb.out') = 1 ] && [ \"\$(\"$H/.local/bin/weft\" version)\" = 'weft v0.0.1' ]"
 want "the weft it left is kept, to return to" "cmp -s '$CLI' '$H/.local/bin/weft.prev'"
+# an earlier weft that knows neither version nor rollback (every release before v0.2.11): it prints its usage
+cp "$CLI" "$H/.local/bin/weft"; printf '#!/bin/sh\n[ "$1" = install ] || { echo "usage: weft <command>"; exit 1; }\n' > "$H/.local/bin/weft.prev"; chmod +x "$H/.local/bin/weft.prev"
+HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1
+want "an earlier weft too old to roll forward: says so, and how to return" "[ $? = 0 ] && grep -q \"can't say its version or roll forward\" '$W/rb.out' && grep -q 'install.sh' '$W/rb.out' && ! grep -q 'usage:' '$W/rb.out'"
 rm "$H/.local/bin/weft.prev"; cp "$CLI" "$H/.local/bin/weft"; HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1
 want "with nothing to go back to, it says so and changes nothing" "[ $? = 1 ] && grep -q 'no earlier weft' '$W/rb.out' && cmp -s '$CLI' '$H/.local/bin/weft'"
 

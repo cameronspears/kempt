@@ -263,11 +263,16 @@ func rollback() {
 	must(os.Rename(me, tmp))
 	must(os.Rename(prev, me))
 	must(os.Rename(tmp, prev))
-	cmd := exec.Command(me, "install")
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	must(cmd.Run())
+	if o, err := exec.Command(me, "install").CombinedOutput(); err != nil {
+		die("the earlier weft is in place but its install step failed:\n" + string(o))
+	}
+	// A weft from before v0.2.11 knows neither `version` nor `rollback`: say so, and how to return.
 	v, _ := exec.Command(me, "version").Output()
-	out("weft is back on " + strings.TrimSpace(string(v)) + ". The one you left is kept: weft rollback again returns to it.")
+	if m := regexp.MustCompile(`^weft \S+\n?$`).FindString(string(v)); m != "" {
+		out("weft is back on " + strings.TrimPrefix(strings.TrimSpace(m), "weft ") + ". The one you left is kept: weft rollback again returns to it.")
+		return
+	}
+	out("weft is back on the one installed before (older than v0.2.11, so it can't say its version or roll forward itself). To return to the newest: curl -fsSL https://raw.githubusercontent.com/cameronspears/weft/main/install.sh | sh")
 }
 
 func install(args []string) {
