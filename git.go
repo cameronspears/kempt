@@ -749,7 +749,8 @@ func readText(p string) (string, error) {
 	return unsafe.String(&b[0], len(b)), nil // b is never written again
 }
 
-// readTexts: many files side by side. A file that isn't there is left out (ok false).
+// readTexts: many files side by side. A file that isn't there (or can't be reached, or is a
+// folder) is left out (ok false).
 func readTexts(paths []string) (texts []string, ok []bool) {
 	texts, ok = make([]string, len(paths)), make([]bool, len(paths))
 	errs := make([]error, len(paths))
@@ -760,10 +761,14 @@ func readTexts(paths []string) (texts []string, ok []bool) {
 			ok[i] = errs[i] == nil
 		}
 	})
-	for _, err := range errs {
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			panic(err) // here, not on a reader's goroutine, so weft says it and exits as usual
+	for i, err := range errs {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if st, serr := os.Stat(paths[i]); serr != nil || st.IsDir() {
+			continue // a path through a file, a link loop, a folder with no way in, a folder
+		}
+		panic(err) // a file that is there and won't read: here, not on a reader's goroutine, so weft says it and exits as usual
 	}
 	return texts, ok
 }

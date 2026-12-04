@@ -452,18 +452,53 @@ type namedOnce struct {
 }
 
 // each runs f(0..n-1) on every core at once.
+// A panic on another goroutine would end the process on the spot, past main's recover and its
+// tidying up (and exit 2, which an edit hook reads as "block"); so each and background carry it
+// back to the goroutine that waits.
 func each(n int, f func(i int)) {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var first any
 	slots := make(chan struct{}, runtime.NumCPU())
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		slots <- struct{}{}
 		go func(i int) {
-			defer func() { <-slots; wg.Done() }()
+			defer func() {
+				if p := recover(); p != nil {
+					mu.Lock()
+					if first == nil {
+						first = p
+					}
+					mu.Unlock()
+				}
+				<-slots
+				wg.Done()
+			}()
 			f(i)
 		}(i)
 	}
 	wg.Wait()
+	if first != nil {
+		panic(first)
+	}
+}
+
+// background runs f on its own goroutine; the returned wait blocks until it is done and raises
+// any panic f had.
+func background(f func()) (wait func()) {
+	done := make(chan struct{})
+	var p any
+	go func() {
+		defer func() { p = recover(); close(done) }()
+		f()
+	}()
+	return func() {
+		<-done
+		if p != nil {
+			panic(p)
+		}
+	}
 }
 
 func splitAny(file, text string) []*piece {
@@ -988,8 +1023,8 @@ func status() {
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
-	portsC := make(chan []listener, 1)
-	go func() { portsC <- listeners() }()
+	var ports []listener
+	portsDone := background(func() { ports = listeners() })
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
 	g := func(a ...string) []string { return append([]string{"-C", r.top}, a...) }
 	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
@@ -1123,7 +1158,7 @@ func status() {
 		}
 		s.Set("overlaps", overlaps)
 	}
-	if ps := devPorts(r, <-portsC); len(ps) > 0 {
+	if ps := devPorts(r, func() []listener { portsDone(); return ports }()); len(ps) > 0 {
 		s.Set("devServers", ps)
 	}
 	out(s)
@@ -1581,7 +1616,10 @@ func hook() {
 		return spans
 	})
 	if old != nil && *old != "" {
-		go spansOf() // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
+		go func() { // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
+			defer func() { _ = recover() }() // a panic here would exit 2 and block the edit; the next call re-panics where hook recovers
+			spansOf()
+		}()
 	}
 	var mine []string
 	hasMine, done := false, false
@@ -1659,10 +1697,9 @@ func hook() {
 			calls = append(calls, []string{"log", "-1", "--format=%s", upSha + ".." + hits[i].o.head, "--", rel})
 		}
 		var vers []res
-		shown := make(chan struct{})
-		go func() { vers = show(r.top, specs); close(shown) }()
+		shown := background(func() { vers = show(r.top, specs) })
 		subj := gitAll("", calls)
-		<-shown
+		shown()
 		if !vers[0].ok { // not on main: maybe a local file git doesn't track (like .claude/launch.json)
 			if _, ignored := TryGit("check-ignore", "-q", rel); ignored {
 				return // every copy differs, and that's fine
@@ -2243,6 +2280,7 @@ func land(args []string) {
 	// can't finish, and its lock can't safely be taken: after 2 minutes of that, stop and say so.
 	said, pausedSince, waitStart := time.Now().Add(5*time.Second), time.Time{}, time.Now()
 	var wake *waker
+	quick := 0
 	defer func() { wake.close() }()
 	for { // wait for my turn, unless a leader lands (or refuses) me first
 		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
@@ -2285,8 +2323,15 @@ func land(args []string) {
 			}
 		}
 		switch {
+		case wake != nil && quick > 0:
+			// Just woken: the holder empties the lock file a moment before it lets the lock go,
+			// so look again a few times soon rather than sleep through the hand-over.
+			quick--
+			time.Sleep(2 * time.Millisecond)
 		case wake != nil:
-			wake.wait(250 * time.Millisecond) // and look anyway now and then: a killed holder says nothing
+			if wake.wait(250 * time.Millisecond) { // and look anyway now and then: a killed holder says nothing
+				quick = 10
+			}
 		case time.Since(waitStart) > 2*time.Second:
 			time.Sleep(50 * time.Millisecond)
 		default:
@@ -2480,8 +2525,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		}
 		// The agents' side of the breaks-together check doesn't depend on the stacking: work it
 		// out while the stacking runs (that is mostly one git process at a time).
-		agentsSide := make(chan struct{})
-		go func() { touchesDefsAll(".", pairs); close(agentsSide) }()
+		agentsSide := background(func() { touchesDefsAll(".", pairs) })
 		mineOf := func(commits []string) []*patch {
 			var mine []*patch
 			for _, c := range commits {
@@ -2537,7 +2581,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			for i := 0; i < full; i++ {
 				mainSide = append(mainSide, [2]string{pre[2*i].out, saves[i]})
 			}
-			<-agentsSide
+			agentsSide()
 			touchesDefsAll(".", mainSide)
 			probs := make([][]problem, full)
 			each(full, func(i int) { probs[i] = breaksTogether(".", pre[2*i].out, str(entries[i], "head"), saves[i]) })
@@ -2560,7 +2604,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				Git("reset", "-q", "--hard", saves[from])
 			}
 		}
-		<-agentsSide
+		agentsSide()
 		for i := from; i < len(entries); i++ {
 			e := entries[i]
 			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)

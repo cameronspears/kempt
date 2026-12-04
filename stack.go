@@ -70,7 +70,7 @@ func skipBlankLines(s string) string {
 		if n == 0 {
 			n = len(s)
 		}
-		if strings.TrimLeft(s[:n], " \t\n\v\f\r") != "" {
+		if strings.TrimLeft(s[:n], " \t\n\r") != "" { // git's isspace: no \v or \f
 			break
 		}
 		s = s[n:]
@@ -107,33 +107,36 @@ func pickedCommit(c, tree, parent, committer string) (string, bool) {
 			return "", false // encoding, mergetag...: cherry-pick re-encodes or treats these specially
 		}
 	}
-	if parents != 1 || author == "" {
-		return "", false
+	if parents != 1 || author == "" || strings.TrimSpace(msg) == "" {
+		return "", false // (cherry-pick has its own rules for an empty message: let it decide)
 	}
 	return "tree " + tree + "\nparent " + parent + "\nauthor " + author + "\ncommitter " + committer + "\n\n" + skipBlankLines(msg), true
 }
 
 // chainOk: nothing in this repo's set-up makes cherry-pick do more than merge and write the commit
-// (hooks it runs on each commit, signing, message clean-up). cfg is `git config -z --get-regexp`.
-func chainOk(cfg, top, common string) bool {
-	hooks := filepath.Join(common, "hooks")
+// (hooks it runs on each commit, signing, message clean-up, re-encoding). cfg is `git config -z
+// --get-regexp`; hooks is the hooks folder as git resolves it (core.hooksPath, ~ and all).
+func chainOk(cfg, hooks string) bool {
 	for _, kv := range strings.Split(cfg, "\x00") {
-		k, v, _ := strings.Cut(kv, "\n")
+		if kv == "" {
+			continue
+		}
+		k, v, hasValue := strings.Cut(kv, "\n")
 		switch strings.ToLower(k) {
-		case "core.hookspath":
-			hooks = v
-			if !filepath.IsAbs(v) {
-				hooks = filepath.Join(top, v)
-			}
 		case "commit.gpgsign":
-			if b := strings.ToLower(strings.TrimSpace(v)); b != "false" && b != "no" && b != "off" && b != "0" && b != "" {
+			b := strings.ToLower(strings.TrimSpace(v))
+			if !hasValue || (b != "false" && b != "no" && b != "off" && b != "0" && b != "") { // a bare key means true
 				return false
 			}
 		case "commit.cleanup":
 			return false
+		case "i18n.commitencoding":
+			if e := strings.ToLower(strings.TrimSpace(v)); e != "utf-8" && e != "utf8" {
+				return false // cherry-pick re-encodes the message and says so in the commit
+			}
 		}
 	}
-	for _, h := range []string{"prepare-commit-msg", "post-commit"} {
+	for _, h := range []string{"prepare-commit-msg", "post-commit", "reference-transaction"} {
 		if st, err := os.Stat(filepath.Join(hooks, h)); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return false
 		}
@@ -152,11 +155,12 @@ func chainPick(g *repoInfo, start string, commits []string, driver string) (revs
 	both := make(chan struct{})
 	go func() { objs = rawObjects("", commits); close(both) }()
 	info = gitAll("", [][]string{
-		{"config", "-z", "--get-regexp", `^(core\.hookspath|commit\.gpgsign|commit\.cleanup)$`},
+		{"config", "-z", "--get-regexp", `^(commit\.gpgsign|commit\.cleanup|i18n\.commitencoding)$`},
 		{"var", "GIT_COMMITTER_IDENT"},
+		{"rev-parse", "--path-format=absolute", "--git-path", "hooks"},
 	})
 	<-both
-	if !info[1].ok || !chainOk(info[0].out, g.top, g.common) {
+	if !info[1].ok || !info[2].ok || !chainOk(info[0].out, strings.TrimSpace(info[2].out)) {
 		return nil, false
 	}
 	committer := info[1].out

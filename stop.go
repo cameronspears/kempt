@@ -84,13 +84,20 @@ const memoryLimit = 2 << 30
 // So collection starts off, held back only by a 128 MB limit, and turns on as usual the first
 // time the timer fires: a long-running command (a landing waiting for checks) collects normally.
 func memoryCeiling() {
-	debug.SetGCPercent(-1)
-	debug.SetMemoryLimit(128 << 20)
+	// Most runs finish in a few milliseconds: collect nothing until 128 MB or the first 100 ms,
+	// then as usual. Not when GOGC or GOMEMLIMIT asks for something else.
+	held := os.Getenv("GOGC") == "" && os.Getenv("GOMEMLIMIT") == ""
+	gc, limit := 100, int64(math.MaxInt64)
+	if held {
+		gc, limit = debug.SetGCPercent(-1), debug.SetMemoryLimit(128<<20)
+	}
 	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	var look func()
 	look = func() {
-		if debug.SetGCPercent(100) < 0 { // first time round
-			debug.SetMemoryLimit(math.MaxInt64)
+		if held { // first time round
+			held = false
+			debug.SetGCPercent(gc)
+			debug.SetMemoryLimit(limit)
 		}
 		metrics.Read(s)
 		if s[0].Value.Kind() == metrics.KindUint64 && s[0].Value.Uint64() > memoryLimit {

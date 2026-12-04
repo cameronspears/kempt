@@ -9,5 +9,5 @@ import "time"
 type waker struct{}
 
 func newWaker(dir string, names []string, files ...string) *waker { return nil }
-func (w *waker) wait(d time.Duration)                             { time.Sleep(d) }
+func (w *waker) wait(d time.Duration) bool                        { time.Sleep(d); return false }
 func (w *waker) close()                                           {}

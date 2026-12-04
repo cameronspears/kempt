@@ -46,27 +46,32 @@ func newWaker(dir string, names []string, files ...string) *waker {
 	return w
 }
 
-// wait: until something watched changes, or at most d. A nil waker just sleeps.
-func (w *waker) wait(d time.Duration) {
+// wait: until something watched changes (true), or at most d (false). A nil waker just sleeps.
+func (w *waker) wait(d time.Duration) bool {
 	if w == nil {
 		time.Sleep(d)
-		return
+		return false
 	}
 	for end := time.Now().Add(d); ; {
 		left := time.Until(end)
 		if left <= 0 {
-			return
+			return false
 		}
 		var set syscall.FdSet
-		set.Bits[w.fd/64] |= 1 << (uint(w.fd) % 64)
+		word := int(unsafe.Sizeof(set.Bits[0])) * 8 // 32 or 64 bits, by platform
+		if w.fd >= len(set.Bits)*word {
+			time.Sleep(left) // select can't watch an fd this high: sleep instead
+			return false
+		}
+		set.Bits[w.fd/word] |= 1 << (uint(w.fd) % uint(word))
 		tv := syscall.NsecToTimeval(left.Nanoseconds())
 		n, err := syscall.Select(w.fd+1, &set, nil, nil, &tv)
 		if err != nil && err != syscall.EINTR {
 			time.Sleep(left) // can't wait on it: sleep instead
-			return
+			return false
 		}
 		if n > 0 && w.drain() {
-			return
+			return true
 		}
 	}
 }

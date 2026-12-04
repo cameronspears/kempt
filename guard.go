@@ -486,7 +486,12 @@ func landNews(e *Obj, m string) (string, []string) {
 	}
 	summary := "landed " + sh(as) + " on " + m + " on top of " + sh(onto)
 	g := repo()
-	mine, base := headOf(g.gitDir, g.common).sha, str(e, "base") // (where my branch left main, from the leader)
+	// My work as I queued it: by now the folder may already be on main (a leader moves its own
+	// folder there before reporting), and main holds everyone's changes.
+	mine, base := str(e, "head"), str(e, "base") // (where my branch left main, from the leader)
+	if mine == "" {
+		mine = headOf(g.gitDir, g.common).sha
+	}
 	if base == "" {
 		return summary, nil
 	}
