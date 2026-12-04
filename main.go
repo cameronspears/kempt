@@ -75,9 +75,14 @@ func mainBranch(common string) string {
 // findMain: the branch weft lands on, or "". main or master first; then, for a repo whose main
 // is called trunk or develop, what git config weft.main, the remote's default branch
 // (origin/HEAD) or init.defaultBranch name, if that branch exists.
-var mains = map[string]string{}
+var (
+	mains   = map[string]string{}
+	mainsMu sync.Mutex
+)
 
 func findMain(common string) string {
+	mainsMu.Lock()
+	defer mainsMu.Unlock()
 	if m, ok := mains[common]; ok {
 		return m
 	}
