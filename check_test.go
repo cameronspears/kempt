@@ -102,6 +102,34 @@ func TestChecksRunAtTop(t *testing.T) {
 	}
 }
 
+// TestNoNewErrorsIsNotAPass: a step that fails, but only with errors main has too, lets the
+// change through; it must not be remembered as passing on that code. Once main is fixed, the
+// same code (a revert of the fix) has to fail the step, not skip it as "already passed".
+func TestNoNewErrorsIsNotAPass(t *testing.T) {
+	_, git, write := testRepo(t)
+	write("check.sh", "if [ -s errs ]; then cat errs; exit 1; fi\n")
+	write("errs", "a.ts(1,1): error TS2304: Cannot find name 'x'.\n")
+	git("add", "-A")
+	git("commit", "-qm", "main, with an error")
+	m1 := git("rev-parse", "HEAD")
+	write("b.txt", "b\n")
+	git("add", "-A")
+	git("commit", "-qm", "a change that adds no new error")
+	bad := git("rev-parse", "HEAD")
+	head := func() string { return Git("rev-parse", "HEAD") }
+	if c := newChecker("sh check.sh", head).runUpTo(m1, -1); !c.ok {
+		t.Fatalf("a change adding no new errors was refused: %s", c.output)
+	}
+	write("errs", "")
+	git("commit", "-qam", "main fixes the error")
+	m2 := git("rev-parse", "HEAD")
+	git("checkout", "-q", "--detach", bad) // the same code again, now on a main that passes
+	c := newChecker("sh check.sh", head).runUpTo(m2, -1)
+	if c.ok {
+		t.Fatalf("the step was skipped as passed on code that fails it: %v", c.steps)
+	}
+}
+
 // TestPickWhy: a cherry-pick that stops for something other than a clash says git's reason.
 func TestPickWhy(t *testing.T) {
 	_, git, write := testRepo(t)

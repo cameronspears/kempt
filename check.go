@@ -254,7 +254,10 @@ func (c *checker) runUpTo(start string, last int) checkResult {
 		o, ok := s.run()
 		secs := float64(time.Since(t).Milliseconds()/100) / 10
 		if !ok && c.addsNothing(start, s, o) {
-			ok = true
+			// Good enough against this main, but it failed: remembered as a pass, the same code
+			// would skip the step later, on a main that passes it.
+			res.steps = append(res.steps, obj("step", s.cmd, "ok", true, "seconds", secs, "note", "fails on main too, and adds no new errors"))
+			continue
 		}
 		if !ok {
 			res.ok, res.failed, res.output = false, i, jsTail(o, 3000)
