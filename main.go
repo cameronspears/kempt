@@ -1573,19 +1573,35 @@ func pieceSpans(file, text string) []pieceSpan {
 	return out
 }
 
-// piecesAt: which pieces (from pieceSpans) the text `needle`, about to be edited, sits in.
-func piecesAt(sp []pieceSpan, text, needle string) ([]string, bool) {
-	pos := strings.Index(text, needle)
-	if sp == nil || pos < 0 {
+// piecesAt: which pieces (from pieceSpans) the texts `needles`, about to be edited, sit in:
+// every place each occurs (an edit of text that isn't unique replaces it everywhere, or fails).
+// A needle not in the text (a MultiEdit's later edit of an earlier one's result) is skipped.
+func piecesAt(sp []pieceSpan, text string, needles []string) ([]string, bool) {
+	if sp == nil {
 		return nil, false
 	}
-	found := []string{}
-	for _, x := range sp {
-		if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && len(found) == 0 && pos >= x.s && pos < x.e) {
-			found = append(found, x.key)
+	found, seen := []string{}, false
+	for _, needle := range needles {
+		for from := 0; needle != "" && from <= len(text); {
+			k := strings.Index(text[from:], needle)
+			if k < 0 {
+				break
+			}
+			pos := from + k
+			from = pos + len(needle)
+			seen = true
+			n := 0 // a class's own piece counts only when the edit is in none of the pieces before it
+			for _, x := range sp {
+				if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && n == 0 && pos >= x.s && pos < x.e) {
+					n++
+					if !contains(found, x.key) {
+						found = append(found, x.key)
+					}
+				}
+			}
 		}
 	}
-	return found, true
+	return found, seen
 }
 
 func hook() {
@@ -1644,9 +1660,14 @@ func hook() {
 	rel := full[len(r.top)+1:]
 	up := upstream(r.common)
 	cur, err := os.ReadFile(file)
-	old := input.ToolInput.OldString
-	if old == nil && len(input.ToolInput.Edits) > 0 {
-		old = input.ToolInput.Edits[0].OldString
+	var olds []string // the texts about to be edited: an Edit's, or every one of a MultiEdit's
+	if o := input.ToolInput.OldString; o != nil && *o != "" {
+		olds = append(olds, *o)
+	}
+	for _, e := range input.ToolInput.Edits {
+		if e.OldString != nil && *e.OldString != "" {
+			olds = append(olds, *e.OldString)
+		}
 	}
 	var spans []pieceSpan // where each piece of my copy is: split once, only if another agent changed this file
 	spansOf := sync.OnceValue(func() []pieceSpan {
@@ -1655,7 +1676,7 @@ func hook() {
 		}
 		return spans
 	})
-	if old != nil && *old != "" {
+	if len(olds) > 0 {
 		go func() { // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
 			defer func() { _ = recover() }() // a panic here would exit 2 and block the edit; the next call re-panics where hook recovers
 			spansOf()
@@ -1664,8 +1685,8 @@ func hook() {
 	var mine []string
 	hasMine, done := false, false
 	mineOf := func() []string {
-		if !done && old != nil && *old != "" {
-			mine, hasMine = piecesAt(spansOf(), string(cur), *old) // Write = whole file
+		if !done && len(olds) > 0 {
+			mine, hasMine = piecesAt(spansOf(), string(cur), olds) // Write = whole file
 		}
 		done = true
 		return mine
