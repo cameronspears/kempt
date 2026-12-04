@@ -54,6 +54,9 @@ func checkSplit(t *testing.T, file, text string) {
 		}
 	}
 	splitNamed(file, text)
+	var us []use // rename's scope reading, with every name in the text as a use
+	lineDepths(text, true, func(a, b int, _ bool) { us = append(us, use{file: file, a: a, b: b}) })
+	shadows(text, true, us)
 }
 
 // TestSplitFuzz: random cuts, splices and junk in real sources (this repo's own scripts, plus
