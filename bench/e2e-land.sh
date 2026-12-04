@@ -80,4 +80,9 @@ cd ../B; echo BAD >> b.txt; git commit -qam "B breaks the check"
 for a in A B; do (cd ../$a && weft land > ../$a.out 2>&1; echo $? > ../$a.code) & done; wait
 want "the same in L's second batch: L's own landing still says landed, A lands, B is refused" "landed fmt2 L && grep -q '^landed' ../L.out && landed fmt2 A && ! landed fmt2 B"
 
+echo "-- main's own folder has uncommitted edits to a file the batch changes"
+plain dirty A; echo "an edit in main's folder" >> a.txt; cd ../A; echo A >> a.txt; git commit -qam "A work"
+weft land > ../A.out 2>&1; echo $? > ../A.code
+want "refused, naming main's folder and the file" "! landed dirty A && grep -q \"main's own folder (.*dirty/main)\" ../A.out && grep -q 'a.txt' ../A.out"
+want "  main didn't move and its folder's edit is untouched" "[ \"\$(git -C ../main log --format=%s main)\" = base ] && tail -1 ../main/a.txt | grep -q 'an edit' && [ ! -e ../main/.git/weft-moving ]"
 exit $bad

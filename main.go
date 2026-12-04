@@ -2726,16 +2726,19 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		}
 		return stacked{start, on}
 	}
-	moveMain := func(tipSha, before string) {
+	// moveMain: an error (and main's folder) when git refused to move main's folder (uncommitted
+	// edits there to a file the batch changes): git then changed nothing, main included.
+	moveMain := func(tipSha, before string) (string, error) {
 		wl := Git("worktree", "list", "--porcelain")
 		for _, b := range strings.Split(wl, "\n\n") {
 			if strings.Contains(b, "branch refs/heads/"+m) {
 				dir := regexp.MustCompile(`(?m)^worktree (.*)$`).FindStringSubmatch(b)[1]
-				Git("-C", dir, "merge", "--ff-only", "-q", tipSha)
-				return
+				_, err := gitIn(dir, []string{"merge", "--ff-only", "-q", tipSha}, nil)
+				return dir, err
 			}
 		}
 		Git("update-ref", "refs/heads/"+m, tipSha, before)
+		return "", nil
 	}
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
@@ -2785,7 +2788,23 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		}
 		movingStart(g.common, mv)
 		traceMark("moving main")
-		moveMain(t, r.start)
+		if dir, err := moveMain(t, r.start); err != nil {
+			if tip(g.common, m) != r.start {
+				panic(err) // main moved after all: the next landing tells the batch (finishMove)
+			}
+			_ = os.Remove(movingFile(g.common))
+			why := m + "'s own folder (" + dir + ") has uncommitted changes to files this landing changes, and moving " + m + " there would overwrite them"
+			if names := gitNames(err.(*gitErr).stderr); len(names) > 0 {
+				why += " (" + strings.Join(names, ", ") + ")"
+			} else {
+				why += " (git: " + gitReason(err.(*gitErr).stderr) + ")"
+			}
+			for _, x := range r.on {
+				qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", why)},
+					"next", "nothing landed and "+m+" didn't move. Whoever works in "+dir+" needs to commit or stash those changes there; then run weft land again"))
+			}
+			return
+		}
 		traceMark("main moved")
 		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
 		for _, x := range r.on {
