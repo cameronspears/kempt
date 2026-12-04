@@ -468,15 +468,6 @@ func softResetDenial(cmd, cwd string) string {
 		if !contains(f, "--soft") {
 			continue
 		}
-		target := ""
-		for _, a := range f {
-			if a == "main" || a == "master" || a == "origin/main" || a == "origin/master" {
-				target = a
-			}
-		}
-		if target == "" {
-			continue
-		}
 		dir := cwd
 		if c := strings.Fields(m[1]); len(c) == 2 {
 			dir = resolvePath(cwd, strings.Trim(c[1], `"'`))
@@ -484,6 +475,19 @@ func softResetDenial(cmd, cwd string) string {
 		r := repoOf(dir)
 		if r == nil || !weftOn(r.common) {
 			continue
+		}
+		names := map[string]bool{"main": true, "master": true}
+		if b := findMain(r.common); b != "" {
+			names[b] = true // a repo whose main is trunk or develop
+		}
+		target := ""
+		for _, a := range f {
+			if names[strings.TrimPrefix(a, "origin/")] {
+				target = a
+			}
+		}
+		if target == "" || tip(r.common, target) == "" {
+			continue // (no such branch here: git will refuse the reset itself)
 		}
 		if _, err := gitIn(dir, []string{"merge-base", "--is-ancestor", target, "HEAD"}, nil); err == nil {
 			continue // already contains main: the reset can't undo anyone's work

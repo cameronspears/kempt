@@ -2972,8 +2972,12 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 					names = append(names, p.fix.from+" → "+p.fix.to)
 				}
 				if carryRenames(".", base, save, fixes) > 0 {
-					if _, ok := TryGit("commit", "-q", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
+					// --no-verify: weft's own mechanical commit (as in sync); a hook that refused it
+					// left the edits in the leader's folder for the next batch to pick up.
+					if _, ok := TryGit("commit", "-q", "--no-verify", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
 						carried, problems = names, nil
+					} else {
+						Git("reset", "-q", "--hard") // only weft's edits: the problems stand, as if never carried
 					}
 				}
 			}
