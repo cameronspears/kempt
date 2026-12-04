@@ -1,0 +1,212 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// testRepo: a fresh repo in a temp folder with git's config isolated, and weft working in it
+// (the current directory) until the test ends.
+func testRepo(t *testing.T) (dir string, git func(args ...string) string, write func(f, s string)) {
+	t.Helper()
+	dir, _ = filepath.EvalSymlinks(t.TempDir())
+	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@a", "GIT_COMMITTER_NAME": "c", "GIT_COMMITTER_EMAIL": "c@c"} {
+		t.Setenv(k, v)
+	}
+	git = func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write = func(f, s string) {
+		t.Helper()
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	here, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(here) })
+	return
+}
+
+// TestSplitAndKeepsShellState: a chain is only split where each part means the same in a shell
+// of its own. `cd sub && test -f x` split in two ran `test -f x` at the top.
+func TestSplitAndKeepsShellState(t *testing.T) {
+	for in, want := range map[string][]string{
+		"tsc --noEmit && node sim.mjs":          {"tsc --noEmit", "node sim.mjs"},
+		"FOO=bar make && make test":             {"FOO=bar make", "make test"},
+		"a; b && c":                             {"a; b && c"},
+		"cd sub && test -f x":                   {"cd sub && test -f x"},
+		"export X=1 && test $X = 1":             {"export X=1 && test $X = 1"},
+		"source venv/bin/activate && pytest":    {"source venv/bin/activate && pytest"},
+		". venv/bin/activate && pytest":         {". venv/bin/activate && pytest"},
+		"set -e && make":                        {"set -e && make"},
+		"VAR=1 && test $VAR = 1":                {"VAR=1 && test $VAR = 1"},
+		`X="a b" Y=2 && echo $X`:                {`X="a b" Y=2 && echo $X`},
+		"npm run lint && pushd web && npm test": {"npm run lint && pushd web && npm test"},
+	} {
+		if got := splitAnd(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("splitAnd(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// And what that one step does: the whole chain in one shell.
+	testRepo(t)
+	if err := os.MkdirAll("sub", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("sub/x", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range checkSteps("cd sub && test -f x") {
+		if o, ok := s.run(); !ok {
+			t.Errorf("step %q failed: %s", s.cmd, o)
+		}
+	}
+}
+
+// TestChecksRunAtTop: weft land run from a subfolder finds the project's check in the top
+// package.json and runs checks at the top (it used to skip them, or run them in the subfolder,
+// and remember a pass for that code).
+func TestChecksRunAtTop(t *testing.T) {
+	dir, git, write := testRepo(t)
+	write("package.json", `{"scripts":{"check":"test -f package.json"}}`)
+	write("sub/s.txt", "s\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	if err := os.Chdir(filepath.Join(dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if got := autoCheck(); got != "npm run -s check" {
+		t.Errorf("autoCheck from a subfolder = %q", got)
+	}
+	if o, ok := runCmdEnv("test -f package.json", nil); !ok {
+		t.Errorf("a check run from a subfolder didn't run at the top: %s", o)
+	}
+}
+
+// TestNoNewErrorsIsNotAPass: a step that fails, but only with errors main has too, lets the
+// change through; it must not be remembered as passing on that code. Once main is fixed, the
+// same code (a revert of the fix) has to fail the step, not skip it as "already passed".
+func TestNoNewErrorsIsNotAPass(t *testing.T) {
+	_, git, write := testRepo(t)
+	write("check.sh", "if [ -s errs ]; then cat errs; exit 1; fi\n")
+	write("errs", "a.ts(1,1): error TS2304: Cannot find name 'x'.\n")
+	git("add", "-A")
+	git("commit", "-qm", "main, with an error")
+	m1 := git("rev-parse", "HEAD")
+	write("b.txt", "b\n")
+	git("add", "-A")
+	git("commit", "-qm", "a change that adds no new error")
+	bad := git("rev-parse", "HEAD")
+	head := func() string { return Git("rev-parse", "HEAD") }
+	if c := newChecker("sh check.sh", head).runUpTo(m1, -1); !c.ok {
+		t.Fatalf("a change adding no new errors was refused: %s", c.output)
+	}
+	write("errs", "")
+	git("commit", "-qam", "main fixes the error")
+	m2 := git("rev-parse", "HEAD")
+	git("checkout", "-q", "--detach", bad) // the same code again, now on a main that passes
+	c := newChecker("sh check.sh", head).runUpTo(m2, -1)
+	if c.ok {
+		t.Fatalf("the step was skipped as passed on code that fails it: %v", c.steps)
+	}
+}
+
+// TestPickWhy: a cherry-pick that stops for something other than a clash says git's reason.
+func TestPickWhy(t *testing.T) {
+	_, git, write := testRepo(t)
+	write("a.txt", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	git("checkout", "-q", "-b", "other")
+	write("notes.txt", "theirs\n")
+	write("a.txt", "theirs\n")
+	git("add", "-A")
+	git("commit", "-qm", "other")
+	git("checkout", "-q", "main")
+	write("notes.txt", "mine, untracked\n")
+	_, err := gitIn("", []string{"cherry-pick", "other"}, nil)
+	if why := pickWhy(err); strings.Contains(why, "same lines") || !strings.Contains(why, "notes.txt") {
+		t.Errorf("untracked file in the way: %q", why)
+	}
+	os.Remove("notes.txt")
+	write("a.txt", "mine\n")
+	git("commit", "-qam", "mine")
+	_, err = gitIn("", []string{"cherry-pick", "other"}, nil)
+	if why := pickWhy(err); why != "same lines changed on both sides" {
+		t.Errorf("a real clash: %q", why)
+	}
+}
+
+// TestMoveAside: the leader's untracked and ignored files at paths the batch writes are moved
+// out of the way, nothing else is, and they come back, or are kept safe where the landing put a
+// tracked file of the same name.
+func TestMoveAside(t *testing.T) {
+	dir, git, write := testRepo(t)
+	write(".gitignore", ".env\nbuild/\n")
+	write("a.txt", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	start := git("rev-parse", "HEAD")
+	git("checkout", "-q", "-b", "other")
+	write("notes.txt", "theirs\n")
+	write(".env", "theirs\n")
+	write("build", "a file where I have a folder\n")
+	write("a.txt", "theirs\n")
+	git("add", "-f", "-A")
+	git("commit", "-qm", "other")
+	head := git("rev-parse", "HEAD")
+	git("checkout", "-q", "main")
+	write("notes.txt", "mine\n")
+	write(".env", "SECRET=mine\n")
+	write("build/out.js", "built\n")
+	write("scratch.txt", "not in the way\n")
+	g := repoOf(dir)
+	way := inTheWay(g, start, []string{head})
+	if want := []string{".env", "build", "notes.txt"}; !reflect.DeepEqual(way, want) {
+		t.Fatalf("in the way: %q, want %q", way, want)
+	}
+	if err := moveAside(g, way); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "notes.txt")) || !exists(filepath.Join(dir, "scratch.txt")) {
+		t.Fatal("moved the wrong files")
+	}
+	git("reset", "-q", "--hard", head) // what landing does here: other's files now in their place
+	git("reset", "-q", "--hard", start)
+	write("notes.txt", "a new file of the same name since\n")
+	notes := putBack(g.gitDir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ".env")); string(b) != "SECRET=mine\n" {
+		t.Errorf(".env not put back: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "build/out.js")); string(b) != "built\n" {
+		t.Errorf("build/ not put back: %q", b)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "notes.txt") {
+		t.Fatalf("notes: %q", notes)
+	}
+	if b, _ := os.ReadFile(filepath.Join(g.gitDir, "weft-kept", "notes.txt")); string(b) != "mine\n" {
+		t.Errorf("notes.txt not kept: %q", b)
+	}
+	if exists(asideDir(g.gitDir)) {
+		t.Error("aside folder left behind")
+	}
+}

@@ -1946,6 +1946,7 @@ func hook() {
 // runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
 func runCmdEnv(check string, env []string) (string, bool) {
 	cmd := checkCmd(check, env)
+	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder weft was run from
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	done := make(chan error, 1)
@@ -2418,6 +2419,9 @@ func land(args []string) {
 		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
 			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
+		for _, n := range putBack(r.gitDir) {
+			fmt.Fprintln(os.Stderr, n)
+		}
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
 			_ = os.Remove(qfile(h.branch))
 		}
@@ -2533,10 +2537,33 @@ func land(args []string) {
 			break
 		}
 		sortStable(batch, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
-		leadBatch(batch, m, h.branch)
+		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
+			// My own landing is settled: a later batch going wrong must not end this run with
+			// its error, as if mine had failed. Its agents are still waiting and land themselves.
+			if !leadLater(batch, m, h.branch) {
+				break
+			}
+		} else if !leadBatch(batch, m, h.branch) {
+			break
+		}
 	}
 	unlock()
 	settle(qread(h.branch), m, args)
+}
+
+// leadLater: lead a batch after my own landing is settled. false if it stopped with an error,
+// which is then said as being about their batch, not mine.
+func leadLater(batch []*Obj, m, myBranch string) (ok bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, quiet := x.(exitCode); !quiet {
+				fmt.Fprintln(os.Stderr, x)
+			}
+			fmt.Fprintln(os.Stderr, "weft land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
+			ok = false
+		}
+	}()
+	return leadBatch(batch, m, myBranch)
 }
 
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
@@ -2581,7 +2608,7 @@ type onEntry struct {
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
 // project's installed packages are there for the checks. My branch is restored afterwards.
-func leadBatch(batch []*Obj, m, myBranch string) {
+func leadBatch(batch []*Obj, m, myBranch string) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
 	check, _ := TryGit("config", "weft.check")
@@ -2592,6 +2619,25 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	var gd guard
 	gd.load(g.common)
 	busyStart(g.gitDir, "land", myBranch) // from here until the deferred restore, this folder is off its branch
+	var heads []string
+	for _, e := range batch {
+		heads = append(heads, str(e, "head"))
+	}
+	if way := inTheWay(g, tip(g.common, m), heads); len(way) > 0 {
+		if err := moveAside(g, way); err != nil {
+			// Nobody else's fault: lead nothing, so the others can land with another leader.
+			busyEnd(g.gitDir)
+			if e := qread(myBranch); e != nil && str(e, "status") == "waiting" {
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "lead the landing", "ok", false, "why", way[0]+" in this folder isn't tracked by git, the work being landed writes that path, and weft couldn't move it out of the way ("+err.Error()+")")}, "next", "nothing changed: move "+way[0]+" out of this folder, then run weft land again"))
+			}
+			return false
+		}
+	}
+	defer func() { // after the restore below, even if that fails
+		for _, n := range putBack(g.gitDir) {
+			inboxAdd(g.common, g.top, n)
+		}
+	}()
 	alreadyLanded := landedOrig(g.common)
 	ck := newChecker(check, HEAD)
 	upTo := -1 // while hunting a culprit: the last step to run
@@ -2603,7 +2649,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	stack := func(entries []*Obj) stacked {
 		start := tip(g.common, m)
 		var on []onEntry
-		Git("checkout", "-q", "--detach", start)
+		// -f once a check has run here: a check can rewrite tracked files (a formatter), and those
+		// edits mean nothing for the next stack (git refused to move over them, ending the land).
+		Git(ck.discard("checkout", "-q", "--detach", start)...)
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
 		// With recent landings to protect, also what all their commits add and remove, in one call.
@@ -2779,15 +2827,20 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			save, base := HEAD(), got(2*i, "merge-base", str(e, "head"), start)
 			commits := lines(got(2*i+1, "rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
-			picked := true
+			picked, why := true, ""
 			if len(commits) > 0 {
 				_, err := gitLong(g.gitDir, append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)
 				picked = err == nil
+				why = pickWhy(err)
 			}
 			if !picked {
 				TryGit("cherry-pick", "--abort")
 				Git("reset", "-q", "--hard", save)
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", "same lines changed on both sides")}, "next", "run: weft sync   (it shows exactly where), then weft land"))
+				next := "run: weft sync   (it shows exactly where), then weft land"
+				if why != "same lines changed on both sides" {
+					next = "that isn't a clash with main, and nothing changed: run weft land again, and if it stops the same way, fix what git names"
+				}
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", why)}, "next", next))
 				continue
 			}
 			problems := breaksTogether(".", base, str(e, "head"), save)
@@ -2838,16 +2891,19 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		}
 		return stacked{start, on}
 	}
-	moveMain := func(tipSha, before string) {
+	// moveMain: an error (and main's folder) when git refused to move main's folder (uncommitted
+	// edits there to a file the batch changes): git then changed nothing, main included.
+	moveMain := func(tipSha, before string) (string, error) {
 		wl := Git("worktree", "list", "--porcelain")
 		for _, b := range strings.Split(wl, "\n\n") {
 			if strings.Contains(b, "branch refs/heads/"+m) {
 				dir := regexp.MustCompile(`(?m)^worktree (.*)$`).FindStringSubmatch(b)[1]
-				Git("-C", dir, "merge", "--ff-only", "-q", tipSha)
-				return
+				_, err := gitIn(dir, []string{"merge", "--ff-only", "-q", tipSha}, nil)
+				return dir, err
 			}
 		}
 		Git("update-ref", "refs/heads/"+m, tipSha, before)
+		return "", nil
 	}
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
@@ -2897,7 +2953,23 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		}
 		movingStart(g.common, mv)
 		traceMark("moving main")
-		moveMain(t, r.start)
+		if dir, err := moveMain(t, r.start); err != nil {
+			if tip(g.common, m) != r.start {
+				panic(err) // main moved after all: the next landing tells the batch (finishMove)
+			}
+			_ = os.Remove(movingFile(g.common))
+			why := m + "'s own folder (" + dir + ") has uncommitted changes to files this landing changes, and moving " + m + " there would overwrite them"
+			if names := gitNames(err.(*gitErr).stderr); len(names) > 0 {
+				why += " (" + strings.Join(names, ", ") + ")"
+			} else {
+				why += " (git: " + gitReason(err.(*gitErr).stderr) + ")"
+			}
+			for _, x := range r.on {
+				qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", why)},
+					"next", "nothing landed and "+m+" didn't move. Whoever works in "+dir+" needs to commit or stash those changes there; then run weft land again"))
+			}
+			return
+		}
 		traceMark("main moved")
 		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
 		for _, x := range r.on {
@@ -2937,13 +3009,13 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		bad := map[*Obj]checkResult{}
 		if !known {
 			r := stack(append(append([]*Obj{}, good...), these...))
-			on := map[*Obj]bool{}
+			on := map[string]bool{} // by branch: stacking hands back copies of the entries
 			for _, x := range r.on {
-				on[x.e] = true
+				on[str(x.e, "branch")] = true
 			}
 			var kept []*Obj // stacking can refuse a change; it then drops out here
 			for _, e := range these {
-				if on[e] {
+				if on[str(e, "branch")] {
 					kept = append(kept, e)
 				}
 			}
@@ -2974,11 +3046,11 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		c := ck.runUpTo(r.start, -1)
 		if c.ok {
 			landed(r, len(r.on), c.steps)
-			return
+			return true
 		}
 		if len(r.on) == 1 {
 			refuseCheck(r.on[0].e, c)
-			return
+			return true
 		}
 		upTo = c.failed
 		pass, bad := culprits(nil, entries(r.on), true)
@@ -2986,13 +3058,41 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			for _, x := range r.on {
 				refuseCheck(x.e, c)
 			}
-			return
+			return true
 		}
 		for e, br := range bad {
 			refuseCheck(e, br)
 		}
 		r = stack(pass)
 	}
+	return true
+}
+
+// pickWhy: why putting a branch's commits on main stopped. A clash says so; anything else (a file
+// in the leader's way, a hook) is git's own words, never "same lines changed" when none were.
+func pickWhy(err error) string {
+	ge, ok := err.(*gitErr)
+	if err == nil {
+		return ""
+	}
+	if !ok || strings.Contains(ge.stdout+ge.stderr, "CONFLICT") {
+		return "same lines changed on both sides"
+	}
+	if names := gitNames(ge.stderr); len(names) > 0 {
+		return "git: " + gitReason(ge.stderr) + " (" + strings.Join(names, ", ") + ")"
+	}
+	return "git: " + gitReason(ge.stderr)
+}
+
+// gitNames: the files git lists, indented, under an error ("would be overwritten by merge:").
+func gitNames(stderr string) []string {
+	var names []string
+	for _, l := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(l, "\t") {
+			names = append(names, strings.TrimSpace(l))
+		}
+	}
+	return names
 }
 
 // settle: report how my entry went; if it landed, bring my branch level with main. One plain
@@ -3016,8 +3116,14 @@ func settle(e *Obj, m string, args []string) {
 	var details []string
 	if str(e, "status") == "landed" {
 		summary, details = landNews(e, m)
+		stale := false
 		if g := repo(); headOf(g.gitDir, g.common).sha != tip(g.common, m) {
-			TryGit("reset", "-q", "--keep", m) // my work is on main now
+			if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil { // my work is on main now
+				// (a file git doesn't track where main now has one): the work is on main, but this
+				// folder isn't, and carrying on from it would build on the old commits.
+				stale = true
+				summary += ", but this folder couldn't be moved onto it, so your branch is still on your old commits (git: " + gitReason(err.(*gitErr).stderr) + "). Move what git names out of the way, then run: git reset --keep " + m
+			}
 		}
 		if contains(args, "--push") {
 			code = 0
@@ -3051,6 +3157,9 @@ func settle(e *Obj, m string, args []string) {
 			report.Set("steps", steps)
 		} else {
 			code = 0
+		}
+		if stale {
+			code = 1 // as with a failed push: landed, but not everything this said it would do happened
 		}
 	} else {
 		summary = "not landed"
@@ -3116,9 +3225,10 @@ func stepWhy(o *Obj) (string, []string) {
 	return name + " failed", nil
 }
 
-// autoCheck: no check set? Use the project's own quick check if package.json has one.
+// autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
+// of the repo, not wherever weft was run from).
 func autoCheck() string {
-	s, ok := read("package.json")
+	s, ok := read(filepath.Join(repo().top, "package.json"))
 	if !ok {
 		return ""
 	}
