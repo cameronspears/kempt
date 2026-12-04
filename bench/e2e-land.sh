@@ -55,6 +55,18 @@ lead() {
 }
 landed() { [ "$(cat "$W/$1/$2.code")" = 0 ]; }
 
+echo "-- the leader's untracked files, where another agent commits a file of the same name"
+plain own A B; cd ../A; echo "A's notes" > notes.txt; echo A >> a.txt; git commit -qam "A work"
+cd ../B; echo "B's notes" > notes.txt; git add notes.txt; git commit -qm "B adds notes.txt"
+lead own A B
+want "A leads a batch with B's notes.txt: both land" "landed own A && landed own B"
+want "  A's own untracked notes.txt is kept, and A is told where" "f=\$(sed -n 's/.*your copy is safe at //p' ../A.out) && [ -n \"\$f\" ] && [ \"\$(cat \"\$f\")\" = \"A's notes\" ]"
+plain own2 A B; git config weft.check "sleep 1"; cd ../A; echo "A's notes" > notes.txt; echo A >> a.txt; git commit -qam "A work"
+cd ../B; echo "B's notes" > notes.txt; git add notes.txt; git commit -qm "B adds notes.txt"
+(cd ../A && weft land > ../A.out 2>&1; echo $? > ../A.code) & sleep 0.5; (cd ../B && weft land > ../B.out 2>&1; echo $? > ../B.code); wait
+want "B, alone in A's second batch, lands (it was told \"same lines changed\")" "landed own2 B"
+want "  A's notes.txt is untouched, and A is told its folder couldn't follow main" "[ \"\$(cat ../A/notes.txt)\" = \"A's notes\" ] && grep -q 'git reset --keep main' ../A.out && ! landed own2 A"
+
 echo "-- a check that rewrites a tracked file, and a broken change to find"
 plain fmt L A B; git config weft.check "echo x >> a.txt && ! grep -q BAD b.txt"
 cd ../L; echo L >> a.txt; git commit -qam "L work"; cd ../A; sed -i.bak 1s/^/A/ a.txt && rm a.txt.bak; git commit -qam "A work"

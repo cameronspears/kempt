@@ -1,0 +1,129 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// testRepo: a fresh repo in a temp folder with git's config isolated, and weft working in it
+// (the current directory) until the test ends.
+func testRepo(t *testing.T) (dir string, git func(args ...string) string, write func(f, s string)) {
+	t.Helper()
+	dir, _ = filepath.EvalSymlinks(t.TempDir())
+	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@a", "GIT_COMMITTER_NAME": "c", "GIT_COMMITTER_EMAIL": "c@c"} {
+		t.Setenv(k, v)
+	}
+	git = func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write = func(f, s string) {
+		t.Helper()
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	here, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(here) })
+	return
+}
+
+// TestPickWhy: a cherry-pick that stops for something other than a clash says git's reason.
+func TestPickWhy(t *testing.T) {
+	_, git, write := testRepo(t)
+	write("a.txt", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	git("checkout", "-q", "-b", "other")
+	write("notes.txt", "theirs\n")
+	write("a.txt", "theirs\n")
+	git("add", "-A")
+	git("commit", "-qm", "other")
+	git("checkout", "-q", "main")
+	write("notes.txt", "mine, untracked\n")
+	_, err := gitIn("", []string{"cherry-pick", "other"}, nil)
+	if why := pickWhy(err); strings.Contains(why, "same lines") || !strings.Contains(why, "notes.txt") {
+		t.Errorf("untracked file in the way: %q", why)
+	}
+	os.Remove("notes.txt")
+	write("a.txt", "mine\n")
+	git("commit", "-qam", "mine")
+	_, err = gitIn("", []string{"cherry-pick", "other"}, nil)
+	if why := pickWhy(err); why != "same lines changed on both sides" {
+		t.Errorf("a real clash: %q", why)
+	}
+}
+
+// TestMoveAside: the leader's untracked and ignored files at paths the batch writes are moved
+// out of the way, nothing else is, and they come back, or are kept safe where the landing put a
+// tracked file of the same name.
+func TestMoveAside(t *testing.T) {
+	dir, git, write := testRepo(t)
+	write(".gitignore", ".env\nbuild/\n")
+	write("a.txt", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	start := git("rev-parse", "HEAD")
+	git("checkout", "-q", "-b", "other")
+	write("notes.txt", "theirs\n")
+	write(".env", "theirs\n")
+	write("build", "a file where I have a folder\n")
+	write("a.txt", "theirs\n")
+	git("add", "-f", "-A")
+	git("commit", "-qm", "other")
+	head := git("rev-parse", "HEAD")
+	git("checkout", "-q", "main")
+	write("notes.txt", "mine\n")
+	write(".env", "SECRET=mine\n")
+	write("build/out.js", "built\n")
+	write("scratch.txt", "not in the way\n")
+	g := repoOf(dir)
+	way := inTheWay(g, start, []string{head})
+	if want := []string{".env", "build", "notes.txt"}; !reflect.DeepEqual(way, want) {
+		t.Fatalf("in the way: %q, want %q", way, want)
+	}
+	if err := moveAside(g, way); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "notes.txt")) || !exists(filepath.Join(dir, "scratch.txt")) {
+		t.Fatal("moved the wrong files")
+	}
+	git("reset", "-q", "--hard", head) // what landing does here: other's files now in their place
+	git("reset", "-q", "--hard", start)
+	write("notes.txt", "a new file of the same name since\n")
+	notes := putBack(g.gitDir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ".env")); string(b) != "SECRET=mine\n" {
+		t.Errorf(".env not put back: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "build/out.js")); string(b) != "built\n" {
+		t.Errorf("build/ not put back: %q", b)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "notes.txt") {
+		t.Fatalf("notes: %q", notes)
+	}
+	if b, _ := os.ReadFile(filepath.Join(g.gitDir, "weft-kept", "notes.txt")); string(b) != "mine\n" {
+		t.Errorf("notes.txt not kept: %q", b)
+	}
+	if exists(asideDir(g.gitDir)) {
+		t.Error("aside folder left behind")
+	}
+}
