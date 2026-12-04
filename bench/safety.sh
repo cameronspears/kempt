@@ -27,9 +27,11 @@ step "landings and syncs killed at random moments and at the worst ones" node be
 step "wipe-out replay (2 Dec)" bash bench/guard.sh "$W/guard"
 step "push-hang replay (3 Dec)" bash bench/e2e-hang.sh "$W/hang"
 step "breaks-together and landing rush" bash bench/e2e-land.sh "$W/land"
+step "Go (weft itself), Python and Rust: rename, call the old name, add at one spot, land" bash bench/e2e-lang.sh "$W/lang"
 
 # Real commits of public repos, pinned so the cases never change. zustand found 21 quiet wrong
 # Markdown merges (a line both sides rewrote, kept twice) that weft's own benchmarks missed.
+# cobra (Go), click (Python) and fd (Rust) hold the language profiles to their scores.
 : > "$W/merge.out"
 while read -r name url sha; do
   d=$REPOS/$name
@@ -41,6 +43,9 @@ while read -r name url sha; do
 done <<'EOF'
 zustand https://github.com/pmndrs/zustand e76346b36c1e29e4de747996748fda3b22cda6d9
 swr https://github.com/vercel/swr 8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f
+cobra https://github.com/spf13/cobra adbc8813901bba65827259daa8e22ff94ec1f30e
+click https://github.com/pallets/click 08b803cf32ceb2ae6a772c62d5da42757a897d44
+fd https://github.com/sharkdp/fd e6d20995b0a95f1133649c71d4f40e018bb9172f
 EOF
 step "stuck and surprised replays (1-3 Dec)" sh -c "wait_for() { while kill -0 $STUCK 2>/dev/null; do sleep 1; done; }; wait_for; cat '$W/stuck.log'; ! grep -q '^WRONG' '$W/stuck.log' && grep -q '^ok    B left the queue' '$W/stuck.log'"
 if node bench/safety.mjs "$W/merge.out" > "$W/score.log" 2>&1; then cat "$W/score.log"; else cat "$W/score.log"; fail=1; fi

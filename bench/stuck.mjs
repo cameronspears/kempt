@@ -14,7 +14,7 @@ const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const show = process.argv.includes('--show');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
-const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|md|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
+const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|go|pyi?|rs|md|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
 const L = t => t.split(/(?<=\n)/);
 const splice = (lines, at, del, add) => { const o = [...lines]; o.splice(at, del, ...add); return o.join(''); };
 const blank = () => ({ cases: 0, ...Object.fromEntries(TOOLS.map(t => [t, { stuck: 0, right: 0, wrong: 0 }])) });

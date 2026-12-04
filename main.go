@@ -2287,12 +2287,17 @@ func rename(args []string) {
 	// name at a spot weft changed is undone; an error naming the old name is renamed. Then again.
 	errRe := regexp.MustCompile(`(?m)^([^\t\n\v\f\r (][^(\n]*)\((\d+),(\d+)\): error TS\d+: ([^\n\r]*)$`)
 	// Go's compiler, the same way: "x.go:12:7: v.new undefined (type T has no field or method new)"
+	// and Rust's: "error[E0599]: no method named `new` found …\n  --> src/x.rs:12:7"
+	rustErrRe := regexp.MustCompile("(?m)^error\\[E\\d+\\]: ([^\\n]*)\\n\\s*--> ([^:\\n]+\\.rs):(\\d+):(\\d+)")
 	goErrRe := regexp.MustCompile(`(?m)^(?:vet: )?([^\s:][^:\n]*\.go):(\d+):(\d+): ([^\n]*(?:undefined|has no field or method)[^\n]*)$`)
 	for round := 0; failed != "" && round < 4; round++ {
 		acted := 0
 		ms := errRe.FindAllStringSubmatch(failed, -1)
 		for _, m := range goErrRe.FindAllStringSubmatch(failed, -1) {
 			ms = append(ms, append(m, "go"))
+		}
+		for _, m := range rustErrRe.FindAllStringSubmatch(failed, -1) { // file, line, column, message
+			ms = append(ms, []string{m[0], m[2], m[3], m[4], m[1], "rust"})
 		}
 		for _, m := range ms {
 			file, ln, col, msg := m[1], atoiJS(m[2]), atoiJS(m[3]), m[4]
@@ -2309,7 +2314,17 @@ func rename(args []string) {
 			for _, l := range ls[:max(0, ln-1)] {
 				pos += len(l) + 1
 			}
-			if isGo {
+			if isGo && m[5] == "rust" { // Rust counts characters
+				l := ls[max(0, ln-1)]
+				k := 0
+				for i := range l {
+					if k == col-1 {
+						pos += i
+						break
+					}
+					k++
+				}
+			} else if isGo {
 				pos += col - 1 // Go counts bytes
 			} else {
 				pos += utf16Offset(ls[max(0, ln-1)], col-1)

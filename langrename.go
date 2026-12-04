@@ -117,6 +117,9 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 		return renamePlan{refused: from + " is defined in more than one place (" + describeDefs(defs) + "), and weft can't tell whose uses are whose. Say which, e.g.: weft rename " + from + " " + to + " " + hint}, true
 	}
 	d := defs[0]
+	if d.kind == "mod" {
+		return renamePlan{refused: from + " is a module: renaming it means renaming its file too, which weft rename doesn't do"}, true
+	}
 	if len(clash) > 0 {
 		return renamePlan{refused: "can't rename to " + to + ": it is already defined (" + describeDefs(clash) + ")"}, true
 	}
@@ -167,8 +170,17 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 		var inEx []int // where the old name sits inside an Example function's name
 		var toUsed bool
 		foreign := false
-		// Go: a top-level name lives in its package (its folder); elsewhere only pkg.Name reaches it
+		// Go: a top-level name lives in its package (its folder); elsewhere only pkg.Name reaches it.
+		// Python: in its module (its file); elsewhere only module.name, or a name imported from it.
 		outside := lg == goLang && !member && path.Dir(f.path) != path.Dir(d.file)
+		if lg == pyLang && !member && f.path != d.file {
+			outside = true
+			for _, m := range pyFrom.FindAllStringSubmatch(text, -1) {
+				if (m[1] == defPkg || strings.HasSuffix(m[1], "."+defPkg)) && hasWord(m[2], from) {
+					outside = false // from <module> import <name>
+				}
+			}
+		}
 		scanLang(text, &lg.scan, func(a, b int) {
 			w := text[a:b]
 			if lg == goLang && strings.HasPrefix(w, "Example") && strings.HasSuffix(f.path, "_test.go") {
@@ -205,7 +217,7 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 						return
 					case lg == goLang && imports[before] && before != defPkg:
 						return // another package's name
-					case lg == pyLang && before != "self" && before != "cls" && before != d.cls:
+					case lg == pyLang && member && before != "self" && before != "cls" && before != d.cls:
 						foreign = true // someone else's .name, maybe: Python can't check it
 						return
 					}
@@ -241,6 +253,7 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 
 var (
 	goInterface = regexp.MustCompile(`^(?:\s*//[^\n]*\n)*\s*type\s+\w+(?:\[[^\]]*\])?\s+interface\b`)
+	pyFrom      = regexp.MustCompile(`(?m)^\s*from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n]*)`)
 	goPackage   = regexp.MustCompile(`(?m)^package\s+(\w+)`)
 	goImport    = regexp.MustCompile(`(?m)^\s*(?:import\s+)?([\w.]+\s+)?"([^"]+)"\s*$`)
 )
