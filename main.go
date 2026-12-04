@@ -275,7 +275,33 @@ func rollback() {
 	out("weft is back on the one installed before (older than v0.2.11, so it can't say its version or roll forward itself). To return to the newest: curl -fsSL https://raw.githubusercontent.com/cameronspears/weft/main/install.sh | sh")
 }
 
+// readSettings: Claude Code's settings.json, read so that writing it back changes only weft's
+// hook: a leading BOM (some editors on Windows write one) is set aside and kept, and values weft
+// doesn't touch keep their exact text. why says what is wrong if it can't be read as JSON.
+func readSettings(sp string) (st *Obj, bom string, why string) {
+	s, ok := read(sp)
+	if !ok {
+		return NewObj(), "", ""
+	}
+	if strings.HasPrefix(s, "\ufeff") {
+		s, bom = s[3:], "\ufeff"
+	}
+	v, ok := parseJSONKeep(s)
+	if o, isObj := v.(*Obj); ok && isObj {
+		return o, bom, ""
+	}
+	return nil, "", "can't read " + sp + " as JSON"
+}
+func writeSettings(sp string, st *Obj, bom string) error {
+	return os.WriteFile(sp, []byte(bom+stringify(st, "  ")+"\n"), 0o644)
+}
+
 func install(args []string) {
+	sp := filepath.Join(claudeDir(), "settings.json")
+	st, bom, why := readSettings(sp)
+	if why != "" && !contains(args, "--git-only") { // before anything changes: all of install, or none
+		die(why + "; fix it or run: weft install --git-only. Nothing was changed.")
+	}
 	l := live()
 	must(os.MkdirAll(l, 0o755))
 	bin := filepath.Join(l, "weft")
@@ -309,16 +335,6 @@ func install(args []string) {
 	done = append(done, "git merges by function for "+strings.Join(files, " "))
 	if !contains(args, "--git-only") {
 		// 2. Claude Code: the pre-edit warning hook (merged into settings, nothing else touched)
-		sp := filepath.Join(claudeDir(), "settings.json")
-		st := NewObj()
-		if s, ok := read(sp); ok {
-			v, ok := parseJSON(s)
-			o, isObj := v.(*Obj)
-			if !ok || !isObj {
-				die("can't read " + sp + " as JSON; fix it or run: weft install --git-only")
-			}
-			st = o
-		}
 		hooks, _ := st.vals["hooks"].(*Obj)
 		if hooks == nil {
 			hooks = NewObj()
@@ -329,7 +345,7 @@ func install(args []string) {
 		pre = append(pre, obj("matcher", "Edit|Write|MultiEdit|Bash", "hooks", []J{obj("type", "command", "command", `"`+bin+`" hook`, "timeout", 10)}))
 		hooks.Set("PreToolUse", pre)
 		_ = os.MkdirAll(claudeDir(), 0o755)
-		must(os.WriteFile(sp, []byte(stringify(st, "  ")+"\n"), 0o644))
+		must(writeSettings(sp, st, bom))
 		done = append(done, "Claude Code warns an agent before it edits a function another agent is changing, and stops a `git reset --soft main` that would undo others' work")
 		// 3. Claude Code: how to use weft, in the global CLAUDE.md
 		mp := filepath.Join(claudeDir(), "CLAUDE.md")
@@ -375,28 +391,35 @@ func off() {
 		must(os.WriteFile(f, []byte(replaceFirstRe(markedBlock(), s, "")), 0o644))
 	}
 	sp := filepath.Join(claudeDir(), "settings.json")
-	if s, ok := read(sp); ok {
-		if v, ok := parseJSON(s); ok {
-			if st, ok := v.(*Obj); ok {
-				if hooks, ok := st.vals["hooks"].(*Obj); ok {
-					if pre, ok := hooks.vals["PreToolUse"].([]J); ok {
-						pre = dropWeftHooks(pre)
-						if len(pre) == 0 {
-							hooks.Del("PreToolUse")
-						} else {
-							hooks.Set("PreToolUse", pre)
-						}
-					}
+	st, bom, why := readSettings(sp)
+	if why == "" && exists(sp) {
+		if hooks, ok := st.vals["hooks"].(*Obj); ok {
+			if pre, ok := hooks.vals["PreToolUse"].([]J); ok {
+				pre = dropWeftHooks(pre)
+				if len(pre) == 0 {
+					hooks.Del("PreToolUse")
+				} else {
+					hooks.Set("PreToolUse", pre)
 				}
-				_ = os.WriteFile(sp, []byte(stringify(st, "  ")+"\n"), 0o644)
 			}
+		}
+		if err := writeSettings(sp, st, bom); err != nil {
+			why = "can't write " + sp + " (" + err.Error() + ")"
 		}
 	}
 	mp := filepath.Join(claudeDir(), "CLAUDE.md")
 	if s, ok := read(mp); ok {
 		must(os.WriteFile(mp, []byte(replaceFirstRe(regexp.MustCompile(`\n*<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?`), s, "\n")), 0o644))
 	}
-	out(obj("ok", true, "off", []J{"git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)", "the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed"}))
+	plain := "git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)"
+	if why != "" {
+		// Said plainly: this once reported the hook removed when it was still there.
+		out(obj("ok", false, "off", []J{plain, "the weft notes in ~/.claude/CLAUDE.md are removed"},
+			"notDone", "the Claude Code hook is still in "+sp+": "+why+", so weft left it alone (with weft off, the hook says nothing)",
+			"next", "fix the JSON in "+sp+" (or delete weft's \"hook\" entry under PreToolUse by hand), then run weft off again"))
+		exit(1)
+	}
+	out(obj("ok", true, "off", []J{plain, "the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed"}))
 }
 
 // git calls this with: base file, ours file (write result here), theirs file, path.
