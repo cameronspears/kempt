@@ -543,9 +543,13 @@ func cut(lines []string, span func(a, b int) string, depths []depthLine, from, t
 // codeSplits: splitCode(text, file) != nil, without cutting the pieces (it fails only on
 // brackets that don't balance).
 func codeSplits(text, file string) bool {
-	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
+	depths := lineDepths(text, jsxFile(file), nil)
 	return !(depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n"))
 }
+
+// jsxFile: can this file hold JSX? Plain .js files often do (in TypeScript only .tsx can:
+// there <T> is a type).
+func jsxFile(file string) bool { return jsre(`\.([jt]sx|m?js|cjs)$`).MatchString(file) }
 
 func splitCode(text, file string) []*piece {
 	lines := splitLines(text)
@@ -554,7 +558,7 @@ func splitCode(text, file string) []*piece {
 		off[i+1] = off[i] + len(l)
 	}
 	span := func(a, b int) string { return text[off[a]:off[b]] }
-	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
+	depths := lineDepths(text, jsxFile(file), nil)
 	if depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n") {
 		return nil // unbalanced: don't be clever
 	}
@@ -1124,7 +1128,7 @@ func jsonOrUndef(v J) string {
 
 // keepBothAdds: both sides added new, complete blocks at the same spot: keep both, ours first.
 func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
-	jsx := jsre(`\.[jt]sx$`).MatchString(file)
+	jsx := jsxFile(file)
 	whole := func(lines []string) bool {
 		t := strings.Join(lines, "")
 		if jsTrim(t) == "" {
