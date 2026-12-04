@@ -2904,8 +2904,26 @@ func settle(e *Obj, m string, args []string) {
 	var details []string
 	if str(e, "status") == "landed" {
 		summary, details = landNews(e, m)
-		if g := repo(); headOf(g.gitDir, g.common).sha != tip(g.common, m) {
-			TryGit("reset", "-q", "--keep", m) // my work is on main now
+		g := repo()
+		if now, queued, mt := headOf(g.gitDir, g.common).sha, str(e, "head"), tip(g.common, m); now != mt {
+			// My work is on main now. Only the commits that landed, though: ones made while the
+			// landing waited would be lost to a reset (kept only in the reflog), so they stay.
+			if now != queued && !isAncestor(g.common, now, mt) {
+				// (on the first line: an agent that reads "landed" and stops there must see it)
+				if !isAncestor(g.common, queued, now) {
+					summary += ". Your branch moved while this landing waited, so it was left as it is; run weft sync, then weft land if there's more to land"
+				} else if n := strings.TrimSpace(Git("rev-list", "--count", queued+".."+now)); n == "1" {
+					summary += ". Not on " + m + " yet: the commit you made while this landing waited, left on your branch; run weft sync, then weft land"
+				} else {
+					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run weft sync, then weft land"
+				}
+			} else if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil {
+				why := "git refused"
+				if ge, ok := err.(*gitErr); ok {
+					why = gitReason(ge.stderr)
+				}
+				details = append(details, "Your branch couldn't be brought level with "+m+" ("+why+"); your work is on "+m+" all the same. Once that's sorted: git reset --keep "+m)
+			}
 		}
 		if contains(args, "--push") {
 			code = 0
