@@ -47,6 +47,26 @@ func testRepo(t *testing.T) (dir string, git func(args ...string) string, write 
 	return
 }
 
+// TestChecksRunAtTop: weft land run from a subfolder finds the project's check in the top
+// package.json and runs checks at the top (it used to skip them, or run them in the subfolder,
+// and remember a pass for that code).
+func TestChecksRunAtTop(t *testing.T) {
+	dir, git, write := testRepo(t)
+	write("package.json", `{"scripts":{"check":"test -f package.json"}}`)
+	write("sub/s.txt", "s\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	if err := os.Chdir(filepath.Join(dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if got := autoCheck(); got != "npm run -s check" {
+		t.Errorf("autoCheck from a subfolder = %q", got)
+	}
+	if o, ok := runCmdEnv("test -f package.json", nil); !ok {
+		t.Errorf("a check run from a subfolder didn't run at the top: %s", o)
+	}
+}
+
 // TestPickWhy: a cherry-pick that stops for something other than a clash says git's reason.
 func TestPickWhy(t *testing.T) {
 	_, git, write := testRepo(t)

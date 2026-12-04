@@ -1808,6 +1808,7 @@ func hook() {
 // runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
 func runCmdEnv(check string, env []string) (string, bool) {
 	cmd := checkCmd(check, env)
+	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder weft was run from
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	done := make(chan error, 1)
@@ -3060,9 +3061,10 @@ func stepWhy(o *Obj) (string, []string) {
 	return name + " failed", nil
 }
 
-// autoCheck: no check set? Use the project's own quick check if package.json has one.
+// autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
+// of the repo, not wherever weft was run from).
 func autoCheck() string {
-	s, ok := read("package.json")
+	s, ok := read(filepath.Join(repo().top, "package.json"))
 	if !ok {
 		return ""
 	}

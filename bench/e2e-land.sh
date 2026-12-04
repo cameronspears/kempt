@@ -80,6 +80,12 @@ cd ../B; echo BAD >> b.txt; git commit -qam "B breaks the check"
 for a in A B; do (cd ../$a && weft land > ../$a.out 2>&1; echo $? > ../$a.code) & done; wait
 want "the same in L's second batch: L's own landing still says landed, A lands, B is refused" "landed fmt2 L && grep -q '^landed' ../L.out && landed fmt2 A && ! landed fmt2 B"
 
+echo "-- checks run at the top of the repo"
+plain sub A B; echo '{"scripts":{"check":"! grep -q BAD a.txt"}}' > package.json; mkdir s; echo s > s/s.txt
+git add -A; git commit -qm package.json; cd ../A; git merge -q main; echo BAD >> a.txt; git commit -qam "A breaks a.txt"
+(cd s && weft land > ../../A.out 2>&1; echo $? > ../../A.code)
+want "land from a subfolder still runs package.json's check" "! landed sub A && grep -q 'checks fail' ../A.out"
+
 echo "-- main's own folder has uncommitted edits to a file the batch changes"
 plain dirty A; echo "an edit in main's folder" >> a.txt; cd ../A; echo A >> a.txt; git commit -qam "A work"
 weft land > ../A.out 2>&1; echo $? > ../A.code
