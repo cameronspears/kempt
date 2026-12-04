@@ -797,6 +797,34 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 		}
 		res = append(res, x)
 	}
+	for _, x := range res { // a file outside a sparse checkout isn't there, and isn't deleted either
+		var gone []string
+		for _, c := range x.copies {
+			if !c.ok {
+				gone = append(gone, c.f)
+			}
+		}
+		if len(gone) == 0 || !exists(filepath.Join(x.w.gitDir, "info", "sparse-checkout")) {
+			continue
+		}
+		o, err := gitIn(x.w.top, append([]string{"ls-files", "-t", "-z", "--"}, gone...), nil)
+		if err != nil {
+			continue
+		}
+		skip := map[string]bool{}
+		for _, e := range strings.Split(o, "\x00") {
+			if strings.HasPrefix(e, "S ") { // S: skip-worktree, git leaves it alone
+				skip[e[2:]] = true
+			}
+		}
+		kept := x.copies[:0]
+		for _, c := range x.copies {
+			if c.ok || !skip[c.f] {
+				kept = append(kept, c)
+			}
+		}
+		x.copies = kept
+	}
 	mbKey := func(h string) string { return "mb|" + h + "|" + upSha }
 	cstr := func(k string) string {
 		v, ok := cache.get(k)
