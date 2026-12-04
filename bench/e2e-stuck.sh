@@ -6,7 +6,11 @@
 #  2. A main with rewritten history: land died with no message (latent).
 #  3. A push the remote rejects because both mains moved: "fix that" with no way to (expria).
 #  4. The landing queue held by a paused process: everyone behind it waited in silence (headroom).
-# Also: a weft that runs away with memory must stop itself before it can freeze the machine.
+# Also: a weft that runs away with memory must stop itself before it can freeze the machine; and
+# landings that went wrong in a bug hunt (4 Dec 2026): main's folder detached beside a branch named
+# main-docs, commits made while a landing waited, a branch started from another in the same
+# batch, weft land run twice in one folder, a polite stop after the work landed, and a leader
+# killed mid-checkout leaving git's index.lock.
 # Exits 1 if any outcome is wrong. Takes about 2.5 minutes (case 4 waits out weft's real limit).
 # Usage: bench/e2e-stuck.sh <workdir> [weft binary]
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/weft}
@@ -82,6 +86,53 @@ HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1
 want "an earlier weft too old to roll forward: says so, and how to return" "[ $? = 0 ] && grep -q \"can't say its version or roll forward\" '$W/rb.out' && grep -q 'install.sh' '$W/rb.out' && ! grep -q 'usage:' '$W/rb.out'"
 rm "$H/.local/bin/weft.prev"; cp "$CLI" "$H/.local/bin/weft"; HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1
 want "with nothing to go back to, it says so and changes nothing" "[ $? = 1 ] && grep -q 'no earlier weft' '$W/rb.out' && cmp -s '$CLI' '$H/.local/bin/weft'"
+
+echo "-- main's folder is detached, and another branch's name starts with main's"
+repo prefix; git worktree add -q ../docs -b main-docs main; agent prefix A
+weft land > ../out.txt 2>&1
+want "A lands on main, not on main-docs" "[ $? = 0 ] && git log --format=%s main | grep -q \"A's work\" && ! git log --format=%s main-docs | grep -q \"A's work\""
+want "  and A's branch still has its work" "git log --format=%s agent-A | grep -q \"A's work\""
+
+echo "-- an agent commits more while its landing waits"
+repo waited; git config weft.check "sleep 3"; agent waited C; agent waited A
+(cd ../C && "$CLI" land > /dev/null 2>&1) & P1=$!; sleep 1
+(cd ../A && "$CLI" land > ../A.out 2>&1) & P2=$!; sleep 1
+echo more > more.txt; git add -A; git commit -qm "A more"; wait $P1 $P2
+want "the newer commit is still on A's branch" "git log --format=%s agent-A | grep -q 'A more' && git log --format=%s main | grep -q \"A's work\""
+want "  and A is told it isn't on main yet, and what to run" "grep -q 'Not on main yet' ../A.out && grep -q 'weft sync, then weft land' ../A.out"
+
+echo "-- B started from A's branch, both in one batch"
+repo stacked; git config weft.check "sleep 2"; agent stacked C; agent stacked A
+echo again >> A.txt; git commit -qam "A again"; git -C ../m worktree add -q ../B -b agent-B agent-A
+cd ../B; echo B > B.txt; git add -A; git commit -qm "B's work"
+(cd ../C && "$CLI" land > /dev/null 2>&1) & P1=$!; sleep 1
+(cd ../B && "$CLI" land > ../B.out 2>&1; echo $? > ../B.code) & P2=$!; (cd ../A && "$CLI" land > ../A.out 2>&1; echo $? > ../A.code) & P3=$!; wait $P1 $P2 $P3
+want "both land, each commit once" "[ \$(cat ../A.code)\$(cat ../B.code) = 00 ] && [ \$(git log --format=%s main | wc -l) = 5 ] && [ -z \"\$(git log --format=%s main | sort | uniq -d)\" ]"
+want "  B is told about its own commit only" "grep -q landed ../B.out && ! grep -q 'commits;' ../B.out"
+
+echo "-- weft land run twice in one folder"
+repo twice; git config weft.check "sleep 2"; agent twice A
+("$CLI" land > ../A1.out 2>&1) & P1=$!; sleep 0.5
+weft land > ../A2.out 2>&1
+want "the second says a landing is already running here, and to wait" "[ $? = 1 ] && grep -q 'already running in this folder' ../A2.out && grep -q 'Wait for it' ../A2.out"
+wait $P1; want "  the first lands" "grep -q '^landed' ../A1.out"
+
+echo "-- an agent stopped politely after its work landed"
+repo stopped; git config weft.check "sleep 2"; agent stopped C; agent stopped A
+(cd ../C && "$CLI" land > /dev/null 2>&1) & P1=$!; sleep 0.5
+"$CLI" land > ../A.out 2>&1 & APID=$!; Q=../m/.git/weft-queue/agent-%41.json
+for i in $(seq 100); do grep -q '"waiting"' $Q 2>/dev/null && break; sleep 0.05; done; kill -STOP $APID
+for i in $(seq 600); do grep -q '"landed"' $Q 2>/dev/null && break; sleep 0.05; done; kill -TERM $APID; kill -CONT $APID; wait $APID $P1
+want "it says the work landed, not that it was undone" "git log --format=%s main | grep -q \"A's work\" && grep -q 'already landed on main' ../A.out && ! grep -q 'is undone' ../A.out"
+
+echo "-- a leader killed mid-checkout leaves git's index.lock behind"
+repo locked; git config weft.check "sleep 3"; agent locked A
+"$CLI" land > /dev/null 2>&1 & APID=$!; G=../m/.git/worktrees/A
+for i in $(seq 100); do [ -e $G/weft-busy ] && break; sleep 0.05; done; sleep 0.5
+kill -9 $APID; wait $APID 2>/dev/null # (its check dies with it)
+touch $G/index.lock; sed -i.bak -E 's/,"group":[0-9]+//' $G/weft-busy; sleep 1.5 # as a killed plain git leaves it
+weft land > ../out.txt 2>&1
+want "the next weft land puts the folder back and lands" "[ $? = 0 ] && [ \"\$(git branch --show-current)\" = agent-A ] && git log --format=%s main | grep -q \"A's work\""
 
 echo "-- 4. the queue is held by a paused process"
 wait $BPID; read code took < "$W/paused/B.code"
