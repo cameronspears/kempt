@@ -124,6 +124,9 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			}
 			if d == '\\' {
 				i++
+				if at(text, i) == '\n' { // a line continuation: the string goes on below
+					out = append(out, depthLine{depth, true})
+				}
 			} else if d == '\n' {
 				i--
 				break
@@ -136,6 +139,9 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 		for i < n {
 			c := text[i]
 			if c == '\\' {
+				if at(text, i+1) == '\n' {
+					out = append(out, depthLine{depth, true})
+				}
 				i += 2
 				continue
 			}
@@ -184,7 +190,8 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 					}
 					if text[i] == '\\' {
 						i++
-					} else if text[i] == '\n' {
+					}
+					if at(text, i) == '\n' {
 						nl()
 					}
 				}
@@ -289,9 +296,13 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 				i += 2
 				if startsName() {
 					ident(false)
-				}
-				for i < n && text[i] != '>' {
 					i++
+				}
+				for i < n && (isWordB(text[i]) || strings.IndexByte(".:- \t", text[i]) >= 0) {
+					i++
+				}
+				if at(text, i) != '>' {
+					i-- // a closer still being typed: what follows is code again
 				}
 				k = i
 				nest--
@@ -411,7 +422,7 @@ func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []d
 			cls := false
 			for i < n && text[i] != '\n' {
 				d := text[i]
-				if d == '\\' {
+				if d == '\\' && at(text, i+1) != '\n' {
 					i++
 				} else if d == '[' {
 					cls = true
