@@ -35,7 +35,7 @@ var (
 	committing  atomic.Bool
 	checksMu    sync.Mutex
 	checkGroups = map[int]bool{} // process groups of checks running now
-	onStop      func()           // undo what this command has in progress
+	onStop      func() string    // undo what this command has in progress; or say what had already happened
 	restoring   sync.Mutex       // held while a folder is being put back on its branch
 )
 
@@ -62,10 +62,13 @@ func catchStops() {
 		for t := time.Now(); inflight.Load() > 0 && time.Since(t) < 10*time.Second; {
 			time.Sleep(5 * time.Millisecond)
 		}
+		note := "weft: stopped before it finished; what was in progress is undone. Your commits are safe on your branch."
 		if onStop != nil {
-			onStop()
+			if s := onStop(); s != "" { // what was in progress had already finished
+				note = s
+			}
 		}
-		fmt.Fprintln(os.Stderr, "weft: stopped before it finished; what was in progress is undone. Your commits are safe on your branch.")
+		fmt.Fprintln(os.Stderr, note)
 		os.Exit(128 + int(sig.(syscall.Signal)))
 	}()
 }
@@ -218,7 +221,12 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		_ = syscall.Kill(-b.Group, syscall.SIGKILL)
-		_ = os.Remove(filepath.Join(r.gitDir, "index.lock")) // a killed git leaves its lock behind
+	}
+	// A git killed with it leaves its lock behind, the plain ones too (a checkout or reset killed
+	// part-way): the owner is gone, so it is stale, unless a git started in this folder just now.
+	lk := filepath.Join(r.gitDir, "index.lock")
+	if st, err := os.Stat(lk); err == nil && (b.Group > 1 || time.Since(st.ModTime()) > time.Second) {
+		_ = os.Remove(lk)
 	}
 	rebasing := exists(filepath.Join(r.gitDir, "rebase-merge")) || exists(filepath.Join(r.gitDir, "rebase-apply"))
 	picking := exists(filepath.Join(r.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(r.gitDir, "sequencer"))

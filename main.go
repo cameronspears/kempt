@@ -2295,6 +2295,30 @@ func lock(file, who string) (bool, *Obj) {
 	lockFd = fh
 	return true, nil
 }
+
+// landingHere: one `weft land` per folder at a time, held until weft exits. A second one here
+// took the first's queue entry for its own (a bare "not landed"), or found the folder off its
+// branch while the first was stacking in it. false, and the other's process id, if one runs.
+var hereFd *os.File
+
+func landingHere(gitDir string) (int, bool) {
+	f := filepath.Join(gitDir, "weft-land-here.lock")
+	fh, err := os.OpenFile(f, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return 0, true // can't tell: go on as before
+	}
+	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		fh.Close()
+		s, _ := read(f)
+		pid, _ := strconv.Atoi(strings.TrimSpace(s))
+		return pid, false
+	}
+	_ = fh.Truncate(0)
+	_, _ = fh.WriteAt([]byte(itoa(os.Getpid())), 0)
+	hereFd = fh
+	return 0, true
+}
+
 func unlockLanding() {
 	if lockFd != nil {
 		_ = lockFd.Truncate(0)
@@ -2316,8 +2340,20 @@ func qdir() string {
 	}
 	return qd
 }
+
+// qfile: one file per branch, and never one for two. Anything but lowercase letters, digits and
+// ._- is written as %XX, capitals too: feat/a and feat_a used to share a file (each '_'), and
+// Fix and fix do on a Mac's disk, so one agent got the other's result.
 func qfile(b string) string {
-	return filepath.Join(qdir(), regexp.MustCompile(`[^\w.-]`).ReplaceAllString(b, "_")+".json")
+	var s strings.Builder
+	for _, c := range []byte(b) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
+			s.WriteByte(c)
+		} else {
+			fmt.Fprintf(&s, "%%%02X", c)
+		}
+	}
+	return filepath.Join(qdir(), s.String()+".json")
 }
 func qparse(s string, ok bool) *Obj {
 	if !ok {
@@ -2330,7 +2366,12 @@ func qparse(s string, ok bool) *Obj {
 	o, _ := v.(*Obj)
 	return o
 }
-func qread(b string) *Obj { return qparse(read(qfile(b))) }
+func qread(b string) *Obj {
+	if e := qparse(read(qfile(b))); e != nil && str(e, "branch") == b { // (only ever my own entry)
+		return e
+	}
+	return nil
+}
 func qwrite(e *Obj) {
 	_ = os.MkdirAll(qdir(), 0o755)
 	f := qfile(e.vals["branch"].(string))
@@ -2398,6 +2439,13 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 func land(args []string) {
 	traceMark("land")
 	r := repo()
+	if pid, ok := landingHere(r.gitDir); !ok {
+		who := ""
+		if pid != 0 {
+			who = " (process " + itoa(pid) + ")"
+		}
+		die("weft land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run weft land again")
+	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -2415,16 +2463,24 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
-	onStop = func() { // stopped politely: leave this folder, the queue and the lock as if I never ran
+	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
 		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
 			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
 		for _, n := range putBack(r.gitDir) {
 			fmt.Fprintln(os.Stderr, n)
 		}
+		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
+			if str(e, "status") == "landed" {
+				as = str(e, "landedAs")
+			}
 			_ = os.Remove(qfile(h.branch))
 		}
+		if as != "" {
+			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
+		}
+		return ""
 	}
 	// Say I'm coming before the slower checks, so a leader landing right now waits for me
 	// instead of landing without me and running the checks twice.
@@ -2720,6 +2776,60 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			}
 			pre[2*i+1].out = strings.Join(fresh, "\n")
 		}
+		// A branch started from another branch in the batch has that one's commits too: they go
+		// on once, with the entry that owns them (picked again, they came out as empty duplicates
+		// or a conflict with themselves). own: entry i's own base and commits, given which earlier
+		// entries went on; if one didn't, its commits go on with this one, as before.
+		entries = append([]*Obj(nil), entries...)
+		for moved := true; moved; { // so stack each one after the branch it was started from
+			moved = false
+			for i := 0; i < len(entries) && !moved; i++ {
+				in := map[string]bool{}
+				for _, c := range lines(pre[2*i+1].out) {
+					in[c] = true
+				}
+				for j := i + 1; j < len(entries); j++ {
+					if h := str(entries[j], "head"); in[h] && h != str(entries[i], "head") {
+						e, b, c := entries[j], pre[2*j], pre[2*j+1]
+						copy(entries[i+1:j+1], entries[i:j])
+						copy(pre[2*i+2:2*j+2], pre[2*i:2*j])
+						entries[i], pre[2*i], pre[2*i+1] = e, b, c
+						moved = true
+						break
+					}
+				}
+			}
+		}
+		full := append([]res(nil), pre...)
+		own := func(i int, went func(j int) bool) (res, res) {
+			gone := map[string]bool{}
+			for j := 0; j < i; j++ {
+				if went(j) && full[2*j+1].ok {
+					gone[str(entries[j], "head")] = true
+					for _, c := range lines(full[2*j+1].out) {
+						gone[c] = true
+					}
+				}
+			}
+			base, kept := full[2*i], []string{}
+			if !full[2*i+1].ok || len(gone) == 0 {
+				return base, full[2*i+1]
+			}
+			for _, c := range lines(full[2*i+1].out) {
+				if !gone[c] {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) == 0 {
+				base = res{str(entries[i], "head"), true} // nothing of its own
+			} else if ps := parent[kept[0]]; len(ps) == 1 && gone[ps[0]] {
+				base = res{ps[0], true} // it starts where the other branch ends
+			}
+			return base, res{strings.Join(kept, "\n"), true}
+		}
+		for i := range entries {
+			pre[2*i], pre[2*i+1] = own(i, func(int) bool { return true })
+		}
 		if gd.on() {
 			pre = append(pre, first[1])
 		}
@@ -2752,6 +2862,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		// top of the entries before it, as one at a time would. From the first entry that needs
 		// anything else (a conflict, a problem, the guard), the rest go one at a time below.
 		from := 0
+		went := make([]bool, len(entries)) // which entries went on
 		var all []string
 		allOk := len(entries) > 1
 		for i := range entries {
@@ -2810,7 +2921,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 					}
 				}
 				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced, commits})
-				from = i + 1
+				from, went[i] = i+1, true
 			}
 			if from < len(entries) || (chained && saves[from] != start) {
 				Git("reset", "-q", "--hard", saves[from])
@@ -2819,6 +2930,8 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		agentsSide()
 		for i := from; i < len(entries); i++ {
 			e := entries[i]
+			// (one before it may not have gone on)
+			pre[2*i], pre[2*i+1] = own(i, func(j int) bool { return went[j] })
 			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
 				if pre[k].ok {
 					return pre[k].out
@@ -2888,6 +3001,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				}
 			}
 			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced, commits})
+			went[i] = true
 		}
 		return stacked{start, on}
 	}
@@ -2896,7 +3010,8 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 	moveMain := func(tipSha, before string) (string, error) {
 		wl := Git("worktree", "list", "--porcelain")
 		for _, b := range strings.Split(wl, "\n\n") {
-			if strings.Contains(b, "branch refs/heads/"+m) {
+			// the whole line: a worktree on main-docs is not main's folder
+			if contains(strings.Split(b, "\n"), "branch refs/heads/"+m) {
 				dir := regexp.MustCompile(`(?m)^worktree (.*)$`).FindStringSubmatch(b)[1]
 				_, err := gitIn(dir, []string{"merge", "--ff-only", "-q", tipSha}, nil)
 				return dir, err
@@ -3100,6 +3215,9 @@ func gitNames(stderr string) []string {
 func settle(e *Obj, m string, args []string) {
 	traceMark("settle")
 	defer traceMark("settled")
+	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
+		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
+	}
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
@@ -3117,12 +3235,28 @@ func settle(e *Obj, m string, args []string) {
 	if str(e, "status") == "landed" {
 		summary, details = landNews(e, m)
 		stale := false
-		if g := repo(); headOf(g.gitDir, g.common).sha != tip(g.common, m) {
-			if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil { // my work is on main now
+		g := repo()
+		if now, queued, mt := headOf(g.gitDir, g.common).sha, str(e, "head"), tip(g.common, m); now != mt {
+			// My work is on main now. Only the commits that landed, though: ones made while the
+			// landing waited would be lost to a reset (kept only in the reflog), so they stay.
+			if now != queued && !isAncestor(g.common, now, mt) {
+				// (on the first line: an agent that reads "landed" and stops there must see it)
+				if !isAncestor(g.common, queued, now) {
+					summary += ". Your branch moved while this landing waited, so it was left as it is; run weft sync, then weft land if there's more to land"
+				} else if n := strings.TrimSpace(Git("rev-list", "--count", queued+".."+now)); n == "1" {
+					summary += ". Not on " + m + " yet: the commit you made while this landing waited, left on your branch; run weft sync, then weft land"
+				} else {
+					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run weft sync, then weft land"
+				}
+			} else if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil {
 				// (a file git doesn't track where main now has one): the work is on main, but this
 				// folder isn't, and carrying on from it would build on the old commits.
+				why := "git refused"
+				if ge, ok := err.(*gitErr); ok {
+					why = gitReason(ge.stderr)
+				}
 				stale = true
-				summary += ", but this folder couldn't be moved onto it, so your branch is still on your old commits (git: " + gitReason(err.(*gitErr).stderr) + "). Move what git names out of the way, then run: git reset --keep " + m
+				summary += ", but this folder couldn't be moved onto it, so your branch is still on your old commits (git: " + why + "). Move what git names out of the way, then run: git reset --keep " + m
 			}
 		}
 		if contains(args, "--push") {
@@ -3162,7 +3296,8 @@ func settle(e *Obj, m string, args []string) {
 			code = 1 // as with a failed push: landed, but not everything this said it would do happened
 		}
 	} else {
-		summary = "not landed"
+		// (never a bare "not landed": a failed step below says why)
+		summary = "not landed: its turn never came (the entry says \"" + str(e, "status") + "\"). Your work is committed and safe on your branch; run weft land again"
 		for _, st := range steps {
 			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
 				why, more := stepWhy(o)

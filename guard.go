@@ -62,14 +62,36 @@ func movingStart(common string, mv moving) {
 	must(os.Rename(t, movingFile(common)))
 }
 
+// movedOn: the move written down, and whether main made it. Main may have moved on since (an
+// outside commit on top), which still counts: the batch's work is on it.
+func movedOn(common string) (mv moving, ok bool) {
+	s, there := read(movingFile(common))
+	if !there || json.Unmarshal([]byte(s), &mv) != nil || mv.Tip == "" {
+		return mv, false
+	}
+	t := tip(common, mv.Main)
+	return mv, t == mv.Tip || (t != "" && isAncestor(common, mv.Tip, t))
+}
+
+// movedWith: where a leader landed this branch's head, if main has moved with it but the leader
+// hasn't told it yet ("" if not).
+func movedWith(common, branch, head string) string {
+	if mv, ok := movedOn(common); ok {
+		for _, t := range mv.Told {
+			if e := qparse(t, true); e != nil && str(e, "branch") == branch && str(e, "head") == head {
+				return str(e, "landedAs")
+			}
+		}
+	}
+	return ""
+}
+
 // finishMove: complete a move a killed leader left half-told. Called with the landing lock held.
 func finishMove(common string) {
-	s, ok := read(movingFile(common))
-	if !ok {
+	if _, there := read(movingFile(common)); !there {
 		return
 	}
-	var mv moving
-	if json.Unmarshal([]byte(s), &mv) == nil && mv.Tip != "" && tip(common, mv.Main) == mv.Tip { // main did move
+	if mv, ok := movedOn(common); ok { // main did move
 		have := map[string]bool{}
 		for _, r := range readLandLog(common, 0) {
 			have[r.Sha] = true
