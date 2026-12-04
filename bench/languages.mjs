@@ -26,7 +26,7 @@ const REPOS = { // name, url, the commit the cases come from (pinned, so they ne
     ['bat', 'https://github.com/sharkdp/bat', '384e666778651a82d18f896698b2983ecdcf054a'],
     ['axum', 'https://github.com/tokio-rs/axum', '42236ec2c233195154e22a454ba76af4cf7e35ac']],
 };
-const KIND = { go: String.raw`\.go$`, python: String.raw`\.pyi?$`, rust: String.raw`\.rs$` };
+const KIND = { go: String.raw`\.(go)$`, python: String.raw`\.(pyi?)$`, rust: String.raw`\.(rs)$` };
 const RENAMES = { go: ['weft', 'cobra', 'fzf', 'client_golang'], rust: ['fd'], python: ['click'] }; // each rename is checked
 const PATS = { go: '*.go', rust: '*.rs', python: '*.py' };
 const pyCheck = clone => { // Python: no undefined names, and the project's tests pass
