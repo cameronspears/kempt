@@ -34,9 +34,10 @@ var (
 	commitPoint sync.Mutex
 	committing  atomic.Bool
 	checksMu    sync.Mutex
-	checkGroups = map[int]bool{} // process groups of checks running now
-	onStop      func() string    // undo what this command has in progress; or say what had already happened
-	restoring   sync.Mutex       // held while a folder is being put back on its branch
+	checkGroups = map[int]bool{}    // process groups of checks running now
+	onStop      func() string       // undo what this command has in progress; or say what had already happened
+	restoring   sync.Mutex          // held while a folder is being put back on its branch
+	settling    atomic.Pointer[Obj] // my queue entry, once settle has taken it out of the queue
 )
 
 // gate: called around every child process. After a stop is asked for, whoever gets here waits
@@ -149,6 +150,36 @@ func busyStart(gitDir, doing, branch string) {
 }
 func busyEnd(gitDir string) { _ = os.Remove(busyFile(gitDir)) }
 
+// busyDone: the folder holds nothing of what the note was about, so there is nothing to undo.
+func busyDone(gitDir, common string, b busy) bool {
+	if b.Doing == "sync" { // the rebase had finished, or never began
+		return !exists(filepath.Join(gitDir, "rebase-merge")) && !exists(filepath.Join(gitDir, "rebase-apply"))
+	}
+	return headOf(gitDir, common).branch != "" // a landing, and the folder is already back on its branch
+}
+
+// busySweep: drop the notes dead weft processes left in any folder of this repo with nothing to
+// undo. weft killed in the instant between putting a folder back on its branch and removing its
+// note leaves one (two separate files can't change as one). The folder's own next weft command
+// would clear it, but an agent whose work landed may never run one there.
+func busySweep(common string) {
+	dirs, _ := filepath.Glob(filepath.Join(common, "worktrees", "*"))
+	for _, gd := range append(dirs, common) {
+		b, ok := busyRead(gd)
+		if !ok || b.Pid == os.Getpid() || alive(b.Pid) {
+			continue
+		}
+		// A sync's rebase may be starting in its last second (see gitLong). A landing's long
+		// commands only cherry-pick off the branch, so back on it there is none to wait for.
+		if b.Doing == "sync" && b.Group > 1 && syscall.Kill(-b.Group, 0) == nil {
+			continue
+		}
+		if busyDone(gd, common, b) {
+			busyEnd(gd)
+		}
+	}
+}
+
 // gitLong: a git command that rewrites the folder over many steps (rebase, cherry-pick). Run so
 // it cannot outlive weft: a rebase left running after weft was killed would fight the recovery.
 // The note says which process group it is, so recovery can wait for it to be gone.
@@ -228,14 +259,13 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 	if st, err := os.Stat(lk); err == nil && (b.Group > 1 || time.Since(st.ModTime()) > time.Second) {
 		_ = os.Remove(lk)
 	}
-	rebasing := exists(filepath.Join(r.gitDir, "rebase-merge")) || exists(filepath.Join(r.gitDir, "rebase-apply"))
+	if busyDone(r.gitDir, r.common, b) {
+		busyEnd(r.gitDir)
+		return nil
+	}
 	picking := exists(filepath.Join(r.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(r.gitDir, "sequencer"))
 	st, _ := rawGit(r.top, "status", "--porcelain", "--untracked-files=no")
 	if b.Doing == "sync" {
-		if !rebasing { // the rebase had finished, or never began
-			busyEnd(r.gitDir)
-			return nil
-		}
 		// What is in the folder may be half of a commit being replayed, or an edit made since:
 		// they can't be told apart, so keep a copy before putting the branch back.
 		kept := ""
@@ -250,10 +280,6 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 		}
 		busyEnd(r.gitDir)
 		return []string{"weft: your last sync was stopped part-way. This folder is back on " + b.Branch + " as it was before, and nothing was lost; run weft sync again." + kept}
-	}
-	if headOf(r.gitDir, r.common).branch != "" { // a landing, and the folder is already back on a branch
-		busyEnd(r.gitDir)
-		return nil
 	}
 	// Changes made since the kill are the agent's own: never throw them away.
 	if st != "" && !picking {

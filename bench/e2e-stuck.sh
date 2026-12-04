@@ -228,10 +228,13 @@ want "the second says a landing is already running here, and to wait" "[ $? = 1 
 wait $P1; want "  the first lands" "grep -q '^landed' ../A1.out"
 
 echo "-- an agent stopped politely after its work landed"
-repo stopped; git config weft.check "sleep 2"; agent stopped C; agent stopped A
-(cd ../C && "$CLI" land > /dev/null 2>&1) & P1=$!; sleep 0.5
+# In order, whatever the machine's load: C leads, held at its check until A waits behind it and is
+# paused; then C's checks pass, C lands A too, and A is stopped as it wakes to hear so.
+repo stopped; git config weft.check "until [ -e '$W/stopped/go' ]; do sleep 0.05; done"; agent stopped C; agent stopped A
+(cd ../C && "$CLI" land > /dev/null 2>&1) & P1=$!
+for i in $(seq 600); do [ -s ../m/.git/weft-land.lock ] && break; sleep 0.05; done
 "$CLI" land > ../A.out 2>&1 & APID=$!; Q=../m/.git/weft-queue/agent-%41.json
-for i in $(seq 100); do grep -q '"waiting"' $Q 2>/dev/null && break; sleep 0.05; done; kill -STOP $APID
+for i in $(seq 600); do grep -q '"waiting"' $Q 2>/dev/null && break; sleep 0.05; done; kill -STOP $APID; touch ../go
 for i in $(seq 600); do grep -q '"landed"' $Q 2>/dev/null && break; sleep 0.05; done; kill -TERM $APID; kill -CONT $APID; wait $APID $P1
 want "it says the work landed, not that it was undone" "git log --format=%s main | grep -q \"A's work\" && grep -q 'already landed on main' ../A.out && ! grep -q 'is undone' ../A.out"
 

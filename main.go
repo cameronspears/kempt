@@ -2587,6 +2587,7 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
+	busySweep(r.common)
 	var hMu sync.Mutex       // h changes after a squash, and onStop runs on the signal's goroutine
 	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
 		hMu.Lock()
@@ -2599,7 +2600,11 @@ func land(args []string) {
 			fmt.Fprintln(os.Stderr, n)
 		}
 		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
-		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
+		e := qread(h.branch)
+		if e == nil { // a stop arriving as I report: the report has taken my entry, and may have landed
+			e = settling.Load()
+		}
+		if e != nil && int(num(e, "pid")) == os.Getpid() {
 			if str(e, "status") == "landed" {
 				as = str(e, "landedAs")
 			}
@@ -3353,6 +3358,7 @@ func settle(e *Obj, m string, args []string) {
 	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
 		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
 	}
+	settling.Store(e)
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
