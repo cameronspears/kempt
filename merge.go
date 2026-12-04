@@ -573,9 +573,13 @@ func cut(lines []string, span func(a, b int) string, depths []depthLine, from, t
 // codeSplits: splitCode(text, file) != nil, without cutting the pieces (it fails only on
 // brackets that don't balance).
 func codeSplits(text, file string) bool {
-	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
+	depths := lineDepths(text, jsxFile(file), nil)
 	return !(depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n"))
 }
+
+// jsxFile: can this file hold JSX? Plain .js files often do (in TypeScript only .tsx can:
+// there <T> is a type).
+func jsxFile(file string) bool { return jsre(`\.([jt]sx|m?js|cjs)$`).MatchString(file) }
 
 func splitCode(text, file string) []*piece {
 	lines := splitLines(text)
@@ -584,7 +588,7 @@ func splitCode(text, file string) []*piece {
 		off[i+1] = off[i] + len(l)
 	}
 	span := func(a, b int) string { return text[off[a]:off[b]] }
-	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
+	depths := lineDepths(text, jsxFile(file), nil)
 	if depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n") {
 		return nil // unbalanced: don't be clever
 	}
@@ -863,18 +867,23 @@ func order(b, o, t []*piece) []string {
 }
 
 // remapRenames: a piece that vanished from one side while a new one appeared in exactly its
-// spot is the same piece renamed. Give it back its old name.
-func remapRenames(B, S []*piece) []*piece {
-	inB, inS, used := setOf(keysOfList(B)), setOf(keysOfList(S)), map[int]bool{}
+// spot is the same piece renamed. Give it back its old name. Where a spot lost more than one
+// piece, or gained more than one, there's no telling which became which: those vanished pieces
+// come back in amb, and the merge stops if the other side changed or deleted any of them.
+func remapRenames(B, S []*piece) (out []*piece, amb map[string]bool) {
+	inB, inS := setOf(keysOfList(B)), setOf(keysOfList(S))
 	pos := map[string]int{}
 	for i, p := range S {
 		pos[p.key] = i
 	}
-	out := make([]*piece, len(S))
+	out = make([]*piece, len(S))
 	for i, p := range S {
 		c := *p
 		out[i] = &c
 	}
+	type gap struct{ lo, hi int }
+	var gaps []gap
+	lost := map[gap][]string{}
 	for i, r := range B {
 		if inS[r.key] {
 			continue
@@ -892,15 +901,33 @@ func remapRenames(B, S []*piece) []*piece {
 				break
 			}
 		}
-		for k := lo + 1; k < hi; k++ {
-			if !inB[S[k].key] && !used[k] {
-				used[k] = true
-				out[k].key = r.key
-				break
+		g := gap{lo, hi}
+		if lost[g] == nil {
+			gaps = append(gaps, g)
+		}
+		lost[g] = append(lost[g], r.key)
+	}
+	for _, g := range gaps {
+		var added []int
+		for k := g.lo + 1; k < g.hi; k++ {
+			if !inB[S[k].key] {
+				added = append(added, k)
+			}
+		}
+		switch {
+		case len(added) == 0:
+		case len(added) == 1 && len(lost[g]) == 1:
+			out[added[0]].key = lost[g][0]
+		default:
+			if amb == nil {
+				amb = map[string]bool{}
+			}
+			for _, k := range lost[g] {
+				amb[k] = true
 			}
 		}
 	}
-	return out
+	return out, amb
 }
 
 func mapOf(ps []*piece) map[string]*piece {
@@ -911,8 +938,11 @@ func mapOf(ps []*piece) map[string]*piece {
 	return m
 }
 
+// mergePieces: the merged pieces and how many conflicts they hold; conflicts < 0 when the
+// pieces can't be told apart well enough to merge by name at all.
 func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
-	O, T = remapRenames(B, O), remapRenames(B, T)
+	O, ambO := remapRenames(B, O)
+	T, ambT := remapRenames(B, T)
 	b, o, t := mapOf(B), mapOf(O), mapOf(T)
 	conflicts := 0
 	var out []*piece
@@ -921,6 +951,16 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 			return "", false
 		}
 		return p.render(), true
+	}
+	for _, x := range [2]struct {
+		amb   map[string]bool
+		other map[string]*piece
+	}{{ambO, t}, {ambT, o}} {
+		for k := range x.amb {
+			if pb, po := b[k], x.other[k]; po == nil || po.render() != pb.render() {
+				return nil, -1
+			}
+		}
 	}
 	for _, key := range order(B, O, T) {
 		pb, po, pt := b[key], o[key], t[key]
@@ -946,6 +986,12 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 			}
 			continue
 		}
+		if pb == nil && po != nil && pt != nil && !strings.HasPrefix(key, "<") {
+			// both added a piece of one name (a function, a rule, a section), each its own way
+			conflicts++
+			out = append(out, &piece{key: key, text: diff3(ro, "", rt, defaultLabels, nil).text})
+			continue
+		}
 		if po != nil && pt != nil && po.kids != nil && pt.kids != nil && (pb == nil || pb.kids != nil) {
 			var bk []*piece
 			bh, btl := "", ""
@@ -953,6 +999,9 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 				bk, bh, btl = pb.kids, pb.head, pb.tail
 			}
 			inner, ic := mergePieces(bk, po.kids, pt.kids, prose)
+			if ic < 0 {
+				return nil, -1
+			}
 			head, tail := mergeTextPr(bh, po.head, pt.head, prose), mergeTextPr(btl, po.tail, pt.tail, prose)
 			conflicts += ic + b2i(head.conflict) + b2i(tail.conflict)
 			if inner == nil {
@@ -963,7 +1012,8 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 		}
 		if po == nil || pt == nil {
 			conflicts++
-			out = append(out, &piece{key: key, text: "<<<<<<< ours\n" + ro + "=======\n" + rt + ">>>>>>> theirs (one side deleted this)\n"})
+			eol := textEol(rb, ro, rt)
+			out = append(out, &piece{key: key, text: "<<<<<<< ours" + eol + lineEnd(ro, eol) + "=======" + eol + lineEnd(rt, eol) + ">>>>>>> theirs (one side deleted this)" + eol})
 			continue
 		}
 		m := mergeTextPr(rb, ro, rt, prose)
@@ -979,33 +1029,93 @@ func b2i(b bool) int {
 	return 0
 }
 
-// Two edits to the same piece. Prose sections where both sides only added lines keep both.
+// Two edits to the same piece. Prose sections where both sides only added lines keep both,
+// unless the two additions share a line (then they may be one addition, rewritten).
 func mergeTextPr(base, ours, theirs string, prose bool) mergeText {
 	m := diff3(ours, base, theirs, defaultLabels, nil)
-	if m.conflict && prose {
-		shared := false
-		block := jsre(`<<<<<<< .*\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> .*\n`)
-		keepBoth := block.ReplaceAllStringFunc(m.text, func(s string) string {
-			g := match(block, s)
-			o, t := g[1], g[2]
-			ol := map[string]bool{}
-			for _, l := range strings.Split(o, "\n") {
-				if jsTrim(l) != "" {
-					ol[l] = true
-				}
-			}
-			for _, l := range strings.Split(t, "\n") {
-				if jsTrim(l) != "" && ol[l] {
-					shared = true
-				}
-			}
-			return o + t
-		})
-		if !shared && onlyAdds(base, ours) && onlyAdds(base, theirs) {
-			return mergeText{keepBoth, false}
+	if !m.conflict || !prose || !onlyAdds(base, ours) || !onlyAdds(base, theirs) {
+		return m
+	}
+	ok := true
+	k := diff3(ours, base, theirs, defaultLabels, func(ro, rb, rt []string) []string {
+		if !ok || strings.Join(ro, "") == strings.Join(rt, "") {
+			return nil
 		}
+		p, q := sharedEnds(ro, rt)
+		mo, mt := ro[p:len(ro)-q], rt[p:len(rt)-q]
+		if sharesLine(mo, mt) {
+			ok = false
+			return nil
+		}
+		return joinLines(eolOf(ro, rt, rb), ro[:p], mo, mt, ro[len(ro)-q:])
+	})
+	if ok && !k.conflict {
+		return k
 	}
 	return m
+}
+
+// sharedEnds: how many lines a and b share at the start, and then at the end.
+func sharedEnds(a, b []string) (p, q int) {
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	for q < len(a)-p && q < len(b)-p && a[len(a)-1-q] == b[len(b)-1-q] {
+		q++
+	}
+	return p, q
+}
+
+// sharesLine: do a and b have a non-blank line in common (line endings aside)?
+func sharesLine(a, b []string) bool {
+	seen := map[string]bool{}
+	for _, l := range a {
+		if t := jsTrim(l); t != "" {
+			seen[strings.TrimRight(l, "\r\n")] = true
+		}
+	}
+	for _, l := range b {
+		if jsTrim(l) != "" && seen[strings.TrimRight(l, "\r\n")] {
+			return true
+		}
+	}
+	return false
+}
+
+// joinLines: the parts one after another. A last line with no newline (the end of a file) gets
+// one when something now follows it, instead of being glued to the next line.
+func joinLines(eol string, parts ...[]string) []string {
+	var out []string
+	for _, p := range parts {
+		for _, l := range p {
+			if n := len(out); n > 0 && !strings.HasSuffix(out[n-1], "\n") {
+				out[n-1] += eol
+			}
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// textEol: the line ending of the first of these texts that has a line break.
+func textEol(texts ...string) string {
+	for _, t := range texts {
+		if i := strings.IndexByte(t, '\n'); i >= 0 {
+			if i > 0 && t[i-1] == '\r' {
+				return "\r\n"
+			}
+			return "\n"
+		}
+	}
+	return "\n"
+}
+
+// lineEnd: t ending in a newline.
+func lineEnd(t, eol string) string {
+	if t == "" || strings.HasSuffix(t, "\n") {
+		return t
+	}
+	return t + eol
 }
 
 // onlyAdds: side is base with lines added and none changed or removed: every base line is still
@@ -1032,19 +1142,48 @@ type mergeResult struct {
 	how      string
 }
 
-// JSON (package.json, tsconfig, settings): merge setting by setting.
+// JSON (package.json, tsconfig, settings): merge setting by setting. The result is written
+// out afresh, so only files that writing out afresh gives back byte for byte take this way
+// (numbers like 1.0, escapes, one-line or CRLF files, repeated keys go to the line merge).
 func mergeJson(base, ours, theirs string) *mergeResult {
+	texts := []string{ours, theirs}
 	if base == "" {
 		base = "{}"
+	} else {
+		texts = append(texts, base)
 	}
-	b, ok1 := parseJSON(base)
-	o, ok2 := parseJSON(ours)
-	t, ok3 := parseJSON(theirs)
-	if !ok1 || !ok2 || !ok3 {
-		return nil
+	indent := ""
+	for _, x := range texts {
+		if i := jsonIndent(x); indent == "" {
+			indent = i
+		} else if i != "" && i != indent {
+			return nil // re-indented: not this merge's job
+		}
+	}
+	if indent == "" {
+		indent = "  "
+	}
+	vals := []J{NewObj()} // (the base of two new files: {})
+	for _, x := range texts {
+		v, ok := parseJSON(x)
+		if !ok || stringify(v, indent)+trailingNewline(x) != x {
+			return nil
+		}
+		vals = append(vals, v)
+	}
+	o, t, b := vals[1], vals[2], vals[len(vals)-1]
+	if len(vals) == 3 {
+		b = vals[0]
 	}
 	conflict := false
 	same := func(x, y J) bool { return jsonOrUndef(x) == jsonOrUndef(y) }
+	keyed := func(o *Obj) []*piece {
+		var ps []*piece
+		for _, k := range o.Keys() {
+			ps = append(ps, &piece{key: k})
+		}
+		return ps
+	}
 	var m func(b, o, t J) J
 	m = func(b, o, t J) J {
 		if same(o, t) {
@@ -1063,16 +1202,15 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 			if !okB {
 				bb = NewObj()
 			}
-			res := NewObj()
-			seen := map[string]bool{}
-			var keys []string
-			for _, k := range append(oo.Keys(), to.Keys()...) {
-				if !seen[k] {
-					seen[k] = true
-					keys = append(keys, k)
-				}
+			// keys in the order of the side that moved some (both moving them differently is a
+			// conflict), each side's new keys after their neighbours
+			kb, ko, kt := keyed(bb), keyed(oo), keyed(to)
+			if !sameOrder(kb, ko) && !sameOrder(kb, kt) && !sameOrder(ko, kt) {
+				conflict = true
+				return o
 			}
-			for _, k := range keys {
+			res := NewObj()
+			for _, k := range order(kb, ko, kt) {
 				v := m(getU(bb, k), getU(oo, k), getU(to, k))
 				if _, u := v.(undef); !u {
 					res.Set(k, v)
@@ -1087,15 +1225,26 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 	if conflict {
 		return nil
 	}
-	indent := "  "
-	if g := match(jsre(`\n([ \t]+)"`), ours); g != nil {
-		indent = g[1]
-	}
-	nl := ""
-	if strings.HasSuffix(ours, "\n") {
-		nl = "\n"
+	nl := trailingNewline(ours)
+	if nl != trailingNewline(theirs) && nl == trailingNewline(base) {
+		nl = trailingNewline(theirs)
 	}
 	return &mergeResult{stringify(r, indent) + nl, false, "json"}
+}
+
+// jsonIndent: the indent of a JSON file's first indented line ("" if none is).
+func jsonIndent(t string) string {
+	if g := match(jsre(`\n([ \t]+)\S`), t); g != nil {
+		return g[1]
+	}
+	return ""
+}
+
+func trailingNewline(t string) string {
+	if strings.HasSuffix(t, "\n") {
+		return "\n"
+	}
+	return ""
 }
 
 type undef struct{} // a key one side doesn't have
@@ -1115,7 +1264,7 @@ func jsonOrUndef(v J) string {
 
 // keepBothAdds: both sides added new, complete blocks at the same spot: keep both, ours first.
 func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
-	jsx := jsre(`\.[jt]sx$`).MatchString(file)
+	jsx := jsxFile(file)
 	whole := func(lines []string) bool {
 		t := strings.Join(lines, "")
 		if jsTrim(t) == "" {
@@ -1134,13 +1283,41 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 		last := d[len(d)-1]
 		return last.depth == 0 && !last.inside && !jsre(`^\s*[)\]}.,?:]`).MatchString(t)
 	}
-	how := "both-added"
+	how, renamed := "both-added", false
 	r := diff3(ours, base, theirs, defaultLabels, func(ro, rb, rt []string) []string {
 		if len(rb) == 0 {
-			if whole(ro) && whole(rt) {
-				return append(append([]string{}, ro...), rt...)
+			if !whole(ro) || !whole(rt) {
+				return nil
 			}
-			return nil
+			eol := eolOf(ro, rt)
+			if kind == "html" {
+				// two additions that start alike may be one element added twice: can't tell, stop
+				if p, _ := sharedEnds(ro, rt); p > 0 && jsTrim(strings.Join(ro[:p], "")) != "" {
+					return nil
+				}
+				return joinLines(eol, ro, rt)
+			}
+			// What both added alike goes in once; the rest must be different pieces, by name.
+			uo, ut := addedUnits(ro, kind, jsx), addedUnits(rt, kind, jsx)
+			p, q := sharedEnds(uo, ut)
+			if kind == "prose" { // a heading isn't its section: one both added, with different text, is a clash
+				head := jsre(`^#{1,6} `)
+				for k := 0; k < p; k++ {
+					if head.MatchString(uo[k]) {
+						p = k
+					}
+				}
+				for k := len(uo) - q; k < len(uo); k++ {
+					if head.MatchString(uo[k]) {
+						q = len(uo) - k - 1
+					}
+				}
+			}
+			mo, mt := uo[p:len(uo)-q], ut[p:len(ut)-q]
+			if len(mo) > 0 && !whole(mo) || len(mt) > 0 && !whole(mt) || sameNames(mo, mt, kind, jsx) {
+				return nil
+			}
+			return joinLines(eol, uo[:p], mo, mt, uo[len(uo)-q:])
 		}
 		if c := combineSeparate(ro, rb, rt); c != nil {
 			how = "separate-lines"
@@ -1148,7 +1325,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 		}
 		if kind == "code" {
 			if n := combineRenames(ro, rb, rt); n != nil {
-				how = "renames"
+				how, renamed = "renames", true
 				return n
 			}
 		}
@@ -1160,7 +1337,354 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 	if (kind == "code" && !codeSplits(r.text, file)) || (kind == "css" && splitCss(r.text) == nil) {
 		return nil
 	}
+	if lostEdits(base, ours, theirs, r.text, renamed) {
+		return nil
+	}
 	return &mergeResult{r.text, false, how}
+}
+
+// addedUnits: an added block of lines cut into its pieces (a function, a rule, an import with
+// its comments), each piece's text one unit.
+func addedUnits(ls []string, kind string, jsx bool) []string {
+	text := strings.Join(ls, "")
+	var ps []*piece
+	switch kind {
+	case "css":
+		ps = splitCss(text)
+	case "prose":
+		ps = proseUnits(ls)
+	default:
+		ps = addedPieces(ls, jsx)
+	}
+	var out []string
+	for _, p := range ps {
+		if t := p.render(); t != "" {
+			out = append(out, t)
+		}
+	}
+	if strings.Join(out, "") != text {
+		return []string{text}
+	}
+	return out
+}
+
+// addedPieces: code lines cut where splitCode would, at the indent of their first line of code
+// (an added block may sit inside a class or a function).
+func addedPieces(ls []string, jsx bool) []*piece {
+	text := strings.Join(ls, "")
+	off := make([]int, len(ls)+1)
+	for i, l := range ls {
+		off[i+1] = off[i] + len(l)
+	}
+	indent := 0
+	for _, l := range ls {
+		if isCodeStart(l) {
+			indent = indentOf(l)
+			break
+		}
+	}
+	// a method: name(...) {, not a call taking a callback, not a statement
+	method := jsre(memberNameRe + `\s*(?:<[^>]*>)?\s*\(`)
+	key := func(l string) (string, bool) {
+		for _, t := range topName {
+			if m := match(jsre(t.re), l); m != nil {
+				return t.key(m), true
+			}
+		}
+		if m := match(method, l); m != nil && strings.HasSuffix(l, "{") && !strings.Contains(l, "=>") && !strings.Contains(l, "function") &&
+			!jsre(`^(if|for|while|switch|catch|with|return|await|typeof|new|super|this)$`).MatchString(m[2]) {
+			pre := ""
+			if m[1] != "" {
+				pre = jsTrim(m[1]) + " "
+			}
+			return "m:" + pre + m[2], true
+		}
+		return "", false
+	}
+	return cut(ls, func(a, b int) string { return text[off[a]:off[b]] }, lineDepths(text, jsx, nil), 0, len(ls), 0, indent, key)
+}
+
+// proseUnits: added Markdown cut into headings, list items and paragraphs (code fences whole),
+// each with the blank lines after it. Headings are named by their text.
+func proseUnits(ls []string) []*piece {
+	var out []*piece
+	fence, blank := false, false
+	head, item := jsre(`^#{1,6} `), jsre(`^\s*([-*+]|\d+[.)])\s`)
+	for _, l := range ls {
+		t := jsTrim(l)
+		starts := !fence && t != "" && (len(out) == 0 || blank || head.MatchString(l) || item.MatchString(l))
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fence = !fence
+		}
+		if starts || len(out) == 0 {
+			key := "text:" + t
+			if head.MatchString(l) {
+				key = t
+			}
+			out = append(out, &piece{key: key})
+		}
+		out[len(out)-1].text += l
+		blank = t == ""
+	}
+	return out
+}
+
+// sameNames: do two lists of added units define a piece of the same name (two functions foo,
+// two rules for one selector, two sections under one heading)? Kept both, the second would
+// shadow or repeat the first: that is a conflict, not two additions.
+func sameNames(a, b []string, kind string, jsx bool) bool {
+	names := func(us []string) map[string]bool {
+		m := map[string]bool{}
+		for _, u := range us {
+			var ps []*piece
+			switch kind {
+			case "css":
+				ps = splitCss(u)
+			case "prose":
+				ps = proseUnits(splitLines(u))
+			default:
+				ps = addedPieces(splitLines(u), jsx)
+			}
+			for _, p := range ps {
+				if k := baseKey(p.key); definesName(k) {
+					m[k] = true
+				}
+			}
+		}
+		return m
+	}
+	na := names(a)
+	for k := range names(b) {
+		if na[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// nameAddedTwice: might both sides have added a definition of one name? A quick look at the
+// lines each added, so that addsTwice (which splits all four texts) runs only when one did.
+func nameAddedTwice(base, ours, theirs, kind string) bool {
+	added := func(side string) map[string]bool {
+		h := lineStart(commonPrefix(base, side))
+		t := len(commonSuffix(base[h:], side[h:]))
+		at := func(x string) bool { return len(x)-t == h || x[len(x)-t-1] == '\n' }
+		for t > 0 && !(at(base) && at(side)) {
+			t--
+		}
+		in := map[string]int{}
+		for _, l := range diffLines(base[h : len(base)-t]) {
+			in[l]++
+		}
+		names := map[string]bool{}
+		for _, l := range diffLines(side[h : len(side)-t]) {
+			if in[l] > 0 {
+				in[l]--
+				continue
+			}
+			if k := lineName(jsTrim(l), kind); k != "" {
+				names[k] = true
+			}
+		}
+		return names
+	}
+	o := added(ours)
+	if len(o) == 0 {
+		return false
+	}
+	for k := range added(theirs) {
+		if o[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// lineName: the name a line would give the piece it starts, loosely ("" for none): a
+// declaration, a member, a rule's selector, a heading.
+func lineName(l, kind string) string {
+	switch kind {
+	case "prose":
+		if jsre(`^#{1,6} `).MatchString(l) {
+			return l
+		}
+		return ""
+	case "css":
+		if strings.HasSuffix(l, "{") && !strings.HasPrefix(l, "@") {
+			return jsre(`\s+`).ReplaceAllString(strings.TrimSuffix(l, "{"), "")
+		}
+		return ""
+	}
+	if l == "" {
+		return ""
+	}
+	for _, t := range topName {
+		if m := match(jsre(t.re), l); m != nil {
+			if k := t.key(m); definesName(k) {
+				return k
+			}
+			return ""
+		}
+	}
+	if m := match(jsre(memberNameRe+`\s*[?!]?\s*[(:=<]`), l); m != nil {
+		return "m:" + m[2]
+	}
+	return ""
+}
+
+// definesName: is this piece a definition that shouldn't appear twice? Plain statements,
+// at-rules (@media) and imports (a type import and a value import from one module) can.
+func definesName(k string) bool {
+	for _, p := range []string{"text:", "<", "css:@", "import:", "export:"} {
+		if strings.HasPrefix(k, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// baseKey: a piece's key without the #n that tells repeats apart.
+func baseKey(k string) string {
+	if i := strings.LastIndexByte(k, '#'); i > 0 && i+1 < len(k) && strings.Trim(k[i+1:], "0123456789") == "" {
+		return k[:i]
+	}
+	return k
+}
+
+// addsTwice: did both sides add a definition of the same name, so that the merge holds more of
+// them than either side did (two functions foo, added in different places)? Plain statements
+// and at-rules can repeat; declarations, rules and headings shouldn't.
+func addsTwice(B, O, T, R []*piece) bool {
+	type name struct{ parent, key string }
+	count := func(ps []*piece) map[name]int {
+		m := map[name]int{}
+		for _, p := range ps {
+			k := baseKey(p.key)
+			m[name{"", k}]++
+			for _, c := range p.kids {
+				m[name{k, baseKey(c.key)}]++
+			}
+		}
+		return m
+	}
+	b, o, t, r := count(B), count(O), count(T), count(R)
+	for k, n := range r {
+		if !definesName(k.key) {
+			continue
+		}
+		if o[k] > b[k] && t[k] > b[k] && n > max(o[k], t[k]) {
+			return true
+		}
+	}
+	return false
+}
+
+// renderPieces: the merged file. A piece that ended its file without a newline gets one when
+// something now follows it; the file ends with a newline if the sides say it should.
+func renderPieces(ps []*piece, base, ours, theirs string, sides ...[]*piece) string {
+	eol := textEol(base, ours, theirs)
+	atEnd := func(k string) bool { // in every version that has it, the last piece, with no newline
+		found := false
+		for _, s := range sides {
+			last := len(s) - 1
+			for last > 0 && s[last].render() == "" { // (a stylesheet's empty <end>)
+				last--
+			}
+			for i, p := range s {
+				if p.key == k {
+					if i != last || strings.HasSuffix(p.render(), "\n") {
+						return false
+					}
+					found = true
+				}
+			}
+		}
+		return found
+	}
+	var sb strings.Builder
+	for i, p := range ps {
+		t := p.render()
+		sb.WriteString(t)
+		if i < len(ps)-1 && t != "" && !strings.HasSuffix(t, "\n") && atEnd(p.key) {
+			sb.WriteString(eol)
+		}
+	}
+	text := sb.String()
+	nl := func(t string) bool { return strings.HasSuffix(t, "\n") }
+	want := nl(ours)
+	if nl(ours) != nl(theirs) && nl(ours) == nl(base) {
+		want = nl(theirs)
+	}
+	switch {
+	case text == "":
+	case want && !nl(text):
+		text += eol
+	case !want && nl(text):
+		text = strings.TrimRight(text, "\r\n") // (a piece from mid-file may end in a blank line)
+	}
+	return text
+}
+
+// lostEdits: the last check on a merge, by counting lines. Each line must appear as often as
+// the base had it plus what each side added or removed (a line both sides added or removed
+// alike: once or twice). A line one side deleted and the other moved, a line kept twice or
+// dropped, fails it. Lines all four texts share at the start or the end count the same in
+// each, so only the middle is counted. Two renames on one line make a line neither side wrote,
+// in place of each side's own: after renames only lines kept too often are counted.
+func lostEdits(base, ours, theirs, result string, renamed bool) bool {
+	texts := []string{base, ours, theirs, result}
+	head := texts[0]
+	for _, t := range texts[1:] {
+		head = commonPrefix(head, t)
+	}
+	h := lineStart(head)
+	tail := len(texts[0]) - h
+	for _, t := range texts {
+		tail = min(tail, len(t)-h)
+	}
+	for _, t := range texts[1:] {
+		tail = min(tail, len(commonSuffix(texts[0][h:], t[h:])))
+	}
+	for tail > 0 {
+		ok := true
+		for _, t := range texts {
+			if len(t) > tail && t[len(t)-tail-1] != '\n' {
+				ok = false
+			}
+		}
+		if ok {
+			break
+		}
+		tail--
+	}
+	var c [4]map[string]int
+	for i, t := range texts {
+		c[i] = map[string]int{}
+		for _, l := range diffLines(t[h : len(t)-tail]) {
+			c[i][strings.TrimRight(l, "\r\n")]++
+		}
+	}
+	b, o, t, r := c[0], c[1], c[2], c[3]
+	for _, m := range c {
+		for l := range m {
+			if s := jsTrim(l); s == "" || s == "}" || s == "})" {
+				continue
+			}
+			dO, dT := o[l]-b[l], t[l]-b[l]
+			lo, hi := b[l]+dO+dT, b[l]+dO+dT
+			if dO != 0 && dT != 0 && (dO > 0) == (dT > 0) {
+				one := b[l] + dO
+				if abs(dT) > abs(dO) {
+					one = b[l] + dT
+				}
+				lo, hi = min(lo, one), max(hi, one)
+			}
+			if r[l] < lo && !renamed || r[l] > hi {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keepsOrder: did the merge keep each side's pieces in that side's order?
@@ -1353,8 +1877,9 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 		}
 		return stuck()
 	}
-	if both := keepBothAdds(ours, base, theirs, kind, file); both != nil {
-		return *both, nil
+	// Two new files under one name: concatenated they would only look merged.
+	if base == "" && ours != "" && theirs != "" {
+		return stuck()
 	}
 	split := func(t string) []*piece {
 		switch kind {
@@ -1365,7 +1890,20 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 		}
 		return splitMarkdown(t)
 	}
+	both := keepBothAdds(ours, base, theirs, kind, file)
+	if both != nil && !nameAddedTwice(base, ours, theirs, kind) {
+		return *both, nil
+	}
 	B, O, T := split(base), split(ours), split(theirs)
+	if both != nil {
+		// unless both sides added a definition of one name, in different places
+		if B == nil || O == nil || T == nil {
+			return *both, nil
+		}
+		if R := split(both.text); R != nil && !addsTwice(B, O, T, R) {
+			return *both, nil
+		}
+	}
 	if B == nil || O == nil || T == nil {
 		return stuck()
 	}
@@ -1386,13 +1924,14 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 		return stuck()
 	}
 	ps, conflicts := mergePieces(B, O, T, kind == "prose")
-	var sb strings.Builder
-	for _, p := range ps {
-		sb.WriteString(p.render())
+	if conflicts < 0 {
+		return stuck()
 	}
-	text := sb.String()
+	text := renderPieces(ps, base, ours, theirs, B, O, T)
 	R := split(text)
-	if conflicts == 0 && R != nil && keepsOrder(O, R) && keepsOrder(T, R) {
+	// The result must split back into the pieces it was made of (none glued to the next, none
+	// cut in two), each side's in that side's order, with no name defined twice.
+	if conflicts == 0 && R != nil && len(keysOfDeep(R)) == len(keysOfDeep(ps)) && keepsOrder(O, R) && keepsOrder(T, R) && !addsTwice(B, O, T, R) && !lostEdits(base, ours, theirs, text, false) {
 		return mergeResult{text, false, "pieces"}, nil
 	}
 	if conflicts > 0 && R != nil {
