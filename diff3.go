@@ -295,19 +295,20 @@ func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn) m
 				for q < len(ro)-p && q < len(rt)-p && ro[len(ro)-1-q] == rt[len(rt)-1-q] {
 					q++
 				}
+				eol := eolOf(B, O, T)
 				nl := func(s []string) string {
 					if len(s) > 0 && !strings.HasSuffix(s[len(s)-1], "\n") {
-						return "\n"
+						return eol
 					}
 					return ""
 				}
 				mo, mt := ro[p:len(ro)-q], rt[p:len(rt)-q]
 				out = append(out, ro[:p]...)
-				out = append(out, "<<<<<<< "+labels[0]+"\n")
+				out = append(out, nl(ro[:p]), "<<<<<<< "+labels[0]+eol)
 				out = append(out, mo...)
-				out = append(out, nl(mo), "=======\n")
+				out = append(out, nl(mo), "======="+eol)
 				out = append(out, mt...)
-				out = append(out, nl(mt), ">>>>>>> "+labels[1]+"\n")
+				out = append(out, nl(mt), ">>>>>>> "+labels[1]+eol)
 				out = append(out, ro[len(ro)-q:]...)
 				conflict = true
 			}
@@ -320,6 +321,23 @@ func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn) m
 	}
 	return mergeText{strings.Join(out, ""), conflict}
 }
+
+// eolOf: the line ending these lines use, from the first that has one (a conflict's markers
+// follow the file's).
+func eolOf(texts ...[]string) string {
+	for _, ls := range texts {
+		for _, l := range ls {
+			if strings.HasSuffix(l, "\n") {
+				if strings.HasSuffix(l, "\r\n") {
+					return "\r\n"
+				}
+				return "\n"
+			}
+		}
+	}
+	return "\n"
+}
+
 func callResolve(r resolveFn, ro, rb, rt []string) []string {
 	if r == nil {
 		return nil
