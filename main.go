@@ -2677,7 +2677,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	moveMain := func(tipSha, before string) {
 		wl := Git("worktree", "list", "--porcelain")
 		for _, b := range strings.Split(wl, "\n\n") {
-			if strings.Contains(b, "branch refs/heads/"+m) {
+			// the whole line: a worktree on main-docs is not main's folder
+			if contains(strings.Split(b, "\n"), "branch refs/heads/"+m) {
 				dir := regexp.MustCompile(`(?m)^worktree (.*)$`).FindStringSubmatch(b)[1]
 				Git("-C", dir, "merge", "--ff-only", "-q", tipSha)
 				return
