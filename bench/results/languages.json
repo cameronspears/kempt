@@ -1,0 +1,236 @@
+{
+ "go": {
+  "repos": [
+   "weft",
+   "cobra",
+   "bubbletea",
+   "fzf",
+   "client_golang",
+   "viper",
+   "hugo"
+  ],
+  "merges": [
+   {
+    "scenario": "Edit different spots of a file",
+    "cases": 1530,
+    "git": {
+     "right": 1526,
+     "stuck": 4,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 1527,
+     "stuck": 3,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Each add new code at the same spot",
+    "cases": 926,
+    "git": {
+     "right": 5,
+     "stuck": 921,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 892,
+     "stuck": 34,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change neighbouring lines",
+    "cases": 566,
+    "git": {
+     "right": 0,
+     "stuck": 566,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 560,
+     "stuck": 6,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change the same lines differently (should stop)",
+    "cases": 2509,
+    "git": {
+     "right": 2509,
+     "stuck": 0,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 2509,
+     "stuck": 0,
+     "wrong": 0
+    }
+   }
+  ],
+  "renames": {
+   "tried": 160,
+   "renamed": 158,
+   "refused": 0,
+   "undone": 2,
+   "broken": 0,
+   "projects": [
+    "weft",
+    "cobra",
+    "fzf",
+    "client_golang"
+   ]
+  }
+ },
+ "python": {
+  "repos": [
+   "requests",
+   "click",
+   "flask",
+   "httpx"
+  ],
+  "merges": [
+   {
+    "scenario": "Edit different spots of a file",
+    "cases": 698,
+    "git": {
+     "right": 698,
+     "stuck": 0,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 698,
+     "stuck": 0,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Each add new code at the same spot",
+    "cases": 224,
+    "git": {
+     "right": 6,
+     "stuck": 218,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 216,
+     "stuck": 8,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change neighbouring lines",
+    "cases": 583,
+    "git": {
+     "right": 0,
+     "stuck": 583,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 578,
+     "stuck": 5,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change the same lines differently (should stop)",
+    "cases": 2030,
+    "git": {
+     "right": 2030,
+     "stuck": 0,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 2030,
+     "stuck": 0,
+     "wrong": 0
+    }
+   }
+  ],
+  "renames": {
+   "tried": 20,
+   "renamed": 19,
+   "refused": 1,
+   "undone": 0,
+   "broken": 0,
+   "projects": [
+    "click"
+   ]
+  }
+ },
+ "rust": {
+  "repos": [
+   "fd",
+   "ripgrep",
+   "bat",
+   "axum"
+  ],
+  "merges": [
+   {
+    "scenario": "Edit different spots of a file",
+    "cases": 622,
+    "git": {
+     "right": 622,
+     "stuck": 0,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 622,
+     "stuck": 0,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Each add new code at the same spot",
+    "cases": 330,
+    "git": {
+     "right": 39,
+     "stuck": 291,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 316,
+     "stuck": 14,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change neighbouring lines",
+    "cases": 246,
+    "git": {
+     "right": 0,
+     "stuck": 246,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 245,
+     "stuck": 1,
+     "wrong": 0
+    }
+   },
+   {
+    "scenario": "Change the same lines differently (should stop)",
+    "cases": 783,
+    "git": {
+     "right": 783,
+     "stuck": 0,
+     "wrong": 0
+    },
+    "weft": {
+     "right": 783,
+     "stuck": 0,
+     "wrong": 0
+    }
+   }
+  ],
+  "renames": {
+   "tried": 20,
+   "renamed": 19,
+   "refused": 1,
+   "undone": 0,
+   "broken": 0,
+   "projects": [
+    "fd"
+   ]
+  }
+ }
+}

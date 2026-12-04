@@ -161,13 +161,18 @@ The benchmarks also found weft's own bugs, all fixed and re-measured before the 
 
 ## Go, Python and Rust
 
-The same tests as TypeScript, on real projects in each language: real commits split between two agents and scored against the real commit, and random renames checked by the compiler (Go, Rust) or by the project's own tests plus a scan for undefined names (Python, which has no compiler). Go includes weft's own history. <!--n:languages.stamp-->x<!--/n-->. ([`bench/languages.mjs`](../bench/languages.mjs))
+The same tests as TypeScript, on real projects in each language: real commits split between two agents and scored against the real commit, and random renames checked by the compiler (Go, Rust) or by the project's own tests plus a scan for undefined names (Python, which has no compiler). Go includes weft's own history. <!--n:languages.stamp-->measured 4 December 2026 · weft 9a3a3b7<!--/n-->. ([`bench/languages.mjs`](../bench/languages.mjs))
 
 <!--b:table:languages-->
-x
+| Language | Cases | Same spot (git → weft) | Neighbouring lines (git → weft) | Same lines, should stop | Silently wrong | Renames kept, checks pass |
+|---|---:|---|---|---|---:|---|
+| TypeScript | 19,903 | 1.2% → **97.7%** | 0.0% → **99.3%** | always stops | 1 | 218 of 220, 0 broken |
+| Go (7 projects) | 5,531 | 0.5% → **96.3%** | 0.0% → **98.9%** | always stops | 0 | 158 of 160, 0 broken |
+| Python (4 projects) | 3,535 | 2.7% → **96.4%** | 0.0% → **99.1%** | always stops | 0 | 19 of 20, 0 broken |
+| Rust (4 projects) | 1,981 | 11.8% → **95.8%** | 0.0% → **99.6%** | always stops | 0 | 19 of 20, 0 broken |
 <!--/b-->
 
-Projects: <!--n:languages.repos-->x<!--/n-->. Each language has a small profile ([`lang.go`](../lang.go)) that says what its functions, methods, types and imports look like; the merge, the clash warning, the rename and the breaks-together check are shared. [`bench/e2e-lang.sh`](../bench/e2e-lang.sh) runs the whole loop in each language on every push: six agents rename a function, call the old name, add functions and imports at the same spot, and land at once; every task lands, the rename is carried over, and main passes its check (plain git conflicts on both same-spot pairs).
+Projects: <!--n:languages.repos-->Go: weft, cobra, bubbletea, fzf, client_golang, viper, hugo; Python: requests, click, flask, httpx; Rust: fd, ripgrep, bat, axum<!--/n-->. Each language has a small profile ([`lang.go`](../lang.go)) that says what its functions, methods, types and imports look like; the merge, the clash warning, the rename and the breaks-together check are shared. [`bench/e2e-lang.sh`](../bench/e2e-lang.sh) runs the whole loop in each language on every push: six agents rename a function, call the old name, add functions and imports at the same spot, and land at once; every task lands, the rename is carried over, and main passes its check (plain git conflicts on both same-spot pairs).
 
 Python renames are the most careful: with no compiler, a method is renamed only when every `.name` in the project goes through `self`, `cls` or its own class, and a top-level name only in files that import it. Where weft can't tell, it refuses and says why.
 
