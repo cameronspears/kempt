@@ -401,11 +401,13 @@ func combineRenames(ro, rb, rt []string) []string {
 	type al struct {
 		at    []*string
 		ins   [][]string
+		del   [][2]int // base lines this side deleted, [from, to)
 		valid bool
 	}
 	align := func(side []string) al {
 		atv := make([]*string, len(rb))
 		ins := make([][]string, len(rb)+1)
+		var del [][2]int
 		bi, si := 0, 0
 		hs := append(diff(sid(rb), sid(side)), hunk{len(rb), len(rb), len(side), len(side), 0})
 		for _, h := range hs {
@@ -418,17 +420,40 @@ func combineRenames(ro, rb, rt []string) []string {
 			if h.a1 > h.a0 && h.b1 > h.b0 {
 				return al{}
 			}
+			if h.a1 > h.a0 {
+				del = append(del, [2]int{h.a0, h.a1})
+			}
 			for ; bi < h.a1; bi++ {
 				atv[bi] = nil
 			}
 			ins[h.a0] = append(ins[h.a0], side[h.b0:h.b1]...)
 			si = h.b1
 		}
-		return al{atv, ins, true}
+		return al{atv, ins, del, true}
 	}
 	O, T := align(ro), align(rt)
 	if !O.valid || !T.valid {
 		return nil
+	}
+	inB := map[string]bool{}
+	for _, l := range rb {
+		inB[l] = true
+	}
+	// A deletion swallows nothing of the other side's: lines added in or next to what one side
+	// deleted, or deletions that overlap without being the same, are a real conflict.
+	for _, p := range [2][2]al{{O, T}, {T, O}} {
+		for _, d := range p[1].del {
+			for i := d[0]; i <= d[1]; i++ {
+				if len(p[0].ins[i]) > 0 {
+					return nil
+				}
+			}
+			for _, e := range p[0].del {
+				if e != d && e[0] < d[1] && d[0] < e[1] {
+					return nil
+				}
+			}
+		}
 	}
 	out := []string{}
 	line := func(b, o, t string) (string, bool) {
@@ -468,6 +493,11 @@ func combineRenames(ro, rb, rt []string) []string {
 				return nil
 			}
 			continue
+		}
+		// Lines are paired by shape, so "renaming" a line into another line of the base is a
+		// block moved or deleted around look-alikes (class a {, class b {), not a rename.
+		if *o != rb[i] && inB[*o] || *t != rb[i] && inB[*t] {
+			return nil
 		}
 		l, ok := line(rb[i], *o, *t)
 		if !ok {
