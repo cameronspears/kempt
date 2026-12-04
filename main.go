@@ -2536,7 +2536,11 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
+	var hMu sync.Mutex // h changes after a squash, and onStop runs on the signal's goroutine
 	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
+		hMu.Lock()
+		h := h
+		hMu.Unlock()
 		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
 			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
@@ -2568,7 +2572,10 @@ func land(args []string) {
 	if rp := flagValue(args, "--replaces"); rp != "" {
 		addReplaces(rp)
 	}
-	h = headOf(r.gitDir, r.common)
+	nh := headOf(r.gitDir, r.common)
+	hMu.Lock()
+	h = nh
+	hMu.Unlock()
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
