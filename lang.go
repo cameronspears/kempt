@@ -38,7 +38,7 @@ type lang struct {
 	notStart *regexp.Regexp // a line that carries on the statement above it (else:, }, ...)
 	top      []namer        // keys of top-level pieces
 	holders  []holder
-	added    []namer // keys for the pieces of a block both sides added (anywhere in the file)
+	added    []namer        // keys for the pieces of a block both sides added (anywhere in the file)
 	repeats  *regexp.Regexp // a lead line that lets a definition repeat its name (Python's @overload)
 	defName  *regexp.Regexp
 }
