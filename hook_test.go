@@ -56,4 +56,15 @@ func TestPiecesAt(t *testing.T) {
 			t.Errorf("%q: got %v %v, want %v %v", c.needles, got, ok, c.want, c.ok)
 		}
 	}
+	// Go, Python and Rust name their pieces the same way: methods as Type.method.
+	for file, c := range map[string]struct{ text, needle, want string }{
+		"x.go": {"package x\n\ntype T struct {\n\tName string\n}\n\nfunc (t *T) Get() string {\n\treturn t.Name\n}\n", "return t.Name", "T.Get"},
+		"x.py": {"class C:\n    def m(self):\n        return 1\n\n\ndef f():\n    return 2\n", "return 1", "C.m"},
+		"x.rs": {"struct S;\n\nimpl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n", "        1", "S.m"},
+	} {
+		got, _ := piecesAt(pieceSpans(file, c.text), c.text, []string{c.needle})
+		if !reflect.DeepEqual(got, []string{c.want}) {
+			t.Errorf("%s: got %v, want %v", file, got, c.want)
+		}
+	}
 }

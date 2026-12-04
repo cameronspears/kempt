@@ -28,7 +28,7 @@ function cutPoint(lines, file) {
     const cuts = []; for (let k = 1; k < lines.length; k++) if (depth(lines.slice(0, k).join('')) === 0 && depth(lines.slice(k).join('')) === 0) cuts.push(k);
     return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
   }
-  const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file)), ind = l => l.length - l.trimStart().length;
+  const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file), file), ind = l => l.length - l.trimStart().length;
   const base = ind(lines[0]), cuts = [];
   for (let k = 1; k < lines.length; k++)
     if (d[k].depth === 0 && !d[k].inside && lines[k].trim() && ind(lines[k]) === base && !/^\s*([)\]}.,?:]|\/\/|\*|\/\*)/.test(lines[k])) cuts.push(k);

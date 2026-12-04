@@ -518,6 +518,15 @@ func isLead(l string) bool {
 func indentOf(l string) int { return len(l) - len(jsTrimStart(l)) }
 
 func cut(lines []string, span func(a, b int) string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
+	return cutWith(nil, lines, span, depths, from, to, depth, indent, keyOf)
+}
+
+// cutWith: cut, reading lines the way a language profile says (nil: JavaScript).
+func cutWith(lg *lang, lines []string, span func(a, b int) string, depths []depthLine, from, to, depth, indent int, keyOf func(string) (string, bool)) []*piece {
+	isCodeStart, isLead := isCodeStart, isLead
+	if lg != nil {
+		isCodeStart, isLead = lg.codeStart, lg.isLead
+	}
 	var starts []int
 	for i := from; i < to; i++ {
 		d, l := depths[i], lines[i]
@@ -573,6 +582,10 @@ func cut(lines []string, span func(a, b int) string, depths []depthLine, from, t
 // codeSplits: splitCode(text, file) != nil, without cutting the pieces (it fails only on
 // brackets that don't balance).
 func codeSplits(text, file string) bool {
+	if lg := langOf(file); lg != nil {
+		d := lg.depths(text)
+		return !(d[len(d)-1].depth != 0 && strings.HasSuffix(text, "\n"))
+	}
 	depths := lineDepths(text, jsxFile(file), nil)
 	return !(depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n"))
 }
@@ -582,6 +595,9 @@ func codeSplits(text, file string) bool {
 func jsxFile(file string) bool { return jsre(`\.([jt]sx|m?js|cjs)$`).MatchString(file) }
 
 func splitCode(text, file string) []*piece {
+	if lg := langOf(file); lg != nil {
+		return lg.split(text)
+	}
 	lines := splitLines(text)
 	off := make([]int, len(lines)+1) // where each line starts: a run of lines is a slice of text, no copy
 	for i, l := range lines {
@@ -1264,7 +1280,7 @@ func jsonOrUndef(v J) string {
 
 // keepBothAdds: both sides added new, complete blocks at the same spot: keep both, ours first.
 func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
-	jsx := jsxFile(file)
+	jsx, lg := jsxFile(file), langOf(file)
 	whole := func(lines []string) bool {
 		t := strings.Join(lines, "")
 		if jsTrim(t) == "" {
@@ -1279,12 +1295,19 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 		if kind == "html" {
 			return htmlBalanced(t)
 		}
+		if lg != nil {
+			return lg.whole(t)
+		}
 		d := lineDepths(t, jsx, nil)
 		last := d[len(d)-1]
 		return last.depth == 0 && !last.inside && !jsre(`^\s*[)\]}.,?:]`).MatchString(t)
 	}
 	how, renamed := "both-added", false
-	r := diff3(ours, base, theirs, defaultLabels, func(ro, rb, rt []string) []string {
+	var slide func([]string) bool // (JavaScript's diff stays as it was)
+	if lg != nil {
+		slide = func(ls []string) bool { return whole(ls) }
+	}
+	r := diff3Slide(ours, base, theirs, defaultLabels, func(ro, rb, rt []string) []string {
 		if len(rb) == 0 {
 			if !whole(ro) || !whole(rt) {
 				return nil
@@ -1298,7 +1321,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 				return joinLines(eol, ro, rt)
 			}
 			// What both added alike goes in once; the rest must be different pieces, by name.
-			uo, ut := addedUnits(ro, kind, jsx), addedUnits(rt, kind, jsx)
+			uo, ut := addedUnits(ro, kind, jsx, lg), addedUnits(rt, kind, jsx, lg)
 			p, q := sharedEnds(uo, ut)
 			if kind == "prose" { // a heading isn't its section: one both added, with different text, is a clash
 				head := jsre(`^#{1,6} `)
@@ -1314,7 +1337,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 				}
 			}
 			mo, mt := uo[p:len(uo)-q], ut[p:len(ut)-q]
-			if len(mo) > 0 && !whole(mo) || len(mt) > 0 && !whole(mt) || sameNames(mo, mt, kind, jsx) {
+			if len(mo) > 0 && !whole(mo) || len(mt) > 0 && !whole(mt) || sameNames(mo, mt, kind, jsx, lg) {
 				return nil
 			}
 			return joinLines(eol, uo[:p], mo, mt, uo[len(uo)-q:])
@@ -1330,7 +1353,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 			}
 		}
 		return nil
-	})
+	}, slide)
 	if r.conflict {
 		return nil
 	}
@@ -1345,7 +1368,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 
 // addedUnits: an added block of lines cut into its pieces (a function, a rule, an import with
 // its comments), each piece's text one unit.
-func addedUnits(ls []string, kind string, jsx bool) []string {
+func addedUnits(ls []string, kind string, jsx bool, lg *lang) []string {
 	text := strings.Join(ls, "")
 	var ps []*piece
 	switch kind {
@@ -1354,7 +1377,11 @@ func addedUnits(ls []string, kind string, jsx bool) []string {
 	case "prose":
 		ps = proseUnits(ls)
 	default:
-		ps = addedPieces(ls, jsx)
+		if lg != nil {
+			ps = lg.addedPieces(ls)
+		} else {
+			ps = addedPieces(ls, jsx)
+		}
 	}
 	var out []string
 	for _, p := range ps {
@@ -1432,7 +1459,7 @@ func proseUnits(ls []string) []*piece {
 // sameNames: do two lists of added units define a piece of the same name (two functions foo,
 // two rules for one selector, two sections under one heading)? Kept both, the second would
 // shadow or repeat the first: that is a conflict, not two additions.
-func sameNames(a, b []string, kind string, jsx bool) bool {
+func sameNames(a, b []string, kind string, jsx bool, lg *lang) bool {
 	names := func(us []string) map[string]bool {
 		m := map[string]bool{}
 		for _, u := range us {
@@ -1443,7 +1470,11 @@ func sameNames(a, b []string, kind string, jsx bool) bool {
 			case "prose":
 				ps = proseUnits(splitLines(u))
 			default:
-				ps = addedPieces(splitLines(u), jsx)
+				if lg != nil {
+					ps = lg.addedPieces(splitLines(u))
+				} else {
+					ps = addedPieces(splitLines(u), jsx)
+				}
 			}
 			for _, p := range ps {
 				if k := baseKey(p.key); definesName(k) {
@@ -1464,7 +1495,8 @@ func sameNames(a, b []string, kind string, jsx bool) bool {
 
 // nameAddedTwice: might both sides have added a definition of one name? A quick look at the
 // lines each added, so that addsTwice (which splits all four texts) runs only when one did.
-func nameAddedTwice(base, ours, theirs, kind string) bool {
+func nameAddedTwice(base, ours, theirs, kind, file string) bool {
+	lg := langOf(file)
 	added := func(side string) map[string]bool {
 		h := lineStart(commonPrefix(base, side))
 		t := len(commonSuffix(base[h:], side[h:]))
@@ -1482,7 +1514,7 @@ func nameAddedTwice(base, ours, theirs, kind string) bool {
 				in[l]--
 				continue
 			}
-			if k := lineName(jsTrim(l), kind); k != "" {
+			if k := lineName(jsTrim(l), kind, lg); k != "" {
 				names[k] = true
 			}
 		}
@@ -1502,7 +1534,10 @@ func nameAddedTwice(base, ours, theirs, kind string) bool {
 
 // lineName: the name a line would give the piece it starts, loosely ("" for none): a
 // declaration, a member, a rule's selector, a heading.
-func lineName(l, kind string) string {
+func lineName(l, kind string, lg *lang) string {
+	if lg != nil && kind == "code" {
+		return lg.lineName(l)
+	}
 	switch kind {
 	case "prose":
 		if jsre(`^#{1,6} `).MatchString(l) {
@@ -1861,7 +1896,7 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 	switch {
 	case jsre(`(?i)\.json$`).MatchString(file):
 		kind = "json"
-	case jsre(codeFile).MatchString(file):
+	case jsre(codeFile).MatchString(file) || langOf(file) != nil:
 		kind = "code"
 	case jsre(cssFile).MatchString(file):
 		kind = "css"
@@ -1891,7 +1926,7 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 		return splitMarkdown(t)
 	}
 	both := keepBothAdds(ours, base, theirs, kind, file)
-	if both != nil && !nameAddedTwice(base, ours, theirs, kind) {
+	if both != nil && !nameAddedTwice(base, ours, theirs, kind, file) {
 		return *both, nil
 	}
 	B, O, T := split(base), split(ours), split(theirs)

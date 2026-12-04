@@ -158,6 +158,14 @@ type mergeText struct {
 // what either side shares with the base at the start, where diff's own trimming decides where
 // an ambiguous insertion goes: the answer is the same as diff3Full's on the whole texts.
 func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
+	return diff3Slide(ours, base, theirs, labels, resolve, nil)
+}
+
+// diff3Slide: diff3, where whole (if given) says whether a block of added lines stands on its
+// own. A line diff may place an added block a line or two off (it adds "},\n{" where the
+// author added "{\n},"): such a block slides, within the lines around it that repeat, to the
+// nearest place where it is whole (git's indent heuristic does the same for its diffs).
+func diff3Slide(ours, base, theirs string, labels [2]string, resolve resolveFn, whole func([]string) bool) mergeText {
 	head := lineStart(commonPrefix(commonPrefix(ours, base), theirs))
 	pairO, pairT := lineStart(commonPrefix(base, ours)), lineStart(commonPrefix(base, theirs))
 	tail := len(commonSuffix(commonSuffix(ours, base), theirs))
@@ -167,13 +175,65 @@ func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) merge
 	for tail > 0 && !(startsLine(base) && startsLine(ours) && startsLine(theirs)) {
 		tail--
 	}
+	if whole != nil { // leave room to slide
+		for k := 0; k < 64 && head > 0; k++ {
+			head = lineStart(base[:head-1])
+		}
+		for k := 0; k < 64 && tail > 0; k++ {
+			e := strings.IndexByte(base[len(base)-tail:], '\n')
+			if e < 0 || e+1 >= tail {
+				tail = 0
+				break
+			}
+			tail -= e + 1
+		}
+	}
 	if head == 0 && tail == 0 {
-		return diff3Full(ours, base, theirs, labels, resolve)
+		return diff3Full(ours, base, theirs, labels, resolve, whole)
 	}
 	head = min(head, len(base)-tail, len(ours)-tail, len(theirs)-tail)
 	head = lineStart(base[:head])
-	m := diff3Full(ours[head:len(ours)-tail], base[head:len(base)-tail], theirs[head:len(theirs)-tail], labels, resolve)
+	m := diff3Full(ours[head:len(ours)-tail], base[head:len(base)-tail], theirs[head:len(theirs)-tail], labels, resolve, whole)
 	return mergeText{base[:head] + m.text + base[len(base)-tail:], m.conflict}
+}
+
+// slideAdds: each pure addition that isn't whole moves to the nearest place, among those where
+// the same lines would result, at which it is (see diff3Slide).
+func slideAdds(hs []hunk, side []string, whole []func([]string) bool) []hunk {
+	if len(whole) == 0 || whole[0] == nil {
+		return hs
+	}
+	for i := range hs {
+		h := hs[i]
+		if h.a0 != h.a1 || h.b0 == h.b1 || whole[0](side[h.b0:h.b1]) {
+			continue
+		}
+		lo, hi := 0, len(side) // stay clear of the hunks around it
+		if i > 0 {
+			lo = hs[i-1].b1
+		}
+		if i+1 < len(hs) {
+			hi = hs[i+1].b0
+		}
+		up, down := 0, 0 // how far it can slide: the line leaving one end equals the one joining the other
+		for h.b0-up-1 >= lo && side[h.b0-up-1] == side[h.b1-up-1] {
+			up++
+		}
+		for h.b1+down < hi && side[h.b0+down] == side[h.b1+down] {
+			down++
+		}
+		for k := 1; k <= max(up, down); k++ {
+			if k <= up && whole[0](side[h.b0-k:h.b1-k]) {
+				hs[i] = hunk{h.a0 - k, h.a1 - k, h.b0 - k, h.b1 - k, h.side}
+				break
+			}
+			if k <= down && whole[0](side[h.b0+k:h.b1+k]) {
+				hs[i] = hunk{h.a0 + k, h.a1 + k, h.b0 + k, h.b1 + k, h.side}
+				break
+			}
+		}
+	}
+	return hs
 }
 
 // lineStart: s cut back to its last whole line.
@@ -209,16 +269,16 @@ func commonSuffix(a, b string) string {
 	return a[len(a)-i:]
 }
 
-func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
+func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn, whole ...func([]string) bool) mergeText {
 	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
 	d := &ider{map[string]int{}}
 	o, b, t := d.ids(O), d.ids(B), d.ids(T)
 	var hunks []hunk
-	for _, h := range diff(b, o) {
+	for _, h := range slideAdds(diff(b, o), O, whole) {
 		h.side = 0
 		hunks = append(hunks, h)
 	}
-	for _, h := range diff(b, t) {
+	for _, h := range slideAdds(diff(b, t), T, whole) {
 		h.side = 1
 		hunks = append(hunks, h)
 	}

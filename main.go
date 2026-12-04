@@ -49,7 +49,7 @@ func jsTail(s string, n int) string {
 	return string(utf16.Decode(u[len(u)-n:]))
 }
 
-var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.md", "*.json", "*.css", "*.scss", "*.html", "*.htm"}
+var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.go", "*.py", "*.pyi", "*.rs", "*.md", "*.json", "*.css", "*.scss", "*.html", "*.htm"}
 
 func repo() *repoInfo {
 	r := repoOf(".")
@@ -493,7 +493,7 @@ func mergeDriver(a []string) {
 }
 
 // ---------- which functions/sections did a change touch? ----------
-var splittable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css|html?)$`) })
+var splittable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(m?[jt]sx?|cjs|go|pyi?|rs|md|s?css|html?)$`) })
 
 type named struct {
 	keys []string
@@ -691,9 +691,9 @@ func splitNamed(file, text string) *named {
 
 var (
 	shortA = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css):`)
+		return regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css|func|def|fn|struct|union|trait|impl|mod|macro):`)
 	})
-	shortB = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(\w+\.)(m|var):`) })
+	shortB = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^([^:.]+\.)(m|var):`) })
 	shortC = sync.OnceValue(func() *regexp.Regexp { return jsre(`^text:(.{0,40}).*`) })
 )
 
