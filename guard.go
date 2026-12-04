@@ -435,29 +435,125 @@ func flagValue(args []string, name string) string {
 }
 
 // ---------- the Bash hook: stop the squash that caused the accident ----------
-var softResetRe = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[;&|(]\s*|\s)git((?:\s+-C\s+\S+)?)\s+reset\b([^;&|\n]*)`)
-})
+// shellCommands: the simple commands in a shell line, each as its words with the quotes taken
+// off. A light tokenizer, enough to tell a command from text that only mentions one (a commit
+// message, an echo): it knows quotes, escapes, comments, ; & | ( ) newlines, $( ) and backticks.
+func shellCommands(s string) [][]string {
+	var cmds [][]string
+	var cur []string
+	var w strings.Builder
+	inWord, dq := false, false
+	var outer []bool // for each open $( or backtick: whether it sits in double quotes
+	inTick := 0      // how many of those are backticks
+	endWord := func() {
+		if inWord {
+			cur = append(cur, w.String())
+			w.Reset()
+			inWord = false
+		}
+	}
+	endCmd := func() {
+		endWord()
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
+	open := func() { endCmd(); outer = append(outer, dq); dq = false }
+	closeSub := func() { endCmd(); dq = outer[len(outer)-1]; outer = outer[:len(outer)-1] }
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s):
+			i++
+			if s[i] != '\n' {
+				w.WriteByte(s[i])
+				inWord = true
+			}
+		case c == '\'' && !dq:
+			e := strings.IndexByte(s[i+1:], '\'')
+			if e < 0 {
+				e = len(s) - i - 1
+			}
+			w.WriteString(s[i+1 : i+1+e])
+			inWord = true
+			i += e + 1
+		case c == '"':
+			dq = !dq
+			inWord = true
+		case c == '$' && i+1 < len(s) && s[i+1] == '(':
+			open()
+			i++
+		case c == '`' && inTick > 0:
+			inTick--
+			closeSub()
+		case c == '`':
+			inTick++
+			open()
+		case dq:
+			w.WriteByte(c)
+			inWord = true
+		case c == ')' && len(outer) > inTick:
+			closeSub()
+		case c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n':
+			endCmd()
+		case c == ' ' || c == '\t' || c == '\r':
+			endWord()
+		case c == '#' && !inWord:
+			if e := strings.IndexByte(s[i:], '\n'); e < 0 {
+				i = len(s)
+			} else {
+				i += e - 1
+			}
+		default:
+			w.WriteByte(c)
+			inWord = true
+		}
+	}
+	endCmd()
+	return cmds
+}
+
+// softResets: each `git [-C dir] reset --soft main` that cmd runs as a command (not one a
+// commit message or an echo mentions), as its -C folder and target.
+func softResets(cmd string) (out [][2]string) {
+	for _, words := range shellCommands(cmd) {
+		for len(words) > 0 && strings.Contains(words[0], "=") { // FOO=bar git …
+			words = words[1:]
+		}
+		if len(words) == 0 || filepath.Base(words[0]) != "git" {
+			continue
+		}
+		gitDir, k := "", 1
+		for k < len(words) && strings.HasPrefix(words[k], "-") {
+			if (words[k] == "-C" || words[k] == "-c") && k+1 < len(words) {
+				if words[k] == "-C" {
+					gitDir = words[k+1]
+				}
+				k++
+			}
+			k++
+		}
+		if k >= len(words) || words[k] != "reset" || !contains(words[k+1:], "--soft") {
+			continue
+		}
+		for _, a := range words[k+1:] {
+			if a == "main" || a == "master" || a == "origin/main" || a == "origin/master" {
+				out = append(out, [2]string{gitDir, a})
+				break
+			}
+		}
+	}
+	return out
+}
 
 // softResetDenial: why a `git reset --soft main` should not run here, or "".
 func softResetDenial(cmd, cwd string) string {
-	for _, m := range softResetRe().FindAllStringSubmatch(cmd, -1) {
-		f := strings.Fields(m[2])
-		if !contains(f, "--soft") {
-			continue
-		}
-		target := ""
-		for _, a := range f {
-			if a == "main" || a == "master" || a == "origin/main" || a == "origin/master" {
-				target = a
-			}
-		}
-		if target == "" {
-			continue
-		}
+	for _, sr := range softResets(cmd) {
+		gitDir, target := sr[0], sr[1]
 		dir := cwd
-		if c := strings.Fields(m[1]); len(c) == 2 {
-			dir = resolvePath(cwd, strings.Trim(c[1], `"'`))
+		if gitDir != "" {
+			dir = resolvePath(cwd, gitDir)
 		}
 		r := repoOf(dir)
 		if r == nil || !weftOn(r.common) {
