@@ -295,6 +295,20 @@ if (existsSync(R('renames.json'))) {
     rows: d.map(p => ({ group: p.project, label: `${p.tried} renames`, values: p, note: `${p.broken} left broken` })), keys, stamp: stampOf('renames.json'), desc: d.map(p => `${p.project}: ${p.renamed} of ${p.tried} renamed, ${p.undone} undone, ${p.broken} broken`).join('. ') }));
 }
 
+// ---- languages: Go, Python and Rust next to TypeScript, measured the same way ----
+if (existsSync(R('languages.json')) && existsSync(R('merge.json')) && existsSync(R('renames.json'))) {
+  const L = JSON.parse(readFileSync(R('languages.json'), 'utf8')), ts = JSON.parse(readFileSync(R('merge.json'), 'utf8')), tr = JSON.parse(readFileSync(R('renames.json'), 'utf8'));
+  const sumR = d => ({ tried: d.reduce((a, p) => a + p.tried, 0), renamed: d.reduce((a, p) => a + p.renamed, 0), broken: d.reduce((a, p) => a + p.broken, 0) });
+  const rows = [['TypeScript', { merges: ts, renames: sumR(tr), repos: null }], ...[['go', 'Go'], ['python', 'Python'], ['rust', 'Rust']].filter(([k]) => L[k]).map(([k, n]) => [n, L[k]])];
+  const pc = (s, side) => `${(100 * s[side].right / s.cases).toFixed(1)}%`;
+  const at = (m, i) => m[i];
+  N['table:languages'] = '| Language | Cases | Same spot (git → weft) | Neighbouring lines (git → weft) | Same lines, should stop | Silently wrong | Renames kept, checks pass |\n|---|---:|---|---|---|---:|---|\n' +
+    rows.map(([name, d]) => { const m = d.merges, cases = m.reduce((a, s) => a + s.cases, 0), wrong = m.reduce((a, s) => a + s.weft.wrong, 0), clash = at(m, 3), r = d.renames;
+      return `| ${name}${d.repos ? ` (${d.repos.length} projects)` : ''} | ${cases.toLocaleString('en-US')} | ${pc(at(m, 1), 'git')} → **${pc(at(m, 1), 'weft')}** | ${pc(at(m, 2), 'git')} → **${pc(at(m, 2), 'weft')}** | ${clash.weft.wrong ? `${clash.weft.wrong} merged anyway` : 'always stops'} | ${wrong} | ${r ? `${r.renamed} of ${r.tried}, ${r.broken} broken` : '—'} |`; }).join('\n');
+  N['languages.stamp'] = stampOf('languages.json').replace('Measured ', 'measured ');
+  N['languages.repos'] = rows.slice(1).map(([n, d]) => `${n}: ${d.repos.join(', ')}`).join('; ');
+}
+
 // ---- speed table ----
 {
   const d = JSON.parse(readFileSync(R('speed.json'), 'utf8'));

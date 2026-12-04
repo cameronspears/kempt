@@ -73,7 +73,7 @@ weft is a git merge driver, so every `merge`, `rebase`, `pull` and `cherry-pick`
 
 ## Limitations
 
-- **Languages:** code-aware merging and renaming cover JavaScript and TypeScript (including JSX), plus CSS, Markdown, JSON and HTML pages for merging. In a page, each inline script and style is merged as its own language, and two elements added at the same spot are both kept. Everything else uses git's normal merge.
+- **Languages:** code-aware merging and renaming cover JavaScript and TypeScript (including JSX), Go, Python and Rust, plus CSS, Markdown, JSON and HTML pages for merging ([each language measured](docs/proof.md#go-python-and-rust)). In a page, each inline script and style is merged as its own language, and two elements added at the same spot are both kept. Everything else uses git's normal merge.
 - **The breaks-together check reads names, not meaning.** It catches the common shapes, which is why `land` also runs your checks.
 - **The warning hook is Claude Code only.** Every command works with any agent or person.
 - **Early software (v0.2)**, measured on one laptop and a few real projects.
