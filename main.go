@@ -65,13 +65,45 @@ func tip(common, name string) string {
 	return refSha(common, "refs/heads/"+name)
 }
 func mainBranch(common string) string {
+	if m := findMain(common); m != "" {
+		return m
+	}
+	die("weft can't tell which branch is main here: there is no main or master branch, and neither git config weft.main, the remote's default branch nor init.defaultBranch names one that exists. Tell it with: git config weft.main <branch>")
+	return ""
+}
+
+// findMain: the branch weft lands on, or "". main or master first; then, for a repo whose main
+// is called trunk or develop, what git config weft.main, the remote's default branch
+// (origin/HEAD) or init.defaultBranch name, if that branch exists.
+var mains = map[string]string{}
+
+func findMain(common string) string {
+	if m, ok := mains[common]; ok {
+		return m
+	}
+	m := ""
 	for _, b := range []string{"main", "master"} {
 		if tip(common, b) != "" {
-			return b
+			m = b
+			break
 		}
 	}
-	die("no main or master branch")
-	return ""
+	if m == "" {
+		named, _ := TryGit("--git-dir", common, "config", "weft.main")
+		cands := []string{named}
+		if h, ok := TryGit("--git-dir", common, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); ok {
+			cands = append(cands, strings.TrimPrefix(h, "refs/remotes/origin/"))
+		}
+		def, _ := TryGit("--git-dir", common, "config", "init.defaultBranch")
+		for _, b := range append(cands, def) {
+			if b != "" && tip(common, b) != "" {
+				m = b
+				break
+			}
+		}
+	}
+	mains[common] = m
+	return m
 }
 
 // upstream: what to catch up with: local main (where weft land puts work), unless the remote's main is ahead of it.
@@ -1615,7 +1647,7 @@ func hook() {
 	}
 	inbox := append(recoverInterrupted(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
 	defer func() { say(inbox) }()
-	if tip(r.common, "main") == "" && tip(r.common, "master") == "" {
+	if findMain(r.common) == "" {
 		return // never get in the way
 	}
 	must(os.Chdir(r.top))

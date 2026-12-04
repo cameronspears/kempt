@@ -63,3 +63,5 @@ weft is a compiled Go program and starts in a few milliseconds, which matters fo
 | `weft rollback` | Go back to the weft installed before the last update; run it again to return |
 
 `land` prints one plain line first (what landed, on top of what, what it was rebased over), then the details; `--json` gives the full report. The other commands print JSON, because the main reader is an agent.
+
+"main" here means the branch work lands on: `main`, else `master`, else the one `git config weft.main`, the remote's default branch or `init.defaultBranch` names (for a repo whose main is called `trunk` or `develop`).
