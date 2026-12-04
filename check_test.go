@@ -47,6 +47,41 @@ func testRepo(t *testing.T) (dir string, git func(args ...string) string, write 
 	return
 }
 
+// TestSplitAndKeepsShellState: a chain is only split where each part means the same in a shell
+// of its own. `cd sub && test -f x` split in two ran `test -f x` at the top.
+func TestSplitAndKeepsShellState(t *testing.T) {
+	for in, want := range map[string][]string{
+		"tsc --noEmit && node sim.mjs":          {"tsc --noEmit", "node sim.mjs"},
+		"FOO=bar make && make test":             {"FOO=bar make", "make test"},
+		"a; b && c":                             {"a; b && c"},
+		"cd sub && test -f x":                   {"cd sub && test -f x"},
+		"export X=1 && test $X = 1":             {"export X=1 && test $X = 1"},
+		"source venv/bin/activate && pytest":    {"source venv/bin/activate && pytest"},
+		". venv/bin/activate && pytest":         {". venv/bin/activate && pytest"},
+		"set -e && make":                        {"set -e && make"},
+		"VAR=1 && test $VAR = 1":                {"VAR=1 && test $VAR = 1"},
+		`X="a b" Y=2 && echo $X`:                {`X="a b" Y=2 && echo $X`},
+		"npm run lint && pushd web && npm test": {"npm run lint && pushd web && npm test"},
+	} {
+		if got := splitAnd(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("splitAnd(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// And what that one step does: the whole chain in one shell.
+	testRepo(t)
+	if err := os.MkdirAll("sub", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("sub/x", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range checkSteps("cd sub && test -f x") {
+		if o, ok := s.run(); !ok {
+			t.Errorf("step %q failed: %s", s.cmd, o)
+		}
+	}
+}
+
 // TestChecksRunAtTop: weft land run from a subfolder finds the project's check in the top
 // package.json and runs checks at the top (it used to skip them, or run them in the subfolder,
 // and remember a pass for that code).

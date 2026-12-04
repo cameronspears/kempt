@@ -85,6 +85,9 @@ plain sub A B; echo '{"scripts":{"check":"! grep -q BAD a.txt"}}' > package.json
 git add -A; git commit -qm package.json; cd ../A; git merge -q main; echo BAD >> a.txt; git commit -qam "A breaks a.txt"
 (cd s && weft land > ../../A.out 2>&1; echo $? > ../../A.code)
 want "land from a subfolder still runs package.json's check" "! landed sub A && grep -q 'checks fail' ../A.out"
+cd ../main; git config weft.check "cd s && test -f s.txt"; cd ../B; git merge -q main; echo B >> b.txt; git commit -qam "B work"
+weft land > ../B.out 2>&1; echo $? > ../B.code
+want "a check that starts with cd runs as one step" "landed sub B"
 
 echo "-- main's own folder has uncommitted edits to a file the batch changes"
 plain dirty A; echo "an edit in main's folder" >> a.txt; cd ../A; echo A >> a.txt; git commit -qam "A work"

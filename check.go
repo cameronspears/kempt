@@ -43,8 +43,46 @@ func checkSteps(check string) []checkStep {
 }
 
 // splitAnd: "a && b" → [a b]; anything with other shell control (; | & ( ) ` or a newline)
-// outside quotes stays one piece, so weft never changes what the check means.
+// outside quotes stays one piece, so weft never changes what the check means. So does a chain
+// with a part that changes the shell for the parts after it (see changesShell).
 func splitAnd(s string) []string {
+	parts := splitAndRaw(s)
+	for _, p := range parts {
+		if len(parts) > 1 && changesShell(p) {
+			return []string{strings.TrimSpace(s)}
+		}
+	}
+	return parts
+}
+
+var assignRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])*(?:\s+|$)`)
+})
+
+// changesShell: the step changes the shell it runs in, for the steps after it: `cd sub`, `export
+// X=1`, `source venv/bin/activate`, `set -e`, a bare `X=1`. Each step runs in a fresh shell, so
+// split off it would change nothing and the next step would run somewhere else, or without it.
+func changesShell(part string) bool {
+	s := strings.TrimSpace(part)
+	for {
+		loc := assignRe().FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		s = s[loc[1]:]
+	}
+	if s == "" {
+		return true // only assignments: they last for the rest of the shell
+	}
+	switch strings.Fields(s)[0] {
+	case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "alias", "unalias", "umask",
+		"ulimit", "shopt", "declare", "typeset", "readonly", "local", "eval", "trap", "exec":
+		return true
+	}
+	return false
+}
+
+func splitAndRaw(s string) []string {
 	var parts []string
 	var q byte
 	last := 0
