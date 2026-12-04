@@ -671,6 +671,7 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 	if !bok {
 		return []string{"(new file)"}
 	}
+	after = asGitSees(after, before)
 	bm, am := namedPieces(file, before, true), namedPieces(file, after, true)
 	if bm == nil || am == nil {
 		return []string{"(whole file)"}
@@ -690,6 +691,16 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 		}
 	}
 	return out
+}
+
+// asGitSees: a worktree copy as git stores it, beside blob (a version git gave us). With
+// core.autocrlf or an eol attribute the copy has CRLF line ends where git's has LF, and every
+// line would look changed.
+func asGitSees(copy, blob string) string {
+	if strings.IndexByte(blob, '\r') < 0 && strings.Contains(copy, "\r\n") {
+		return strings.ReplaceAll(copy, "\r\n", "\n")
+	}
+	return copy
 }
 
 // Abandoned copies (no commit and no edit to this file in 3 days) don't count as "another agent".
@@ -889,15 +900,16 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			}
 		}
 		var mp *named
+		onMain := ""
 		if len(open) > 0 {
 			s := show(r.top, []string{upSha + ":" + fs[0]})[0] // (the hook asks about one file)
-			mp = namedPieces(fs[0], s.out, s.ok)
+			mp, onMain = namedPieces(fs[0], s.out, s.ok), s.out
 		}
 		misses = misses[:0]
 		for _, m := range open {
 			ok := mp != nil && m.c.ok
 			if ok {
-				text := text(m.c)
+				text := asGitSees(text(m.c), onMain)
 				ok = m.c.ok // (gone since it was looked at)
 				for _, n := range only {
 					t, has := mp.m[n]
@@ -924,7 +936,7 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 	got := make([][]string, len(misses))
 	each(len(misses), func(i int) {
 		m := misses[i]
-		now := text(m.c)
+		now := asGitSees(text(m.c), before[i].out)
 		if before[i].ok == m.c.ok && before[i].out == now {
 			got[i] = []string{}
 		} else {
@@ -1724,7 +1736,7 @@ func hook() {
 				namedPieces(rel, vers[0].out, vers[0].ok)
 			case n%2 == 0:
 				b, rerr := os.ReadFile(filepath.Join(hits[miss[n/2]].o.top, rel))
-				copies[n/2], copyOk[n/2] = string(b), rerr == nil
+				copies[n/2], copyOk[n/2] = asGitSees(string(b), vers[0].out), rerr == nil
 				namedPieces(rel, copies[n/2], copyOk[n/2])
 			default:
 				namedPieces(rel, vers[n/2+1].out, vers[n/2+1].ok)
@@ -1780,8 +1792,8 @@ func hook() {
 					}
 					mineNow = jsTrimEnd(n.m[k])
 				}
-				if err == nil && blobId([]byte(mineNow)) == st.Main {
-					continue // landed, and I have it already
+				if err == nil && (blobId([]byte(mineNow)) == st.Main || blobId([]byte(asGitSees(mineNow, ""))) == st.Main) {
+					continue // landed, and I have it already (CRLF line ends or not)
 				}
 				say = "already landed it on main: run weft sync to get it before you edit"
 			case "committed":
