@@ -9,6 +9,9 @@ import (
 
 type hunk struct{ a0, a1, b0, b1, side int }
 
+// maxDiffD: the most differences diff traces line by line (its memory grows with the square).
+const maxDiffD = 3000
+
 // diff: Myers diff on arrays of numbers. Change hunks [aStart, aEnd, bStart, bEnd).
 func diff(a, b []int) []hunk {
 	s := 0
@@ -29,11 +32,20 @@ func diff(a, b []int) []hunk {
 		}
 		return nil
 	}
+	// Backtracking needs, for each d, only the diagonals d-1 reached: keep that window, not the
+	// whole array (a copy per step was quadratic: gigabytes on a file whose every line changed).
+	// Past maxDiffD differences, one hunk covers it all: coarser, so a merge stops sooner, never
+	// a wrong one.
 	v := make([]int32, 2*max+2)
 	var trace [][]int32
 	found := false
 	for d := 0; d <= max && !found; d++ {
-		trace = append(trace, append([]int32(nil), v...))
+		if d > maxDiffD {
+			return []hunk{{s, ea, s, eb, 0}}
+		}
+		if d > 0 {
+			trace = append(trace, append([]int32(nil), v[max-(d-1):max+d]...))
+		}
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if k == -d || (k != d && v[max+k-1] < v[max+k+1]) {
@@ -55,16 +67,16 @@ func diff(a, b []int) []hunk {
 	}
 	var hs []hunk
 	x, y := n, m
-	for d := len(trace) - 1; d > 0; d-- {
-		vv := trace[d]
+	for d := len(trace); d > 0; d-- {
+		w := trace[d-1] // diagonal j is w[j+d-1]
 		k := x - y
 		var pk int
-		if k == -d || (k != d && vv[max+k-1] < vv[max+k+1]) {
+		if k == -d || (k != d && w[k-1+d-1] < w[k+1+d-1]) {
 			pk = k + 1
 		} else {
 			pk = k - 1
 		}
-		px := int(vv[max+pk])
+		px := int(w[pk+d-1])
 		py := px - pk
 		for x > px && y > py {
 			x--
@@ -167,11 +179,15 @@ func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) merge
 // lineStart: s cut back to its last whole line.
 func lineStart(s string) int { return strings.LastIndexByte(s, '\n') + 1 }
 
+// commonPrefix and commonSuffix compare big blocks first, then smaller ones (one comparison per
+// 8 bytes was most of the time spent on a big file's shared text).
 func commonPrefix(a, b string) string {
 	n := min(len(a), len(b))
 	i := 0
-	for i+8 <= n && a[i:i+8] == b[i:i+8] {
-		i += 8
+	for step := 4096; step >= 8; step /= 8 {
+		for i+step <= n && a[i:i+step] == b[i:i+step] {
+			i += step
+		}
 	}
 	for i < n && a[i] == b[i] {
 		i++
@@ -182,8 +198,10 @@ func commonPrefix(a, b string) string {
 func commonSuffix(a, b string) string {
 	n := min(len(a), len(b))
 	i := 0
-	for i+8 <= n && a[len(a)-i-8:len(a)-i] == b[len(b)-i-8:len(b)-i] {
-		i += 8
+	for step := 4096; step >= 8; step /= 8 {
+		for i+step <= n && a[len(a)-i-step:len(a)-i] == b[len(b)-i-step:len(b)-i] {
+			i += step
+		}
 	}
 	for i < n && a[len(a)-1-i] == b[len(b)-1-i] {
 		i++
