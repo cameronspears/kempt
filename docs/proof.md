@@ -64,11 +64,11 @@ N branches all run `weft land` at the same instant, with a one-second project ch
 <!--b:chart:landing-->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/landing-dark.svg">
-  <img alt="Seconds until all are on main: 6 agents: one at a time 8.7 s, weft batches 1.3 s; 12 agents: one at a time 17.6 s, weft batches 1.4 s; 24 agents: one at a time 35.5 s, weft batches 1.7 s; 48 agents: one at a time 63.7 s, weft batches 2.4 s; 96 agents: one at a time 129.6 s, weft batches 3.7 s." src="charts/landing.svg" width="720">
+  <img alt="Seconds until all are on main: 6 agents: one at a time 7.2 s, weft batches 1.2 s; 12 agents: one at a time 14.5 s, weft batches 1.2 s; 24 agents: one at a time 29.1 s, weft batches 1.5 s; 48 agents: one at a time 58 s, weft batches 1.9 s; 96 agents: one at a time 116 s, weft batches 3.1 s." src="charts/landing.svg" width="720">
 </picture>
 <!--/b-->
 
-<!--n:landing.maxAgents-->96<!--/n--> agents land in **<!--n:landing.batch-->3.7<!--/n--> seconds instead of <!--n:landing.single-->130<!--/n-->**, about <!--n:landing.times-->35<!--/n-->× faster, and every change ends up on main both ways. weft's line is the median of 5 runs, <!--n:landing.stamp-->measured 2 December 2026 · weft 2a7018a<!--/n-->.
+<!--n:landing.maxAgents-->96<!--/n--> agents land in **<!--n:landing.batch-->3.1<!--/n--> seconds instead of <!--n:landing.single-->116<!--/n-->**, about <!--n:landing.times-->37<!--/n-->× faster, and every change ends up on main both ways. Both lines were measured in one run on a 4-vCPU Linux VM; weft's is the median of 5 runs, <!--n:landing.stamp-->measured 4 December 2026 · weft c2a6590<!--/n-->.
 
 ## Slow checks, run once
 
@@ -106,20 +106,20 @@ When every change is good there is nothing to save: one batch, one check, the sa
 
 ## How fast each command is
 
-24 agents in worktrees of a real TypeScript project, each with its own edits to the 7,700-line file everyone touches (half committed, half not). Each command runs 5 times; the table shows the best of the repeat runs, <!--n:speed.stamp-->measured 2 December 2026 · weft a019f2b<!--/n-->. ([`bench/speed.mjs`](../bench/speed.mjs))
+24 agents in worktrees of a real TypeScript project, each with its own edits to the biggest file, the one everyone touches (half committed, half not). Each command runs 5 times; the table shows the best of the repeat runs, <!--n:speed.stamp-->measured 4 December 2026 · weft c2a6590<!--/n-->. ([`bench/speed.mjs`](../bench/speed.mjs))
 
 <!--b:table:speed-->
-| Command | Before (Node) | Faster Node | Go | Go, tuned |
-|---|---|---|---|---|
-| `weft status` | 2.5 s | 98 ms | 44 ms | 23 ms |
-| Edit hook (before every edit) | 222 ms | 59 ms | 17 ms | 7 ms |
-| `weft rename --dry-run` | 160 ms | 139 ms | 22 ms | 17 ms |
-| Merge, one file git can't do | 88 ms | 68 ms | 17 ms | 7.5 ms |
-| `weft sync` (already up to date) | 173 ms | 64 ms | 32 ms | 11 ms |
-| 24 agents run `weft land` at once | 26 s | 9.3 s | 1.7 s | 1.5 s |
+| Command | Before (Node) | Faster Node | Go | Go, tuned | Now |
+|---|---|---|---|---|---|
+| `weft status` | 2.5 s | 98 ms | 44 ms | 18 ms | 11 ms |
+| Edit hook (before every edit) | 222 ms | 59 ms | 17 ms | 7 ms | 6 ms |
+| `weft rename --dry-run` | 160 ms | 139 ms | 22 ms | 28 ms | 14 ms |
+| Merge, one file git can't do | 88 ms | 68 ms | 17 ms | 12 ms | 6 ms |
+| `weft sync` (already up to date) | 173 ms | 64 ms | 32 ms | 7 ms | 5 ms |
+| 24 agents run `weft land` at once | 26 s | 9.3 s | 1.7 s | 1.5 s | 1.1 s |
 <!--/b-->
 
-All versions give identical output. The Node columns were measured together in one run, the Go columns together in a later one. The merge row is a file git gets stuck on, run the way git runs it. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
+All versions give identical output. The Node columns were measured together in one run, and "Go" in a later one, on a laptop with a 7,700-line file. "Go, tuned" and "Now" were measured together, three runs each, on a 4-vCPU Linux VM with an 11,500-line file; the landing row there is the median of the three. The merge row is a file git gets stuck on, run the way git runs it. With many agents, `land` mostly waits on git and on the project's own check (this test skips the check).
 
 ## Merges, scored against the right answer
 

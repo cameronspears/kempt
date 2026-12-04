@@ -36,7 +36,7 @@ The usual way to run agents in parallel is to give each one its own copy of the 
 
 ## Fast because it rarely asks git
 
-weft is a compiled Go program and starts in a few milliseconds, which matters for a hook that runs before every edit (<!--n:speed.hook-->7 ms<!--/n--> with 24 agents). Each git call costs 3 to 4 ms just to start, more than the work weft usually asks of it. So weft:
+weft is a compiled Go program and starts in a few milliseconds, which matters for a hook that runs before every edit (<!--n:speed.hook-->6 ms<!--/n--> with 24 agents). Each git call costs 3 to 4 ms just to start, more than the work weft usually asks of it. So weft:
 
 - reads git's small files (branch tips, the worktree list) directly;
 - starts the git calls it does need side by side, and fetches many file versions through one process;
