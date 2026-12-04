@@ -1041,7 +1041,7 @@ func mergeTextPr(base, ours, theirs string, prose bool) mergeText {
 		if !ok || strings.Join(ro, "") == strings.Join(rt, "") {
 			return nil
 		}
-		p, q := sharedEnds(ro, rt)
+		p, q := sharedProse(ro, rt)
 		mo, mt := ro[p:len(ro)-q], rt[p:len(rt)-q]
 		if sharesLine(mo, mt) {
 			ok = false
@@ -1062,6 +1062,19 @@ func sharedEnds(a, b []string) (p, q int) {
 	}
 	for q < len(a)-p && q < len(b)-p && a[len(a)-1-q] == b[len(b)-1-q] {
 		q++
+	}
+	return p, q
+}
+
+// sharedProse: sharedEnds for Markdown, where a blank line is a separator, not content: each
+// addition brings its own, so neither shared run may end at one (it would glue two blocks).
+func sharedProse(a, b []string) (p, q int) {
+	p, q = sharedEnds(a, b)
+	for p > 0 && jsTrim(a[p-1]) == "" {
+		p--
+	}
+	for q > 0 && jsTrim(a[len(a)-q]) == "" {
+		q--
 	}
 	return p, q
 }
@@ -1300,7 +1313,8 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 			// What both added alike goes in once; the rest must be different pieces, by name.
 			uo, ut := addedUnits(ro, kind, jsx), addedUnits(rt, kind, jsx)
 			p, q := sharedEnds(uo, ut)
-			if kind == "prose" { // a heading isn't its section: one both added, with different text, is a clash
+			if kind == "prose" {
+				p, q = sharedProse(uo, ut) // a heading isn't its section: one both added, with different text, is a clash
 				head := jsre(`^#{1,6} `)
 				for k := 0; k < p; k++ {
 					if head.MatchString(uo[k]) {

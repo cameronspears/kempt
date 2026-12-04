@@ -46,5 +46,53 @@
   "stuck": 0,
   "right": 336,
   "wrong": 0
+ },
+ "cobra · split edits": {
+  "cases": 39,
+  "stuck": 0,
+  "right": 39,
+  "wrong": 0
+ },
+ "cobra · same-spot": {
+  "cases": 31,
+  "stuck": 0,
+  "right": 31,
+  "wrong": 0
+ },
+ "cobra · neighbours": {
+  "cases": 20,
+  "stuck": 0,
+  "right": 20,
+  "wrong": 0
+ },
+ "cobra · true-clash": {
+  "cases": 78,
+  "stuck": 0,
+  "right": 78,
+  "wrong": 0
+ },
+ "fd · split edits": {
+  "cases": 37,
+  "stuck": 0,
+  "right": 37,
+  "wrong": 0
+ },
+ "fd · same-spot": {
+  "cases": 43,
+  "stuck": 0,
+  "right": 43,
+  "wrong": 0
+ },
+ "fd · neighbours": {
+  "cases": 12,
+  "stuck": 0,
+  "right": 12,
+  "wrong": 0
+ },
+ "fd · true-clash": {
+  "cases": 43,
+  "stuck": 0,
+  "right": 43,
+  "wrong": 0
  }
 }
