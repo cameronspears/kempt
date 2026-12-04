@@ -15,7 +15,7 @@ jobs:
         with: { go-version: stable }
       - run: |
           for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
-            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags=-s -o "weft-${t%/*}-${t#*/}" .
+            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags="-s -X main.version=$GITHUB_REF_NAME" -o "weft-${t%/*}-${t#*/}" .
           done
           gh release create "$GITHUB_REF_NAME" weft-* --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }

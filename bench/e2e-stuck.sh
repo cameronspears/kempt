@@ -70,6 +70,15 @@ echo "-- a weft that runs away with memory stops itself"
 echo '{}' | cap 60 "$CLI" debug hog > "$W/hog.out" 2> "$W/hog.err"; code=$?
 want "it stops itself (exit 143) and says why" "[ $code = 143 ] && grep -q 'over 2 GB of memory' '$W/hog.err'"
 
+echo "-- a bad release can be undone: weft rollback"
+H="$W/home"; mkdir -p "$H/.local/bin"; cp "$CLI" "$H/.local/bin/weft"
+printf '#!/bin/sh\necho "weft the-one-before $1"\n' > "$H/.local/bin/weft.prev"; chmod +x "$H/.local/bin/weft.prev"
+HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1; code=$?
+want "rollback swaps the earlier weft back in and says which it is" "[ $code = 0 ] && grep -q 'back on weft the-one-before' '$W/rb.out' && [ \"\$(\"$H/.local/bin/weft\" version)\" = 'weft the-one-before version' ]"
+want "the weft it left is kept, to return to" "cmp -s '$CLI' '$H/.local/bin/weft.prev'"
+rm "$H/.local/bin/weft.prev"; cp "$CLI" "$H/.local/bin/weft"; HOME="$H" "$H/.local/bin/weft" rollback > "$W/rb.out" 2>&1
+want "with nothing to go back to, it says so and changes nothing" "[ $? = 1 ] && grep -q 'no earlier weft' '$W/rb.out' && cmp -s '$CLI' '$H/.local/bin/weft'"
+
 echo "-- 4. the queue is held by a paused process"
 wait $BPID; read code took < "$W/paused/B.code"
 want "B stops (exit 1) between 2 and 3 minutes, not after an hour" "[ $code = 1 ] && [ $took -ge 115 ] && [ $took -le 180 ]"

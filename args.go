@@ -13,17 +13,19 @@ type argSpec struct {
 }
 
 var argSpecs = map[string]argSpec{
-	"install": {flags: []string{"--git-only"}},
-	"off":     {},
-	"notes":   {},
-	"report":  {flags: []string{"--all", "--json"}, values: []string{"--days"}},
-	"diary":   {flags: []string{"--all", "--json"}, values: []string{"--days"}},
-	"setup":   {},
-	"status":  {},
-	"sync":    {flags: []string{"--squash"}, values: []string{"-m"}},
-	"commit":  {values: []string{"-m"}, words: -1},
-	"land":    {flags: []string{"--push", "--squash", "--anyway", "--json"}, values: []string{"-m", "--replaces"}},
-	"rename":  {flags: []string{"--dry-run", "--no-check"}, values: []string{"--in", "--file"}, words: 2},
+	"install":  {flags: []string{"--git-only"}},
+	"off":      {},
+	"version":  {},
+	"rollback": {},
+	"notes":    {},
+	"report":   {flags: []string{"--all", "--json"}, values: []string{"--days"}},
+	"diary":    {flags: []string{"--all", "--json"}, values: []string{"--days"}},
+	"setup":    {},
+	"status":   {},
+	"sync":     {flags: []string{"--squash"}, values: []string{"-m"}},
+	"commit":   {values: []string{"-m"}, words: -1},
+	"land":     {flags: []string{"--push", "--squash", "--anyway", "--json"}, values: []string{"-m", "--replaces"}},
+	"rename":   {flags: []string{"--dry-run", "--no-check"}, values: []string{"--in", "--file"}, words: 2},
 }
 
 // checkArgs: "" if cmd can run with these arguments; "help" if help was asked for; otherwise what

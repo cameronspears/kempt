@@ -248,14 +248,38 @@ func replaceFirstRe(re *regexp.Regexp, s, with string) string {
 	return s
 }
 
+// version is set when a release is built (see .github/workflows/release.yml).
+var version = "built from source"
+
+// rollback: go back to the weft that was installed before the last update (install.sh keeps it
+// next to the program as weft.prev). The two swap places, so running it again undoes it.
+func rollback() {
+	me := self()
+	prev := me + ".prev"
+	if !exists(prev) {
+		die("there is no earlier weft to go back to here (" + prev + " is kept by the installer from the next update on)")
+	}
+	tmp := me + ".swap"
+	must(os.Rename(me, tmp))
+	must(os.Rename(prev, me))
+	must(os.Rename(tmp, prev))
+	cmd := exec.Command(me, "install")
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	must(cmd.Run())
+	v, _ := exec.Command(me, "version").Output()
+	out("weft is back on " + strings.TrimSpace(string(v)) + ". The one you left is kept: weft rollback again returns to it.")
+}
+
 func install(args []string) {
 	l := live()
-	_ = os.RemoveAll(l)
 	must(os.MkdirAll(l, 0o755))
 	bin := filepath.Join(l, "weft")
 	src, err := os.ReadFile(self())
 	must(err)
-	must(os.WriteFile(bin, src, 0o755))
+	// Swapped in whole: git may be running the old program as a merge driver this instant, and
+	// removing it first (as this once did) would fail those merges.
+	must(os.WriteFile(bin+".new", src, 0o755))
+	must(os.Rename(bin+".new", bin))
 	var done []J
 	// 1. git: every repo merges through weft
 	Git("config", "--global", "merge.weft.name", "code-aware merge for parallel agents")
@@ -2851,6 +2875,8 @@ const usage = `usage: weft <command>
   install   turn on for every git repo on this Mac, plus Claude Code's warning hook and agent
             notes (--git-only for just git). Undo: weft off
   off       back to plain git everywhere (and removes the Claude Code hook and notes)
+  version   which weft this is
+  rollback  go back to the weft installed before the last update (again to return)
   notes     print the agent instructions, to paste into AGENTS.md for other agents
   report    is weft helping? merges it finished, landings and refusals in this repo, from its
             own diaries (--all for every repo on this Mac, --days N, --json)
@@ -2911,6 +2937,10 @@ func main() {
 			off()
 		case "notes":
 			fmt.Println(strings.TrimSpace(regexp.MustCompile(`<!-- weft:(start|end) -->\n?`).ReplaceAllString(agentNote, "")))
+		case "version":
+			out("weft " + version)
+		case "rollback":
+			rollback()
 		case "report", "diary":
 			report(rest)
 		case "setup":
