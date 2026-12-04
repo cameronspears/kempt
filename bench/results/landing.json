@@ -1,7 +1,7 @@
 [
- { "n": 6, "single": 8.7, "batch": 1.3 },
- { "n": 12, "single": 17.6, "batch": 1.4 },
- { "n": 24, "single": 35.5, "batch": 1.7 },
- { "n": 48, "single": 63.7, "batch": 2.4 },
- { "n": 96, "single": 129.6, "batch": 3.7 }
+ { "n": 6, "single": 7.2, "batch": 1.2 },
+ { "n": 12, "single": 14.5, "batch": 1.2 },
+ { "n": 24, "single": 29.1, "batch": 1.5 },
+ { "n": 48, "single": 58, "batch": 1.9 },
+ { "n": 96, "single": 116, "batch": 3.1 }
 ]

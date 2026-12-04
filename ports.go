@@ -20,6 +20,7 @@ func listenersLsof() []listener {
 	lsof := func(a ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second) // a hung mount can stall lsof
 		defer cancel()
+		defer traced(append([]string{"lsof"}, a...)...)()
 		b, _ := exec.CommandContext(ctx, "lsof", append([]string{"-nP", "-w"}, a...)...).Output()
 		return string(b)
 	}

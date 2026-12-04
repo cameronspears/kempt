@@ -336,7 +336,7 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 	}
 
 	var edits, skipped []use
-	what, needsCheck := "", false
+	what, needsCheck, skippedNote := "", false, ""
 	if len(memberDefs) > 0 {
 		var classes []string
 		seen := map[string]bool{}
@@ -550,12 +550,29 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 		for _, f := range files {
 			texts[f.path] = f.text
 		}
+		// a parameter or local of the same name, or a method called that, isn't this name
+		hidden := map[string]map[int]bool{}
+		byFile := map[string][]use{}
+		for _, u := range found {
+			byFile[u.file] = append(byFile[u.file], u)
+		}
+		scoped := 0
+		for f, us := range byFile {
+			if importers[f] {
+				var n int
+				hidden[f], n = shadows(texts[f], jsxRe.MatchString(f), us)
+				scoped += n
+			}
+		}
+		if scoped > 0 {
+			skippedNote = itoa(scoped) + " uses of " + from + " where a parameter or local of the same name hides it were left alone"
+		}
 		for _, u := range found {
 			if u.key {
 				continue
 			}
 			if !u.member {
-				if importers[u.file] {
+				if importers[u.file] && !hidden[u.file][u.a] {
 					edits = append(edits, u)
 				}
 				continue
@@ -613,6 +630,9 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 	if len(skipped) > 0 {
 		pl.skipped = itoa(len(skipped)) + " uses of ." + from + " without a call were left alone: they may belong to other objects"
 	}
+	if skippedNote != "" {
+		pl.skipped = skippedNote
+	}
 	return pl
 }
 
@@ -656,4 +676,236 @@ func allMatches(re interface {
 		out = append(out, g)
 	}
 	return out
+}
+
+// group: one (), [] or {} in a file, with where it closes and the group around it (-1: none).
+type group struct{ open, close, parent int }
+
+// bracketGroups: every bracket pair in the code of t, as the merger's scanner sees it (not in
+// strings, comments, regexes or JSX text). An unclosed group runs to the end.
+func bracketGroups(t string, jsx bool) []group {
+	var gs []group
+	var stack []int
+	scanCode(t, jsx, nil, func(i int) {
+		switch t[i] {
+		case '(', '[', '{':
+			p := -1
+			if len(stack) > 0 {
+				p = stack[len(stack)-1]
+			}
+			gs = append(gs, group{i, len(t), p})
+			stack = append(stack, len(gs)-1)
+		default:
+			if len(stack) > 0 {
+				gs[stack[len(stack)-1]].close = i
+				stack = stack[:len(stack)-1]
+			}
+		}
+	})
+	return gs
+}
+
+// shadows: which plain uses of a top-level name, in one file, are not that name. A parameter
+// or a local (const, let, var, function, class) of the same name hides it in the scope it's
+// declared in, and `name(…) { … }` in an object or class is a method, a member. scoped counts
+// the ones a local hides, which the plan leaves alone and says so.
+func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
+	gs := bracketGroups(t, jsx)
+	byOpen := map[int]int{}
+	for k, g := range gs {
+		byOpen[g.open] = k
+	}
+	inner := func(pos int) int { // the innermost group around pos
+		k := sort.Search(len(gs), func(k int) bool { return gs[k].open >= pos }) - 1
+		for k >= 0 && !(gs[k].open < pos && pos <= gs[k].close) {
+			k = gs[k].parent
+		}
+		return k
+	}
+	wordBefore := func(p int) string { // the word ending at p, spaces skipped
+		p = skipSpaceBack(t, p)
+		q := p
+		for q >= 0 && isWordB(t[q]) {
+			q--
+		}
+		return t[q+1 : p+1]
+	}
+	lineEnd := func(p int) int { // a top-level expression runs to the next unindented line
+		for p < len(t) {
+			e := strings.IndexByte(t[p:], '\n')
+			if e < 0 {
+				return len(t)
+			}
+			p += e + 1
+			if p < len(t) && !isSpaceAt(t, p) {
+				return p
+			}
+		}
+		return len(t)
+	}
+	// body: after a parameter list (or a lone parameter) ending at p, where the function ends:
+	// its block, or its expression up to the end of the group around it; and whether it's an
+	// arrow function.
+	body := func(p, outer int) (int, bool, bool) {
+		q := skipSpaceFwd(t, p)
+		if at(t, q) == ':' { // a return type first
+			d := 0
+			for q++; q < len(t) && q < p+300; q++ {
+				c := t[q]
+				if d == 0 && (c == '{' || (c == '=' && at(t, q+1) == '>')) {
+					break
+				}
+				switch c {
+				case '(', '[', '<', '{':
+					d++
+				case ')', ']', '>', '}':
+					d--
+				case ';':
+					return 0, false, false
+				}
+				if d < 0 {
+					return 0, false, false
+				}
+			}
+		}
+		arrow := at(t, q) == '=' && at(t, q+1) == '>'
+		if arrow {
+			q = skipSpaceFwd(t, q+2)
+			if at(t, q) != '{' {
+				if outer >= 0 {
+					return gs[outer].close, true, true
+				}
+				return lineEnd(q), true, true
+			}
+		}
+		if g, ok := byOpen[q]; ok && t[q] == '{' {
+			return gs[g].close, arrow, true
+		}
+		return 0, false, false
+	}
+	// scopeOf: what a declaration directly in group g covers: a block, or a for (…) and its body
+	scopeOf := func(g int) (int, int, bool) {
+		if g < 0 {
+			return 0, 0, false // top level: the name itself
+		}
+		if t[gs[g].open] == '(' {
+			if e, _, ok := body(gs[g].close+1, gs[g].parent); ok {
+				return gs[g].open, e, true
+			}
+			// for (…) one statement: to the end of its line
+			p := min(len(t), skipSpaceFwd(t, gs[g].close+1)) // (an unclosed group runs to the end)
+			e := strings.IndexAny(t[p:], ";\n")
+			if e < 0 {
+				return gs[g].open, len(t), true
+			}
+			return gs[g].open, p + e, true
+		}
+		return gs[g].open, gs[g].close, true
+	}
+	modifier := map[string]bool{"async": true, "get": true, "set": true, "static": true, "public": true, "private": true, "protected": true, "override": true}
+	// methodHead: the word ending at p starts a method in braces (`{ name(…) {`), not a call
+	methodHead := func(p int) bool {
+		b := skipSpaceBack(t, p-len(wordBefore(p)))
+		g := inner(p)
+		return g >= 0 && t[gs[g].open] == '{' && (b < 0 || strings.IndexByte("{,;}*", t[b]) >= 0 || modifier[wordBefore(b)])
+	}
+	params := func(g int) (int, int, bool) { // g as a function's ( … ): the function's scope
+		if g < 0 || t[gs[g].open] != '(' {
+			return 0, 0, false
+		}
+		e, arrow, ok := body(gs[g].close+1, gs[g].parent)
+		if !ok {
+			return 0, 0, false
+		}
+		// a call's ( … ) has a name or a closing bracket before it; a function's doesn't,
+		// unless it's function name(…), catch (…) or a method
+		b := skipSpaceBack(t, gs[g].open-1)
+		switch w := wordBefore(gs[g].open - 1); {
+		case w == "function" || w == "catch":
+		case w == "if" || w == "while" || w == "for" || w == "switch" || w == "with":
+			return 0, 0, false
+		case w == "async" || w == "return" || w == "yield" || w == "await" || w == "case" || w == "of" || w == "in":
+			if !arrow {
+				return 0, 0, false
+			}
+		case w != "":
+			if wordBefore(skipSpaceBack(t, b-len(w))) != "function" && !(!arrow && methodHead(b)) {
+				return 0, 0, false
+			}
+		case b >= 0 && strings.IndexByte(")]>", t[b]) >= 0:
+			if !(t[b] == '>' && arrow) { // <T>(…) => is a generic arrow function
+				return 0, 0, false
+			}
+		default:
+			if !arrow { // ( … ) on its own is only a function as (…) =>
+				return 0, 0, false
+			}
+		}
+		return gs[g].open, e, true
+	}
+	decl := map[string]bool{"const": true, "let": true, "var": true, "function": true, "class": true}
+	type rng struct{ a, b int }
+	var scopes []rng
+	hidden = map[int]bool{}
+	for _, u := range us {
+		if u.member {
+			continue
+		}
+		bp := skipSpaceBack(t, u.a-1)
+		before, q := at(t, bp), skipSpaceFwd(t, u.b)
+		after := at(t, q)
+		g := inner(u.a)
+		w := wordBefore(u.a - 1)
+		if before == '*' {
+			w = wordBefore(bp - 1) // function* name, *name() {}
+		}
+		switch {
+		case decl[w] && (before != '*' || w == "function"):
+			if a, b, ok := scopeOf(g); ok {
+				scopes = append(scopes, rng{a, b})
+			}
+		case after == '=' && at(t, q+1) == '>' && (bp < 0 || strings.IndexByte("=(,[{};?|&!>", before) >= 0 || w == "return" || w == "async"): // name => …
+			if e, _, ok := body(u.b, g); ok {
+				scopes = append(scopes, rng{u.a, e})
+			}
+		case g >= 0 && t[gs[g].open] == '(' && (before == '(' || before == ',' || before == '.') && strings.IndexByte(",):=?", after) >= 0:
+			if a, b, ok := params(g); ok {
+				scopes = append(scopes, rng{a, b})
+			}
+		case g >= 0 && t[gs[g].open] != '(' && strings.IndexByte("{[,:.", before) >= 0 && strings.IndexByte(",}]=", after) >= 0:
+			// in a destructuring pattern, of a declaration or of a parameter list
+			o := gs[g].open
+			if decl[wordBefore(o-1)] {
+				if a, b, ok := scopeOf(gs[g].parent); ok {
+					scopes = append(scopes, rng{a, b})
+				}
+			} else if c := at(t, skipSpaceBack(t, o-1)); c == '(' || c == ',' {
+				if a, b, ok := params(gs[g].parent); ok {
+					scopes = append(scopes, rng{a, b})
+				}
+			}
+		case after == '(' && g >= 0 && t[gs[g].open] == '{' && (strings.IndexByte("{,;}*", before) >= 0 || modifier[w]):
+			// name(…) { … } in braces: a method, a member and not the name
+			if k, ok := byOpen[q]; ok {
+				if _, _, isBody := body(gs[k].close+1, -1); isBody && at(t, skipSpaceFwd(t, gs[k].close+1)) != '=' {
+					hidden[u.a] = true
+				}
+			}
+		}
+	}
+	for _, u := range us {
+		if u.member || hidden[u.a] {
+			continue
+		}
+		for _, s := range scopes {
+			if s.a <= u.a && u.a <= s.b {
+				hidden[u.a] = true
+				if !u.key {
+					scoped++
+				}
+				break
+			}
+		}
+	}
+	return hidden, scoped
 }

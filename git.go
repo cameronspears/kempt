@@ -8,6 +8,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 var (
@@ -69,8 +73,10 @@ func (e *gitErr) Error() string {
 }
 
 // runGit runs git in dir ("" = here): raw stdout, exit code, stderr.
+// File names come back as they are: by default git writes "café.ts" as "caf\303\251.ts", which
+// weft then looked for and called deleted.
 func runGit(dir string, args []string, env []string) (string, int, string, error) {
-	cmd := exec.Command(gitBin(), args...)
+	cmd := exec.Command(gitBin(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = env
@@ -79,7 +85,9 @@ func runGit(dir string, args []string, env []string) (string, int, string, error
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	gate()
 	inflight.Add(1)
+	done := traced(append([]string{"git"}, args...)...)
 	err := cmd.Run()
+	done()
 	inflight.Add(-1)
 	gate()
 	code := 0
@@ -111,9 +119,11 @@ func gitNet(limit time.Duration, args ...string) (string, error) {
 	return out, err
 }
 
-var netFlakyRe = regexp.MustCompile(`(?i)timed out|unable to access|could not resolve|connection (reset|refused|closed)|early EOF|RPC failed|operation too slow|remote end hung up|broken pipe`)
+var netFlakyRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)timed out|unable to access|could not resolve|connection (reset|refused|closed)|early EOF|RPC failed|operation too slow|remote end hung up|broken pipe`)
+})
 
-func netFlaky(e *gitErr) bool { return e.code == codeTimedOut || netFlakyRe.MatchString(e.stderr) }
+func netFlaky(e *gitErr) bool { return e.code == codeTimedOut || netFlakyRe().MatchString(e.stderr) }
 
 const codeTimedOut = -2
 
@@ -134,6 +144,7 @@ func gitNetOnce(limit time.Duration, args []string) (string, error) {
 	t := time.AfterFunc(limit, func() { timedOut.Store(true); _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 	checkStarted(cmd) // its own process group too: a stop ends a push or fetch in flight
 	inflight.Add(1)
+	defer traced(append([]string{"git"}, args...)...)()
 	err := cmd.Wait()
 	inflight.Add(-1)
 	checkEnded(cmd)
@@ -243,7 +254,9 @@ func blobIds(dir string, specs []string) []string {
 	cmd := exec.Command(gitBin(), "cat-file", "--batch-check")
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(strings.Join(specs, "\n") + "\n")
+	done := traced("git cat-file --batch-check", itoa(len(specs)))
 	data, err := cmd.Output()
+	done()
 	if err != nil {
 		return nil
 	}
@@ -266,7 +279,9 @@ func show(dir string, specs []string) []res {
 	cmd := exec.Command(gitBin(), "cat-file", "--batch")
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(strings.Join(specs, "\n") + "\n")
+	done := traced("git cat-file --batch", itoa(len(specs)))
 	data, _ := cmd.Output()
+	done()
 	r := bufio.NewReader(bytes.NewReader(data))
 	head := regexp.MustCompile(`^[0-9a-f]{40,64} (\w+) (\d+)$`)
 	for k := range specs {
@@ -702,4 +717,60 @@ func fileId(cache *memoFile, p string) (string, []byte, bool) {
 		cache.set(key, [2]string{sig, id})
 	}
 	return id, b, true
+}
+
+// readText: a whole file as a string, read once into a buffer of its size (os.ReadFile then
+// string() copies it a second time; across a project's 800 source files that is 8 MB more).
+func readText(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	b := make([]byte, 0, st.Size()+1) // +1: a file that grew since is still read to its end
+	for {
+		n, err := f.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if len(b) == cap(b) {
+			b = append(b, 0)[:len(b)]
+		}
+	}
+	if len(b) == 0 {
+		return "", nil
+	}
+	return unsafe.String(&b[0], len(b)), nil // b is never written again
+}
+
+// readTexts: many files side by side. A file that isn't there (or can't be reached, or is a
+// folder) is left out (ok false).
+func readTexts(paths []string) (texts []string, ok []bool) {
+	texts, ok = make([]string, len(paths)), make([]bool, len(paths))
+	errs := make([]error, len(paths))
+	k := runtime.NumCPU()
+	each(k, func(c int) {
+		for i := c; i < len(paths); i += k {
+			texts[i], errs[i] = readText(paths[i])
+			ok[i] = errs[i] == nil
+		}
+	})
+	for i, err := range errs {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if st, serr := os.Stat(paths[i]); serr != nil || st.IsDir() {
+			continue // a path through a file, a link loop, a folder with no way in, a folder
+		}
+		panic(err) // a file that is there and won't read: here, not on a reader's goroutine, so weft says it and exits as usual
+	}
+	return texts, ok
 }

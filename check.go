@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,8 +43,46 @@ func checkSteps(check string) []checkStep {
 }
 
 // splitAnd: "a && b" → [a b]; anything with other shell control (; | & ( ) ` or a newline)
-// outside quotes stays one piece, so weft never changes what the check means.
+// outside quotes stays one piece, so weft never changes what the check means. So does a chain
+// with a part that changes the shell for the parts after it (see changesShell).
 func splitAnd(s string) []string {
+	parts := splitAndRaw(s)
+	for _, p := range parts {
+		if len(parts) > 1 && changesShell(p) {
+			return []string{strings.TrimSpace(s)}
+		}
+	}
+	return parts
+}
+
+var assignRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])*(?:\s+|$)`)
+})
+
+// changesShell: the step changes the shell it runs in, for the steps after it: `cd sub`, `export
+// X=1`, `source venv/bin/activate`, `set -e`, a bare `X=1`. Each step runs in a fresh shell, so
+// split off it would change nothing and the next step would run somewhere else, or without it.
+func changesShell(part string) bool {
+	s := strings.TrimSpace(part)
+	for {
+		loc := assignRe().FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		s = s[loc[1]:]
+	}
+	if s == "" {
+		return true // only assignments: they last for the rest of the shell
+	}
+	switch strings.Fields(s)[0] {
+	case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "alias", "unalias", "umask",
+		"ulimit", "shopt", "declare", "typeset", "readonly", "local", "eval", "trap", "exec":
+		return true
+	}
+	return false
+}
+
+func splitAndRaw(s string) []string {
 	var parts []string
 	var q byte
 	last := 0
@@ -76,12 +116,14 @@ func splitAnd(s string) []string {
 	return parts
 }
 
-var npmRunRe = jsre(`^(?:npm|pnpm|yarn) (?:run|run-script)(?: -s| --silent)? ([\w:.-]+)$|^npm (?:test|t)(?: -s| --silent)?$`)
+var npmRunRe = sync.OnceValue(func() *regexp.Regexp {
+	return jsre(`^(?:npm|pnpm|yarn) (?:run|run-script)(?: -s| --silent)? ([\w:.-]+)$|^npm (?:test|t)(?: -s| --silent)?$`)
+})
 
 // npmScript: the script `npm run x` runs, when running it directly does the same thing
 // (no pre/post scripts, package.json at the top of the repo).
 func npmScript(cmd string) (string, bool) {
-	m := match(npmRunRe, cmd)
+	m := match(npmRunRe(), cmd)
 	if m == nil {
 		return "", false
 	}
@@ -166,6 +208,15 @@ type checker struct {
 	passes    *passBook
 	baselines map[string]string // "<main commit> <step key>" → that step's output there ("" = passed)
 	head      func() string
+	ran       bool // a step has run in this folder, and may have changed files in it
+}
+
+// discard: a checkout made with -f once a step has run, dropping what the checks changed.
+func (c *checker) discard(args ...string) []string {
+	if c.ran {
+		return append([]string{args[0], "-f"}, args[1:]...)
+	}
+	return args
 }
 
 type checkResult struct {
@@ -199,10 +250,14 @@ func (c *checker) runUpTo(start string, last int) checkResult {
 			continue
 		}
 		t := time.Now()
+		c.ran = true
 		o, ok := s.run()
 		secs := float64(time.Since(t).Milliseconds()/100) / 10
 		if !ok && c.addsNothing(start, s, o) {
-			ok = true
+			// Good enough against this main, but it failed: remembered as a pass, the same code
+			// would skip the step later, on a main that passes it.
+			res.steps = append(res.steps, obj("step", s.cmd, "ok", true, "seconds", secs, "note", "fails on main too, and adds no new errors"))
+			continue
 		}
 		if !ok {
 			res.ok, res.failed, res.output = false, i, jsTail(o, 3000)
@@ -223,14 +278,14 @@ func (c *checker) addsNothing(start string, s checkStep, o string) bool {
 		startTree := Git("rev-parse", start+"^{tree}")
 		if !c.passes.has(startTree, s) {
 			here := c.head()
-			Git("checkout", "-q", "--detach", start)
+			Git(c.discard("checkout", "-q", "--detach", start)...)
 			b, ok := s.run()
 			if ok {
 				c.passes.add(startTree, s)
 				b = ""
 			}
 			bl = b
-			Git("checkout", "-q", "--detach", here)
+			Git(c.discard("checkout", "-q", "--detach", here)...)
 		}
 		c.baselines[k] = bl
 	}

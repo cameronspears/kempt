@@ -256,8 +256,17 @@ func (o *Obj) Keys() []string {
 }
 
 // parseJSON reads JSON as JavaScript's JSON.parse does (strictly), keeping key order.
-func parseJSON(s string) (J, bool) {
-	p := &jp{s: s}
+func parseJSON(s string) (J, bool) { return (&jp{s: s}).all() }
+
+// parseJSONKeep reads a file weft edits in place and writes back (Claude Code's settings): numbers
+// stay as their text, and strings that can't be written back the same (a lone "\ud83d") stay as
+// they were written. Read as values, 12345678901234567890 came back as 12345678901234567000.
+func parseJSONKeep(s string) (J, bool) { return (&jp{s: s, keep: true}).all() }
+
+// rawJSON: a value kept as the exact text it was read from, and written back as it was.
+type rawJSON string
+
+func (p *jp) all() (J, bool) {
 	p.ws()
 	v, ok := p.value()
 	if !ok {
@@ -268,8 +277,10 @@ func parseJSON(s string) (J, bool) {
 }
 
 type jp struct {
-	s string
-	i int
+	s    string
+	i    int
+	keep bool // see parseJSONKeep
+	lone bool // the last string read had half a surrogate pair
 }
 
 func (p *jp) ws() {
@@ -345,7 +356,12 @@ func (p *jp) value() (J, bool) {
 			return nil, false
 		}
 	case c == '"':
-		return p.str()
+		start := p.i
+		s, ok := p.str()
+		if ok && p.keep && (p.lone || !utf8.ValidString(s)) {
+			return rawJSON(p.s[start:p.i]), true
+		}
+		return s, ok
 	case strings.HasPrefix(p.s[p.i:], "true"):
 		p.i += 4
 		return true, true
@@ -361,6 +377,9 @@ func (p *jp) value() (J, bool) {
 			return nil, false
 		}
 		p.i += len(m)
+		if p.keep {
+			return rawJSON(m), true
+		}
 		f, _ := strconv.ParseFloat(m, 64)
 		return f, true
 	}
@@ -370,6 +389,7 @@ func (p *jp) str() (string, bool) {
 		return "", false
 	}
 	p.i++
+	p.lone = false
 	var b strings.Builder
 	for p.i < len(p.s) {
 		c := p.s[p.i]
@@ -413,6 +433,9 @@ func (p *jp) str() (string, bool) {
 						r = 0x10000 + (r-0xd800)<<10 + (rune(m) - 0xdc00)
 						p.i += 6
 					}
+				}
+				if r >= 0xd800 && r < 0xe000 {
+					p.lone = true
 				}
 				b.WriteRune(r)
 			default:
@@ -472,6 +495,8 @@ func writeJSON(b *strings.Builder, v J, indent, cur string) {
 		b.WriteString(strconv.FormatBool(x))
 	case float64:
 		b.WriteString(jsNum(x))
+	case rawJSON:
+		b.WriteString(string(x))
 	case int:
 		b.WriteString(strconv.Itoa(x))
 	case string:

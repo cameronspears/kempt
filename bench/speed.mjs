@@ -16,7 +16,7 @@ const CLIS = (clis.length ? clis : [join(HERE, 'weft')]).map(c => resolve(c));
 const N = +n, T = process.env.TMPDIR || tmpdir();
 mkdirSync(T, { recursive: true });
 const W = join(realpathSync(T), 'weft-speed'); // the real path, as Claude Code passes it (macOS's /var is a link)
-const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
 // Isolate from the machine's own weft install and git config.
 const env = { ...process.env, GIT_CONFIG_GLOBAL: join(W, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: join(W, 'xdg') };
 
@@ -40,6 +40,11 @@ function build() {
     writeFileSync(join(wt, `NOTES-${a}.md`), `# agent ${a}\n`);
     if (a % 2 === 0) { git(wt, 'add', '-A'); git(wt, 'commit', '-qm', `agent ${a}`); }
   }
+  // A checkout written in the same second as its index is "racily clean": git re-reads every file
+  // the next time it looks (362 ms instead of 13 for the first merge in main). Real worktrees are
+  // older than a second, so let these age, and have git note it.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+  for (const d of [main, ...Array.from({ length: N }, (_, a) => join(W, `a${a}`))]) git(d, 'status', '--porcelain');
   return { main, big, spots };
 }
 

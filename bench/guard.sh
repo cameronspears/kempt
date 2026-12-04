@@ -78,11 +78,16 @@ cd "$W/B"; sed -i.bak 's/return \[cx, cy, ok\];/return [cx, cy, ok \&\& cx >= 0]
 weft land > ../out.txt 2>&1; expect "same function, different lines" landed $?
 check "  lists the other agent's commit on that function" "grep -A1 'same functions' ../out.txt | grep -q 'round the cell (agent-A): .*placeAt'"
 sed 's/^/        /' ../out.txt
+fresh; cd "$W/A"; sed -i.bak 's/let cx = Math.floor/let cx = Math.round/' game.ts && rm game.ts.bak; git commit -qam "round the cell"; weft land >/dev/null
+edit_b 7; git commit -qam "B elsewhere"; weft land > ../out.txt 2>&1; expect "different functions" landed $?
+check "  says nothing about the same functions" "! grep -q 'same functions' ../out.txt" # B leads its own batch: its folder is on main before it reports
 
 echo "-- the hook"
 fresh; buildings; cd "$W/B"
 d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git reset --soft main && git commit -m x"}}' "$W/B" | weft hook)
 check "refuses reset --soft main when behind" "grep -q '\"deny\"' <<<'$d'"
+d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git commit -m \\"docs: never run git reset --soft main here\\""}}' "$W/B" | weft hook)
+check "allows a commit message that only mentions it" "! grep -q deny <<<'$d'"
 weft sync >/dev/null
 d=$(printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git reset --soft main"}}' "$W/B" | weft hook)
 check "allows it when up to date" "! grep -q deny <<<'$d'"

@@ -45,8 +45,20 @@ func keepMerge(common, file, base, ours, theirs string, r mergeResult) {
 	if os.MkdirAll(dir, 0o755) != nil {
 		return
 	}
-	j, _ := json.Marshal(map[string]any{"at": time.Now().UTC().Format(time.RFC3339), "file": file, "how": r.how, "conflict": r.conflict,
-		"base": base, "ours": ours, "theirs": theirs, "result": r.text})
+	// Written by hand: encoding/json takes about 3 ms over a 10,000-line file's four versions, on
+	// every merge, while git waits. The same JSON, read back (UTF-8 kept as it is, not escaped).
+	j := make([]byte, 0, len(base)+len(ours)+len(theirs)+len(r.text)+512)
+	j = append(j, `{"at":`...)
+	j = jsonStr(j, time.Now().UTC().Format(time.RFC3339))
+	j = append(j, `,"base":`...)
+	j = jsonStr(j, base)
+	j = append(j, `,"conflict":`...)
+	j = strconv.AppendBool(j, r.conflict)
+	for _, kv := range [][2]string{{"file", file}, {"how", r.how}, {"ours", ours}, {"result", r.text}, {"theirs", theirs}} {
+		j = append(j, `,"`+kv[0]+`":`...)
+		j = jsonStr(j, kv[1])
+	}
+	j = append(j, '}')
 	name := fmt.Sprintf("%013d-%d.json", time.Now().UnixMilli(), os.Getpid())
 	if os.WriteFile(filepath.Join(dir, name), j, 0o644) != nil {
 		return
@@ -333,4 +345,32 @@ func (r *repoReport) text() string {
 		}
 	}
 	return b.String()
+}
+
+// jsonStr appends s as a JSON string: runs of plain bytes are copied whole.
+func jsonStr(b []byte, s string) []byte {
+	b = append(b, '"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		b = append(b, s[start:i]...)
+		switch c {
+		case '"', '\\':
+			b = append(b, '\\', c)
+		case '\n':
+			b = append(b, '\\', 'n')
+		case '\t':
+			b = append(b, '\\', 't')
+		case '\r':
+			b = append(b, '\\', 'r')
+		default:
+			b = append(b, '\\', 'u', '0', '0', "0123456789abcdef"[c>>4], "0123456789abcdef"[c&15])
+		}
+		start = i + 1
+	}
+	b = append(b, s[start:]...)
+	return append(b, '"')
 }

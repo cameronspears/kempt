@@ -65,13 +65,50 @@ func tip(common, name string) string {
 	return refSha(common, "refs/heads/"+name)
 }
 func mainBranch(common string) string {
+	if m := findMain(common); m != "" {
+		return m
+	}
+	die("weft can't tell which branch is main here: there is no main or master branch, and neither git config weft.main, the remote's default branch nor init.defaultBranch names one that exists. Tell it with: git config weft.main <branch>")
+	return ""
+}
+
+// findMain: the branch weft lands on, or "". main or master first; then, for a repo whose main
+// is called trunk or develop, what git config weft.main, the remote's default branch
+// (origin/HEAD) or init.defaultBranch name, if that branch exists.
+var (
+	mains   = map[string]string{}
+	mainsMu sync.Mutex
+)
+
+func findMain(common string) string {
+	mainsMu.Lock()
+	defer mainsMu.Unlock()
+	if m, ok := mains[common]; ok {
+		return m
+	}
+	m := ""
 	for _, b := range []string{"main", "master"} {
 		if tip(common, b) != "" {
-			return b
+			m = b
+			break
 		}
 	}
-	die("no main or master branch")
-	return ""
+	if m == "" {
+		named, _ := TryGit("--git-dir", common, "config", "weft.main")
+		cands := []string{named}
+		if h, ok := TryGit("--git-dir", common, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); ok {
+			cands = append(cands, strings.TrimPrefix(h, "refs/remotes/origin/"))
+		}
+		def, _ := TryGit("--git-dir", common, "config", "init.defaultBranch")
+		for _, b := range append(cands, def) {
+			if b != "" && tip(common, b) != "" {
+				m = b
+				break
+			}
+		}
+	}
+	mains[common] = m
+	return m
 }
 
 // upstream: what to catch up with: local main (where weft land puts work), unless the remote's main is ahead of it.
@@ -197,7 +234,7 @@ Several agents may work in this repo at once, each in its own worktree. weft han
 
 func claudeDir() string { return filepath.Join(home(), ".claude") }
 
-var weftHookRe = regexp.MustCompile(`weft[\\/](src[\\/]cli\.mjs|weft)"? hook`)
+var weftHookRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`weft[\\/](src[\\/]cli\.mjs|weft)"? hook`) })
 
 func isWeftHook(h J) bool {
 	o, ok := h.(*Obj)
@@ -206,7 +243,7 @@ func isWeftHook(h J) bool {
 	}
 	c, _ := o.Get("command")
 	s, ok := c.(string)
-	return ok && weftHookRe.MatchString(s)
+	return ok && weftHookRe().MatchString(s)
 }
 
 // dropWeftHooks takes weft's hook out of a PreToolUse list, and groups left empty.
@@ -275,7 +312,33 @@ func rollback() {
 	out("weft is back on the one installed before (older than v0.2.11, so it can't say its version or roll forward itself). To return to the newest: curl -fsSL https://raw.githubusercontent.com/cameronspears/weft/main/install.sh | sh")
 }
 
+// readSettings: Claude Code's settings.json, read so that writing it back changes only weft's
+// hook: a leading BOM (some editors on Windows write one) is set aside and kept, and values weft
+// doesn't touch keep their exact text. why says what is wrong if it can't be read as JSON.
+func readSettings(sp string) (st *Obj, bom string, why string) {
+	s, ok := read(sp)
+	if !ok {
+		return NewObj(), "", ""
+	}
+	if strings.HasPrefix(s, "\ufeff") {
+		s, bom = s[3:], "\ufeff"
+	}
+	v, ok := parseJSONKeep(s)
+	if o, isObj := v.(*Obj); ok && isObj {
+		return o, bom, ""
+	}
+	return nil, "", "can't read " + sp + " as JSON"
+}
+func writeSettings(sp string, st *Obj, bom string) error {
+	return os.WriteFile(sp, []byte(bom+stringify(st, "  ")+"\n"), 0o644)
+}
+
 func install(args []string) {
+	sp := filepath.Join(claudeDir(), "settings.json")
+	st, bom, why := readSettings(sp)
+	if why != "" && !contains(args, "--git-only") { // before anything changes: all of install, or none
+		die(why + "; fix it or run: weft install --git-only. Nothing was changed.")
+	}
 	l := live()
 	must(os.MkdirAll(l, 0o755))
 	bin := filepath.Join(l, "weft")
@@ -309,16 +372,6 @@ func install(args []string) {
 	done = append(done, "git merges by function for "+strings.Join(files, " "))
 	if !contains(args, "--git-only") {
 		// 2. Claude Code: the pre-edit warning hook (merged into settings, nothing else touched)
-		sp := filepath.Join(claudeDir(), "settings.json")
-		st := NewObj()
-		if s, ok := read(sp); ok {
-			v, ok := parseJSON(s)
-			o, isObj := v.(*Obj)
-			if !ok || !isObj {
-				die("can't read " + sp + " as JSON; fix it or run: weft install --git-only")
-			}
-			st = o
-		}
 		hooks, _ := st.vals["hooks"].(*Obj)
 		if hooks == nil {
 			hooks = NewObj()
@@ -329,7 +382,7 @@ func install(args []string) {
 		pre = append(pre, obj("matcher", "Edit|Write|MultiEdit|Bash", "hooks", []J{obj("type", "command", "command", `"`+bin+`" hook`, "timeout", 10)}))
 		hooks.Set("PreToolUse", pre)
 		_ = os.MkdirAll(claudeDir(), 0o755)
-		must(os.WriteFile(sp, []byte(stringify(st, "  ")+"\n"), 0o644))
+		must(writeSettings(sp, st, bom))
 		done = append(done, "Claude Code warns an agent before it edits a function another agent is changing, and stops a `git reset --soft main` that would undo others' work")
 		// 3. Claude Code: how to use weft, in the global CLAUDE.md
 		mp := filepath.Join(claudeDir(), "CLAUDE.md")
@@ -375,28 +428,35 @@ func off() {
 		must(os.WriteFile(f, []byte(replaceFirstRe(markedBlock(), s, "")), 0o644))
 	}
 	sp := filepath.Join(claudeDir(), "settings.json")
-	if s, ok := read(sp); ok {
-		if v, ok := parseJSON(s); ok {
-			if st, ok := v.(*Obj); ok {
-				if hooks, ok := st.vals["hooks"].(*Obj); ok {
-					if pre, ok := hooks.vals["PreToolUse"].([]J); ok {
-						pre = dropWeftHooks(pre)
-						if len(pre) == 0 {
-							hooks.Del("PreToolUse")
-						} else {
-							hooks.Set("PreToolUse", pre)
-						}
-					}
+	st, bom, why := readSettings(sp)
+	if why == "" && exists(sp) {
+		if hooks, ok := st.vals["hooks"].(*Obj); ok {
+			if pre, ok := hooks.vals["PreToolUse"].([]J); ok {
+				pre = dropWeftHooks(pre)
+				if len(pre) == 0 {
+					hooks.Del("PreToolUse")
+				} else {
+					hooks.Set("PreToolUse", pre)
 				}
-				_ = os.WriteFile(sp, []byte(stringify(st, "  ")+"\n"), 0o644)
 			}
+		}
+		if err := writeSettings(sp, st, bom); err != nil {
+			why = "can't write " + sp + " (" + err.Error() + ")"
 		}
 	}
 	mp := filepath.Join(claudeDir(), "CLAUDE.md")
 	if s, ok := read(mp); ok {
 		must(os.WriteFile(mp, []byte(replaceFirstRe(regexp.MustCompile(`\n*<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?`), s, "\n")), 0o644))
 	}
-	out(obj("ok", true, "off", []J{"git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)", "the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed"}))
+	plain := "git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)"
+	if why != "" {
+		// Said plainly: this once reported the hook removed when it was still there.
+		out(obj("ok", false, "off", []J{plain, "the weft notes in ~/.claude/CLAUDE.md are removed"},
+			"notDone", "the Claude Code hook is still in "+sp+": "+why+", so weft left it alone (with weft off, the hook says nothing)",
+			"next", "fix the JSON in "+sp+" (or delete weft's \"hook\" entry under PreToolUse by hand), then run weft off again"))
+		exit(1)
+	}
+	out(obj("ok", true, "off", []J{plain, "the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed"}))
 }
 
 // git calls this with: base file, ours file (write result here), theirs file, path.
@@ -433,7 +493,7 @@ func mergeDriver(a []string) {
 }
 
 // ---------- which functions/sections did a change touch? ----------
-var splittable = regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css|html?)$`)
+var splittable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css|html?)$`) })
 
 type named struct {
 	keys []string
@@ -452,18 +512,53 @@ type namedOnce struct {
 }
 
 // each runs f(0..n-1) on every core at once.
+// A panic on another goroutine would end the process on the spot, past main's recover and its
+// tidying up (and exit 2, which an edit hook reads as "block"); so each and background carry it
+// back to the goroutine that waits.
 func each(n int, f func(i int)) {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var first any
 	slots := make(chan struct{}, runtime.NumCPU())
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		slots <- struct{}{}
 		go func(i int) {
-			defer func() { <-slots; wg.Done() }()
+			defer func() {
+				if p := recover(); p != nil {
+					mu.Lock()
+					if first == nil {
+						first = p
+					}
+					mu.Unlock()
+				}
+				<-slots
+				wg.Done()
+			}()
 			f(i)
 		}(i)
 	}
 	wg.Wait()
+	if first != nil {
+		panic(first)
+	}
+}
+
+// background runs f on its own goroutine; the returned wait blocks until it is done and raises
+// any panic f had.
+func background(f func()) (wait func()) {
+	done := make(chan struct{})
+	var p any
+	go func() {
+		defer func() { p = recover(); close(done) }()
+		f()
+	}()
+	return func() {
+		<-done
+		if p != nil {
+			panic(p)
+		}
+	}
 }
 
 func splitAny(file, text string) []*piece {
@@ -479,8 +574,8 @@ func splitAny(file, text string) []*piece {
 }
 
 var (
-	htmlOpen  = regexp.MustCompile(`(?i)<(script|style)\b[^>]*>\s*$`)
-	htmlClose = regexp.MustCompile(`(?i)^\s*</(script|style)>`)
+	htmlOpen  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)<(script|style)\b[^>]*>\s*$`) })
+	htmlClose = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)^\s*</(script|style)>`) })
 )
 
 // region: one stretch of a page: markup ("html"), or the inside of an inline <script> ("js") or
@@ -498,12 +593,12 @@ func htmlRegions(text string) []region {
 		from = to
 	}
 	for i := 0; i < len(ls); i++ {
-		m := htmlOpen.FindStringSubmatch(ls[i])
+		m := htmlOpen().FindStringSubmatch(ls[i])
 		if m == nil {
 			continue
 		}
 		e := i + 1
-		for e < len(ls) && !htmlClose.MatchString(ls[e]) {
+		for e < len(ls) && !htmlClose().MatchString(ls[e]) {
 			e++
 		}
 		if e == len(ls) {
@@ -550,7 +645,7 @@ func splitHtml(text string) []*piece {
 // namedPieces: every named piece of a file (functions, methods as Class.method, CSS rules,
 // Markdown sections) with its text, or nil if the file can't be split.
 func namedPieces(file string, text string, ok bool) *named {
-	if !ok || !splittable.MatchString(file) {
+	if !ok || !splittable().MatchString(file) {
 		return nil
 	}
 	k := file + "\x00" + text
@@ -595,17 +690,19 @@ func splitNamed(file, text string) *named {
 }
 
 var (
-	shortA = regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css):`)
-	shortB = regexp.MustCompile(`^(\w+\.)(m|var):`)
-	shortC = jsre(`^text:(.{0,40}).*`)
+	shortA = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css):`)
+	})
+	shortB = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(\w+\.)(m|var):`) })
+	shortC = sync.OnceValue(func() *regexp.Regexp { return jsre(`^text:(.{0,40}).*`) })
 )
 
 func short(k string) string {
-	k = replaceFirstRe(shortA, k, "")
-	if m := shortB.FindStringSubmatchIndex(k); m != nil {
+	k = replaceFirstRe(shortA(), k, "")
+	if m := shortB().FindStringSubmatchIndex(k); m != nil {
 		k = k[:m[0]] + k[m[2]:m[3]] + k[m[1]:]
 	}
-	if m := shortC.FindStringSubmatchIndex(k); m != nil {
+	if m := shortC().FindStringSubmatchIndex(k); m != nil {
 		k = k[:m[0]] + `"` + k[m[2]:m[3]] + `…"` + k[m[1]:]
 	}
 	return k
@@ -634,6 +731,7 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 	if !bok {
 		return []string{"(new file)"}
 	}
+	after = asGitSees(after, before)
 	bm, am := namedPieces(file, before, true), namedPieces(file, after, true)
 	if bm == nil || am == nil {
 		return []string{"(whole file)"}
@@ -653,6 +751,16 @@ func changedPieces(file, before string, bok bool, after string, aok bool) []stri
 		}
 	}
 	return out
+}
+
+// asGitSees: a worktree copy as git stores it, beside blob (a version git gave us). With
+// core.autocrlf or an eol attribute the copy has CRLF line ends where git's has LF, and every
+// line would look changed.
+func asGitSees(copy, blob string) string {
+	if strings.IndexByte(blob, '\r') < 0 && strings.Contains(copy, "\r\n") {
+		return strings.ReplaceAll(copy, "\r\n", "\n")
+	}
+	return copy
 }
 
 // Abandoned copies (no commit and no edit to this file in 3 days) don't count as "another agent".
@@ -748,6 +856,34 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			x.copies = append(x.copies, copy_{f, p, id, b, ok}) // not ok: not there (deleted, or never had it)
 		}
 		res = append(res, x)
+	}
+	for _, x := range res { // a file outside a sparse checkout isn't there, and isn't deleted either
+		var gone []string
+		for _, c := range x.copies {
+			if !c.ok {
+				gone = append(gone, c.f)
+			}
+		}
+		if len(gone) == 0 || !exists(filepath.Join(x.w.gitDir, "info", "sparse-checkout")) {
+			continue
+		}
+		o, err := gitIn(x.w.top, append([]string{"ls-files", "-t", "-z", "--"}, gone...), nil)
+		if err != nil {
+			continue
+		}
+		skip := map[string]bool{}
+		for _, e := range strings.Split(o, "\x00") {
+			if strings.HasPrefix(e, "S ") { // S: skip-worktree, git leaves it alone
+				skip[e[2:]] = true
+			}
+		}
+		kept := x.copies[:0]
+		for _, c := range x.copies {
+			if c.ok || !skip[c.f] {
+				kept = append(kept, c)
+			}
+		}
+		x.copies = kept
 	}
 	mbKey := func(h string) string { return "mb|" + h + "|" + upSha }
 	cstr := func(k string) string {
@@ -852,15 +988,16 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 			}
 		}
 		var mp *named
+		onMain := ""
 		if len(open) > 0 {
 			s := show(r.top, []string{upSha + ":" + fs[0]})[0] // (the hook asks about one file)
-			mp = namedPieces(fs[0], s.out, s.ok)
+			mp, onMain = namedPieces(fs[0], s.out, s.ok), s.out
 		}
 		misses = misses[:0]
 		for _, m := range open {
 			ok := mp != nil && m.c.ok
 			if ok {
-				text := text(m.c)
+				text := asGitSees(text(m.c), onMain)
 				ok = m.c.ok // (gone since it was looked at)
 				for _, n := range only {
 					t, has := mp.m[n]
@@ -887,7 +1024,7 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 	got := make([][]string, len(misses))
 	each(len(misses), func(i int) {
 		m := misses[i]
-		now := text(m.c)
+		now := asGitSees(text(m.c), before[i].out)
 		if before[i].ok == m.c.ok && before[i].out == now {
 			got[i] = []string{}
 		} else {
@@ -935,6 +1072,17 @@ func orNull(s string) J {
 		return nil
 	}
 	return s
+}
+
+// names: the file names in git's -z output (any name, even one with a newline or a quote).
+func names(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, "\x00") {
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 func lines(s string) []string { // s.split('\n').filter(Boolean)
 	var out []string
@@ -986,11 +1134,11 @@ func status() {
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
-	portsC := make(chan []listener, 1)
-	go func() { portsC <- listeners() }()
+	var ports []listener
+	portsDone := background(func() { ports = listeners() })
 	up := upstream(r.common) // no fetch here: status should be instant (sync fetches)
 	g := func(a ...string) []string { return append([]string{"-C", r.top}, a...) }
-	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
+	calls := [][]string{g("merge-base", "HEAD", up), g("ls-files", "-z", "--others", "--exclude-standard"), g("status", "--porcelain"), g("rev-list", "--left-right", "--count", up+"...HEAD")}
 	// Where I left main, if remembered (it never changes for the same two commits): then what I
 	// changed since can be asked in the same round. The merge base is still asked, as a check.
 	h, upSha, memo := headOf(r.gitDir, r.common).sha, tip(r.common, up), openMemo(r.common)
@@ -999,7 +1147,7 @@ func status() {
 		_ = json.Unmarshal(v, &known)
 	}
 	if known != "" {
-		calls = append(calls, g("diff", "--name-only", known))
+		calls = append(calls, g("diff", "--name-only", "-z", known))
 	}
 	rs := gitAll("", calls)
 	counts := "0 0"
@@ -1026,15 +1174,20 @@ func status() {
 		if base == known {
 			d = rs[4]
 		} else {
-			d = gitAll("", [][]string{g("diff", "--name-only", base)})[0]
+			d = gitAll("", [][]string{g("diff", "--name-only", "-z", base)})[0]
 			if h != "" && upSha != "" {
 				memo.set(mbKey, base)
 				memo.save()
 			}
 		}
 		seen := map[string]bool{}
-		for _, f := range append(strings.Split(d.out, "\n"), strings.Split(rs[1].out, "\n")...) {
-			if f != "" && !seen[f] {
+		for _, f := range append(names(d.out), names(rs[1].out)...) {
+			// A worktree inside this one (.claude/wt/) or a submodule is a folder, not a file:
+			// read as one, it showed as "(deleted)".
+			if st, err := os.Lstat(filepath.Join(r.top, f)); strings.HasSuffix(f, "/") || err == nil && st.IsDir() {
+				continue
+			}
+			if !seen[f] {
 				seen[f] = true
 				mine = append(mine, f)
 			}
@@ -1121,7 +1274,7 @@ func status() {
 		}
 		s.Set("overlaps", overlaps)
 	}
-	if ps := devPorts(r, <-portsC); len(ps) > 0 {
+	if ps := devPorts(r, func() []listener { portsDone(); return ports }()); len(ps) > 0 {
 		s.Set("devServers", ps)
 	}
 	out(s)
@@ -1170,8 +1323,21 @@ func (p *progress) end()            { close(p.done) }
 
 func sync_(args []string) {
 	r := repo()
+	if contains(args, "-m") && !contains(args, "--squash") { // (it was once quietly ignored)
+		fmt.Fprintln(os.Stderr, "weft sync -m names the one commit --squash folds your work into, so it needs --squash: weft sync --squash -m \"...\". Nothing was done.")
+		exit(2)
+	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
+	}
+	// git names files from the top of the worktree; what sync tells the agent is from where it stands.
+	here := realPath(".")
+	must(os.Chdir(r.top))
+	rel := func(f string) string {
+		if p, err := filepath.Rel(here, filepath.Join(r.top, f)); err == nil {
+			return p
+		}
+		return f
 	}
 	cfg, _ := read(filepath.Join(r.common, "config"))
 	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
@@ -1194,7 +1360,7 @@ func sync_(args []string) {
 		// (weft once answered "already up to date" here: mid-rebase, HEAD sits on top of main)
 		die("a rebase is in progress in this folder, so there is nothing to sync yet. If you were fixing a conflict: finish the edit, git add the file, then git -c core.editor=true rebase --continue. To drop it and go back to how your branch was: git rebase --abort. Then run weft sync again.")
 	}
-	status, err := gitIn("", []string{"status", "--porcelain", "--untracked-files=no"}, nil)
+	status, err := gitIn("", []string{"status", "--porcelain", "-z", "--untracked-files=no"}, nil)
 	if err != nil {
 		die("git status failed here")
 	}
@@ -1203,9 +1369,13 @@ func sync_(args []string) {
 	}
 	if status != "" {
 		var fs []string
-		for _, l := range lines(status) {
-			if len(l) > 3 {
+		ents := names(status)
+		for k := 0; k < len(ents); k++ {
+			if l := ents[k]; len(l) > 3 {
 				fs = append(fs, l[3:])
+				if l[0] == 'R' || l[0] == 'C' {
+					k++ // the name it had before comes next
+				}
 			}
 		}
 		more := ""
@@ -1230,20 +1400,25 @@ func sync_(args []string) {
 		die(noSharedHistory(r.common, up))
 	}
 	p.at("putting your commits on top of " + up)
-	if res, ok := tryRebase(up, before, base, p); ok {
+	res, ok, why := tryRebase(up, before, base, p)
+	if ok {
 		out(res)
 		return
+	}
+	if why != "" && !exists(filepath.Join(r.gitDir, "rebase-merge")) && !exists(filepath.Join(r.gitDir, "rebase-apply")) {
+		out(obj("ok", false, "why", "git refused to start the rebase, so nothing changed: "+gitReason(why), "next", rebaseRefusedNext(why, rel)))
+		exit(1)
 	}
 	p.at("finding what each side was doing")
 	// Stuck. Lead with what to do; then each conflict, next to the main commit it collides with.
 	fn := jsre(`^\s*(?:(?:async|static|private|public|protected|get|set)\s+)*(?:function\s+)?([\w$#]+)\s*\(`)
 	kw := jsre(`^\s*(if|for|while|switch|catch|return)\b`)
 	mine, _ := TryGit("log", "-1", "--format=%h %s", "REBASE_HEAD")
-	u, _ := TryGit("diff", "--name-only", "--diff-filter=U")
-	files := lines(u)
+	u, _ := TryGit("diff", "--name-only", "-z", "--diff-filter=U")
+	files := names(u)
 	conflicts := []J{}
 	for _, f := range files {
-		b, _ := os.ReadFile(f)
+		b, _ := os.ReadFile(f) // (from the top: sync moved there)
 		upText, _ := TryGit("show", upSha+":"+f)
 		ls := strings.Split(string(b), "\n")
 		near := ""
@@ -1259,7 +1434,7 @@ func sync_(args []string) {
 			for i++; i < len(ls) && !strings.HasPrefix(ls[i], "=======") && !strings.HasPrefix(ls[i], "|||||||"); i++ {
 				ours = append(ours, ls[i])
 			}
-			c := f + " line " + itoa(at)
+			c := rel(f) + " line " + itoa(at)
 			if near != "" {
 				c += ", in " + near
 			}
@@ -1277,22 +1452,50 @@ func sync_(args []string) {
 		out(obj("ok", false, "next", next))
 		exit(1)
 	}
+	shown := make([]string, len(files))
 	quoted := make([]string, len(files))
 	for i, f := range files {
-		quoted[i] = f
-		if strings.ContainsAny(f, " '\"$`\\&;|()<>*?!#~") {
-			quoted[i] = "'" + strings.ReplaceAll(f, "'", `'\''`) + "'"
-		}
+		shown[i] = rel(f)
+		quoted[i] = shQuote(shown[i])
 	}
 	next := "edit the marked spots, keeping what both sides wanted, then: git add " + strings.Join(quoted, " ") +
 		" && git -c core.editor=true rebase --continue, then weft sync again. (To give up: git rebase --abort)"
-	o := obj("ok", false, "files", files, "next", next)
+	o := obj("ok", false, "files", shown, "next", next)
 	if mine != "" {
 		o.Set("yourCommit", mine)
 	}
 	o.Set("conflicts", conflicts)
 	out(o)
 	exit(1)
+}
+
+// shQuote: a file name as it can be pasted into a shell.
+func shQuote(f string) string {
+	if strings.ContainsAny(f, " '\"$`\\&;|()<>*?!#~\t\n") {
+		return "'" + strings.ReplaceAll(f, "'", `'\''`) + "'"
+	}
+	return f
+}
+
+// rebaseRefusedNext: what to do when git wouldn't start the rebase. The usual reason is a file
+// this branch never committed that main now has: git won't overwrite it, and names it.
+func rebaseRefusedNext(stderr string, rel func(string) string) string {
+	var fs []string
+	listing := false
+	for _, l := range strings.Split(stderr, "\n") {
+		switch {
+		case strings.Contains(l, "untracked working tree files would be"):
+			listing = true
+		case listing && strings.HasPrefix(l, "\t"):
+			fs = append(fs, shQuote(rel(strings.TrimPrefix(l, "\t"))))
+		default:
+			listing = false
+		}
+	}
+	if len(fs) > 0 {
+		return "main now has " + strings.Join(fs, ", ") + ", and the same name here is a file you never committed. Move or delete it (or commit it, if it's yours), then weft sync again."
+	}
+	return "fix what git names above, then weft sync again"
 }
 
 func abs(n int) int {
@@ -1351,8 +1554,9 @@ func blameOn(f, upText, chunk string, near int, base, upSha string) string {
 	return s
 }
 
-// tryRebase: the rebase and what follows it; ok=false if any of it failed (then: stuck).
-func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool) {
+// tryRebase: the rebase and what follows it; ok=false if any of it failed (then: stuck). why is
+// what git said when the rebase itself failed ("" when it ran and weft's check after it failed).
+func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool, why string) {
 	defer func() {
 		if e := recover(); e != nil {
 			if _, isExit := e.(exitCode); isExit {
@@ -1363,11 +1567,16 @@ func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool) {
 	}()
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	g := repo()
-	busyStart(g.gitDir, "sync", headOf(g.gitDir, g.common).branch) // until the rebase returns: done, or handed to the agent at a conflict
+	h := headOf(g.gitDir, g.common)
+	if h.branch == "" { // on no branch: name the commit, or a stopped sync can't say where it put you back
+		h.branch = h.sha[:min(8, len(h.sha))]
+	}
+	busyStart(g.gitDir, "sync", h.branch) // until the rebase returns: done, or handed to the agent at a conflict
 	_, err := gitLong(g.gitDir, []string{"rebase", "--no-autosquash", up}, env)
 	busyEnd(g.gitDir)
 	if err != nil {
-		return nil, false
+		e := err.(*gitErr)
+		return nil, false, e.stderr + e.stdout
 	}
 	// Exact renames meeting the other side's new code get carried here too, not only at landing.
 	note := "rebased onto " + up
@@ -1392,15 +1601,20 @@ func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool) {
 		}
 	}
 	if len(fixes) > 0 && carryRenames(".", base, mainTip, fixes) > 0 {
-		if _, ok := TryGit("commit", "-q", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
+		// weft's own mechanical commit, like its others: the repo's pre-commit hook is for the
+		// agent's work, and one that refused here left the edits behind with sync saying ok.
+		if _, err := gitIn("", []string{"commit", "-q", "--no-verify", "-am", "weft: carry renames into new code (" + joinJ(names) + ")"}, nil); err == nil {
 			res.Set("carried", names)
+		} else {
+			Git("reset", "-q", "--hard") // only weft's edits: sync starts with nothing uncommitted
+			rest = append(rest, "main renamed "+joinJ(names)+" and your new code still uses the old name; weft couldn't commit the rename here ("+gitReason(err.(*gitErr).stderr)+"), so it put the files back as they were")
 		}
 	}
 	if len(rest) > 0 {
 		res.Set("heads_up", rest)
 		res.Set("next", "fix these before landing (weft land will refuse them otherwise)")
 	}
-	return res, true
+	return res, true, ""
 }
 func joinJ(a []J) string {
 	var s []string
@@ -1431,7 +1645,7 @@ func commit(args []string) {
 	} else {
 		Git("add", "-A")
 	}
-	staged := lines(Git("diff", "--cached", "--name-only"))
+	staged := names(Git("diff", "--cached", "--name-only", "-z"))
 	if len(staged) == 0 {
 		out(obj("ok", true, "note", "nothing to commit"))
 		return
@@ -1447,13 +1661,14 @@ func commit(args []string) {
 	}
 	// A hook that reformats files changes them after they were staged: the commit has the old version.
 	var left []string
-	for _, f := range lines(Git("diff", "--name-only")) {
+	for _, f := range names(Git("diff", "--name-only", "-z")) {
 		if contains(staged, f) {
 			left = append(left, f)
 		}
 	}
 	if len(left) > 0 {
-		Git(append([]string{"add", "--"}, left...)...)
+		// git names them from the top of the worktree, whatever folder the agent is in.
+		Git(append([]string{"--literal-pathspecs", "-C", repo().top, "add", "--"}, left...)...)
 		Git("commit", "-q", "--amend", "--no-edit", "--no-verify")
 	}
 	o := obj("ok", true, "commit", Git("rev-parse", "--short", "HEAD"), "files", len(staged))
@@ -1496,19 +1711,49 @@ func pieceSpans(file, text string) []pieceSpan {
 	return out
 }
 
-// piecesAt: which pieces (from pieceSpans) the text `needle`, about to be edited, sits in.
-func piecesAt(sp []pieceSpan, text, needle string) ([]string, bool) {
-	pos := strings.Index(text, needle)
-	if sp == nil || pos < 0 {
+// piecesAt: which pieces (from pieceSpans) the texts `needles`, about to be edited, sit in:
+// every place each occurs (an edit of text that isn't unique replaces it everywhere, or fails).
+// A needle not in the text (a MultiEdit's later edit of an earlier one's result) is skipped.
+func piecesAt(sp []pieceSpan, text string, needles []string) ([]string, bool) {
+	if sp == nil {
 		return nil, false
 	}
-	found := []string{}
-	for _, x := range sp {
-		if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && len(found) == 0 && pos >= x.s && pos < x.e) {
-			found = append(found, x.key)
+	found, seen := []string{}, false
+	for _, needle := range needles {
+		for from := 0; needle != "" && from <= len(text); {
+			k := strings.Index(text[from:], needle)
+			if k < 0 {
+				break
+			}
+			pos := from + k
+			from = pos + len(needle)
+			seen = true
+			n := 0 // a class's own piece counts only when the edit is in none of the pieces before it
+			for _, x := range sp {
+				if (!x.kids && pos < x.e && pos+len(needle) > x.s) || (x.kids && n == 0 && pos >= x.s && pos < x.e) {
+					n++
+					if !contains(found, x.key) {
+						found = append(found, x.key)
+					}
+				}
+			}
 		}
 	}
-	return found, true
+	return found, seen
+}
+
+// relIn: file's path in the worktree at top, links followed (an edit through a link changes the
+// file it points to; git keeps only the link's text), or false if it lies outside.
+func relIn(top, file string) (string, bool) {
+	dir := realPath(filepath.Dir(file)) // the same spelling of the path as top (/tmp vs /private/tmp)
+	full := filepath.Join(dir, filepath.Base(file))
+	if st, err := os.Lstat(full); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		full = realPath(full)
+	}
+	if !strings.HasPrefix(full, top+"/") {
+		return "", false
+	}
+	return full[len(top)+1:], true
 }
 
 func hook() {
@@ -1555,34 +1800,43 @@ func hook() {
 	}
 	inbox := append(recoverInterrupted(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
 	defer func() { say(inbox) }()
-	if tip(r.common, "main") == "" && tip(r.common, "master") == "" {
+	if findMain(r.common) == "" {
 		return // never get in the way
 	}
 	must(os.Chdir(r.top))
-	dir := realPath(filepath.Dir(file)) // the same spelling of the path as r.top (/tmp vs /private/tmp)
-	full := filepath.Join(dir, filepath.Base(file))
-	if len(full) <= len(r.top) {
-		return
+	rel, in := relIn(r.top, file)
+	if !in {
+		return // outside this worktree: not a file git has here
 	}
-	rel := full[len(r.top)+1:]
 	up := upstream(r.common)
 	cur, err := os.ReadFile(file)
-	old := input.ToolInput.OldString
-	if old == nil && len(input.ToolInput.Edits) > 0 {
-		old = input.ToolInput.Edits[0].OldString
+	var olds []string // the texts about to be edited: an Edit's, or every one of a MultiEdit's
+	if o := input.ToolInput.OldString; o != nil && *o != "" {
+		olds = append(olds, *o)
+	}
+	for _, e := range input.ToolInput.Edits {
+		if e.OldString != nil && *e.OldString != "" {
+			olds = append(olds, *e.OldString)
+		}
 	}
 	var spans []pieceSpan // where each piece of my copy is: split once, only if another agent changed this file
 	spansOf := sync.OnceValue(func() []pieceSpan {
-		if err == nil && splittable.MatchString(rel) {
+		if err == nil && splittable().MatchString(rel) {
 			spans = pieceSpans(rel, string(cur))
 		}
 		return spans
 	})
+	if len(olds) > 0 {
+		go func() { // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
+			defer func() { _ = recover() }() // a panic here would exit 2 and block the edit; the next call re-panics where hook recovers
+			spansOf()
+		}()
+	}
 	var mine []string
 	hasMine, done := false, false
 	mineOf := func() []string {
-		if !done && old != nil && *old != "" {
-			mine, hasMine = piecesAt(spansOf(), string(cur), *old) // Write = whole file
+		if !done && len(olds) > 0 {
+			mine, hasMine = piecesAt(spansOf(), string(cur), olds) // Write = whole file
 		}
 		done = true
 		return mine
@@ -1654,10 +1908,9 @@ func hook() {
 			calls = append(calls, []string{"log", "-1", "--format=%s", upSha + ".." + hits[i].o.head, "--", rel})
 		}
 		var vers []res
-		shown := make(chan struct{})
-		go func() { vers = show(r.top, specs); close(shown) }()
+		shown := background(func() { vers = show(r.top, specs) })
 		subj := gitAll("", calls)
-		<-shown
+		shown()
 		if !vers[0].ok { // not on main: maybe a local file git doesn't track (like .claude/launch.json)
 			if _, ignored := TryGit("check-ignore", "-q", rel); ignored {
 				return // every copy differs, and that's fine
@@ -1682,7 +1935,7 @@ func hook() {
 				namedPieces(rel, vers[0].out, vers[0].ok)
 			case n%2 == 0:
 				b, rerr := os.ReadFile(filepath.Join(hits[miss[n/2]].o.top, rel))
-				copies[n/2], copyOk[n/2] = string(b), rerr == nil
+				copies[n/2], copyOk[n/2] = asGitSees(string(b), vers[0].out), rerr == nil
 				namedPieces(rel, copies[n/2], copyOk[n/2])
 			default:
 				namedPieces(rel, vers[n/2+1].out, vers[n/2+1].ok)
@@ -1738,8 +1991,8 @@ func hook() {
 					}
 					mineNow = jsTrimEnd(n.m[k])
 				}
-				if err == nil && blobId([]byte(mineNow)) == st.Main {
-					continue // landed, and I have it already
+				if err == nil && (blobId([]byte(mineNow)) == st.Main || blobId([]byte(asGitSees(mineNow, ""))) == st.Main) {
+					continue // landed, and I have it already (CRLF line ends or not)
 				}
 				say = "already landed it on main: run weft sync to get it before you edit"
 			case "committed":
@@ -1766,6 +2019,7 @@ func hook() {
 // runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
 func runCmdEnv(check string, env []string) (string, bool) {
 	cmd := checkCmd(check, env)
+	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder weft was run from
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	done := make(chan error, 1)
@@ -1775,6 +2029,7 @@ func runCmdEnv(check string, env []string) (string, bool) {
 	}
 	checkStarted(cmd)
 	inflight.Add(1)
+	defer traced("check", check)()
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
@@ -1802,16 +2057,16 @@ func runCmdEnv(check string, env []string) (string, bool) {
 }
 
 var (
-	tscErr  = jsre(`^(.+?)\(\d+,\d+\): (error \w+: .*)$`)
-	tscErr2 = jsre(`^(.+?):\d+:\d+ - (error \w+: .*)$`)
+	tscErr  = sync.OnceValue(func() *regexp.Regexp { return jsre(`^(.+?)\(\d+,\d+\): (error \w+: .*)$`) })
+	tscErr2 = sync.OnceValue(func() *regexp.Regexp { return jsre(`^(.+?):\d+:\d+ - (error \w+: .*)$`) })
 )
 
 func errorsOf(s string) *omap[int] {
 	m := newOmap[int]()
 	for _, l := range strings.Split(s, "\n") {
-		x := match(tscErr, l)
+		x := match(tscErr(), l)
 		if x == nil {
-			x = match(tscErr2, l)
+			x = match(tscErr2(), l)
 		}
 		if x != nil {
 			k := x[1] + " " + x[2]
@@ -1836,6 +2091,33 @@ func newErrors(before, after string) ([]string, bool) {
 	return out, true
 }
 
+// generated: is this committed file someone else's code or build output, which a rename must
+// leave alone? Anything in node_modules; a dist/ or build/ folder only as a package's output (at
+// the top, or beside a package.json), so source in src/build/ is still renamed.
+var pkgDirs = map[string]bool{}
+
+func generated(p string) bool {
+	parts := strings.Split(p, "/")
+	for i, d := range parts[:len(parts)-1] {
+		if d == "node_modules" {
+			return true
+		}
+		if d != "dist" && d != "build" {
+			continue
+		}
+		dir := strings.Join(parts[:i], "/")
+		has, seen := pkgDirs[dir]
+		if !seen {
+			has = dir == "" || exists(filepath.Join(dir, "package.json"))
+			pkgDirs[dir] = has
+		}
+		if has {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------- rename: a function, method, class, type or constant, everywhere, safely ----------
 func rename(args []string) {
 	opt := func(k string) string {
@@ -1855,17 +2137,23 @@ func rename(args []string) {
 	}
 	from, to := pos[0], pos[1]
 	must(os.Chdir(repo().top)) // (read from .git directly, as the other commands do)
-	skipDir := regexp.MustCompile(`(^|/)(node_modules|dist|build)/`)
 	var fs []srcFile
-	for _, p := range lines(Git("ls-files", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts")) {
-		if skipDir.MatchString(p) || !exists(p) {
-			continue
+	var paths []string
+	for _, p := range names(Git("ls-files", "-z", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts")) {
+		if !generated(p) {
+			paths = append(paths, p)
 		}
-		b, err := os.ReadFile(p)
-		must(err)
-		fs = append(fs, srcFile{p, string(b)})
+	}
+	traceMark("listed")
+	texts, there := readTexts(paths) // side by side: 800 files one after another took 15 ms
+	traceMark("read")
+	for i, p := range paths {
+		if there[i] {
+			fs = append(fs, srcFile{p, texts[i]})
+		}
 	}
 	plan := planRename(fs, from, to, opt("--in"), opt("--file"))
+	traceMark("planned")
 	if plan.refused != "" {
 		out(obj("ok", false, "refused", plan.refused))
 		exit(1)
@@ -1964,7 +2252,7 @@ func rename(args []string) {
 		}
 		var keep []string
 		for _, l := range strings.Split(o, "\n") {
-			if x := match(tscErr, l); x != nil && contains(fresh, x[1]+" "+x[2]) {
+			if x := match(tscErr(), l); x != nil && contains(fresh, x[1]+" "+x[2]) {
 				keep = append(keep, l)
 			}
 		}
@@ -2080,6 +2368,30 @@ func lock(file, who string) (bool, *Obj) {
 	lockFd = fh
 	return true, nil
 }
+
+// landingHere: one `weft land` per folder at a time, held until weft exits. A second one here
+// took the first's queue entry for its own (a bare "not landed"), or found the folder off its
+// branch while the first was stacking in it. false, and the other's process id, if one runs.
+var hereFd *os.File
+
+func landingHere(gitDir string) (int, bool) {
+	f := filepath.Join(gitDir, "weft-land-here.lock")
+	fh, err := os.OpenFile(f, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return 0, true // can't tell: go on as before
+	}
+	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		fh.Close()
+		s, _ := read(f)
+		pid, _ := strconv.Atoi(strings.TrimSpace(s))
+		return pid, false
+	}
+	_ = fh.Truncate(0)
+	_, _ = fh.WriteAt([]byte(itoa(os.Getpid())), 0)
+	hereFd = fh
+	return 0, true
+}
+
 func unlockLanding() {
 	if lockFd != nil {
 		_ = lockFd.Truncate(0)
@@ -2101,8 +2413,20 @@ func qdir() string {
 	}
 	return qd
 }
+
+// qfile: one file per branch, and never one for two. Anything but lowercase letters, digits and
+// ._- is written as %XX, capitals too: feat/a and feat_a used to share a file (each '_'), and
+// Fix and fix do on a Mac's disk, so one agent got the other's result.
 func qfile(b string) string {
-	return filepath.Join(qdir(), regexp.MustCompile(`[^\w.-]`).ReplaceAllString(b, "_")+".json")
+	var s strings.Builder
+	for _, c := range []byte(b) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
+			s.WriteByte(c)
+		} else {
+			fmt.Fprintf(&s, "%%%02X", c)
+		}
+	}
+	return filepath.Join(qdir(), s.String()+".json")
 }
 func qparse(s string, ok bool) *Obj {
 	if !ok {
@@ -2115,7 +2439,12 @@ func qparse(s string, ok bool) *Obj {
 	o, _ := v.(*Obj)
 	return o
 }
-func qread(b string) *Obj { return qparse(read(qfile(b))) }
+func qread(b string) *Obj {
+	if e := qparse(read(qfile(b))); e != nil && str(e, "branch") == b { // (only ever my own entry)
+		return e
+	}
+	return nil
+}
 func qwrite(e *Obj) {
 	_ = os.MkdirAll(qdir(), 0o755)
 	f := qfile(e.vals["branch"].(string))
@@ -2181,7 +2510,15 @@ func str(o *Obj, k string) string  { s, _ := o.vals[k].(string); return s }
 func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 
 func land(args []string) {
+	traceMark("land")
 	r := repo()
+	if pid, ok := landingHere(r.gitDir); !ok {
+		who := ""
+		if pid != 0 {
+			who = " (process " + itoa(pid) + ")"
+		}
+		die("weft land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run weft land again")
+	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -2199,13 +2536,28 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
-	onStop = func() { // stopped politely: leave this folder, the queue and the lock as if I never ran
+	var hMu sync.Mutex       // h changes after a squash, and onStop runs on the signal's goroutine
+	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
+		hMu.Lock()
+		h := h
+		hMu.Unlock()
 		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
 			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
+		for _, n := range putBack(r.gitDir) {
+			fmt.Fprintln(os.Stderr, n)
+		}
+		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
+			if str(e, "status") == "landed" {
+				as = str(e, "landedAs")
+			}
 			_ = os.Remove(qfile(h.branch))
 		}
+		if as != "" {
+			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
+		}
+		return ""
 	}
 	// Say I'm coming before the slower checks, so a leader landing right now waits for me
 	// instead of landing without me and running the checks twice.
@@ -2220,14 +2572,20 @@ func land(args []string) {
 	if rp := flagValue(args, "--replaces"); rp != "" {
 		addReplaces(rp)
 	}
-	h = headOf(r.gitDir, r.common)
+	nh := headOf(r.gitDir, r.common)
+	hMu.Lock()
+	h = nh
+	hMu.Unlock()
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
 	// nothing can't tell slow checks from a hang. A holder that something has paused (a memory
 	// manager stopped two weft runs for hours on 3 Dec 2026, and every landing queued behind them)
 	// can't finish, and its lock can't safely be taken: after 2 minutes of that, stop and say so.
-	said, pausedSince := time.Now().Add(5*time.Second), time.Time{}
+	said, pausedSince, waitStart := time.Now().Add(5*time.Second), time.Time{}, time.Now()
+	var wake *waker
+	quick := 0
+	defer func() { wake.close() }()
 	for { // wait for my turn, unless a leader lands (or refuses) me first
 		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
 			settle(e, m, args)
@@ -2235,6 +2593,7 @@ func land(args []string) {
 		}
 		got, held := lock(lockFile, h.branch)
 		if got {
+			traceMark("lock taken")
 			break
 		}
 		if time.Now().After(until) {
@@ -2259,7 +2618,29 @@ func land(args []string) {
 				fmt.Fprintf(os.Stderr, "weft land: waiting for %s's landing to finish\n", who)
 			}
 		}
-		time.Sleep(50 * time.Millisecond) // a file read: checking often costs nothing
+		// Wake when my entry changes (a leader landed or refused me) or the lock is let go. Where
+		// the system can't say (not Linux), look every 5 ms at first, so a batch's agents hear they
+		// landed the moment it happens, and every 50 ms once the queue has been busy a while.
+		if wake == nil {
+			if wake = newWaker(qdir(), []string{qfile(h.branch)}, lockFile); wake != nil {
+				continue // look once more: what changed before it watched isn't news to it
+			}
+		}
+		switch {
+		case wake != nil && quick > 0:
+			// Just woken: the holder empties the lock file a moment before it lets the lock go,
+			// so look again a few times soon rather than sleep through the hand-over.
+			quick--
+			time.Sleep(2 * time.Millisecond)
+		case wake != nil:
+			if wake.wait(250 * time.Millisecond) { // and look anyway now and then: a killed holder says nothing
+				quick = 10
+			}
+		case time.Since(waitStart) > 2*time.Second:
+			time.Sleep(50 * time.Millisecond)
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	// Hand the lock on before settling: settling may push, and a push can wait on the network for
 	// minutes. Main has already moved here, so nobody needs to wait for it.
@@ -2278,6 +2659,7 @@ func land(args []string) {
 		return
 	}
 	gather()
+	traceMark("gathered")
 	// Keep landing whoever is waiting (agents who joined during the last batch too) before
 	// handing the lock on. Capped so a busy queue can't hold me forever.
 	for stop := time.Now().Add(time.Minute); time.Now().Before(stop); {
@@ -2291,17 +2673,46 @@ func land(args []string) {
 			break
 		}
 		sortStable(batch, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
-		leadBatch(batch, m, h.branch)
+		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
+			// My own landing is settled: a later batch going wrong must not end this run with
+			// its error, as if mine had failed. Its agents are still waiting and land themselves.
+			if !leadLater(batch, m, h.branch) {
+				break
+			}
+		} else if !leadBatch(batch, m, h.branch) {
+			break
+		}
 	}
 	unlock()
 	settle(qread(h.branch), m, args)
+}
+
+// leadLater: lead a batch after my own landing is settled. false if it stopped with an error,
+// which is then said as being about their batch, not mine.
+func leadLater(batch []*Obj, m, myBranch string) (ok bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, quiet := x.(exitCode); !quiet {
+				fmt.Fprintln(os.Stderr, x)
+			}
+			fmt.Fprintln(os.Stderr, "weft land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
+			ok = false
+		}
+	}()
+	return leadBatch(batch, m, myBranch)
 }
 
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
 // but are still checking their work, so one batch and one run of the checks covers them all.
 // Group commit, as databases do it; with nobody else on the way it doesn't wait at all.
 func gather() {
-	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(20 * time.Millisecond) {
+	wake := newWaker(qdir(), nil) // any entry that changes (arriving becomes waiting, or goes)
+	defer wake.close()
+	wait := 5 * time.Millisecond
+	if wake != nil {
+		wait = 50 * time.Millisecond // and look anyway now and then: an agent killed while arriving says nothing
+	}
+	for start := time.Now(); time.Since(start) < 2*time.Second; wake.wait(wait) {
 		coming := false
 		for _, x := range qall() {
 			if str(x, "status") == "arriving" && alive(int(num(x, "pid"))) {
@@ -2333,7 +2744,7 @@ type onEntry struct {
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
 // project's installed packages are there for the checks. My branch is restored afterwards.
-func leadBatch(batch []*Obj, m, myBranch string) {
+func leadBatch(batch []*Obj, m, myBranch string) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
 	check, _ := TryGit("config", "weft.check")
@@ -2344,6 +2755,25 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	var gd guard
 	gd.load(g.common)
 	busyStart(g.gitDir, "land", myBranch) // from here until the deferred restore, this folder is off its branch
+	var heads []string
+	for _, e := range batch {
+		heads = append(heads, str(e, "head"))
+	}
+	if way := inTheWay(g, tip(g.common, m), heads); len(way) > 0 {
+		if err := moveAside(g, way); err != nil {
+			// Nobody else's fault: lead nothing, so the others can land with another leader.
+			busyEnd(g.gitDir)
+			if e := qread(myBranch); e != nil && str(e, "status") == "waiting" {
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "lead the landing", "ok", false, "why", way[0]+" in this folder isn't tracked by git, the work being landed writes that path, and weft couldn't move it out of the way ("+err.Error()+")")}, "next", "nothing changed: move "+way[0]+" out of this folder, then run weft land again"))
+			}
+			return false
+		}
+	}
+	defer func() { // after the restore below, even if that fails
+		for _, n := range putBack(g.gitDir) {
+			inboxAdd(g.common, g.top, n)
+		}
+	}()
 	alreadyLanded := landedOrig(g.common)
 	ck := newChecker(check, HEAD)
 	upTo := -1 // while hunting a culprit: the last step to run
@@ -2355,7 +2785,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	stack := func(entries []*Obj) stacked {
 		start := tip(g.common, m)
 		var on []onEntry
-		Git("checkout", "-q", "--detach", start)
+		// -f once a check has run here: a check can rewrite tracked files (a formatter), and those
+		// edits mean nothing for the next stack (git refused to move over them, ending the land).
+		Git(ck.discard("checkout", "-q", "--detach", start)...)
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
 		// With recent landings to protect, also what all their commits add and remove, in one call.
@@ -2424,6 +2856,60 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			pre[2*i+1].out = strings.Join(fresh, "\n")
 		}
+		// A branch started from another branch in the batch has that one's commits too: they go
+		// on once, with the entry that owns them (picked again, they came out as empty duplicates
+		// or a conflict with themselves). own: entry i's own base and commits, given which earlier
+		// entries went on; if one didn't, its commits go on with this one, as before.
+		entries = append([]*Obj(nil), entries...)
+		for moved := true; moved; { // so stack each one after the branch it was started from
+			moved = false
+			for i := 0; i < len(entries) && !moved; i++ {
+				in := map[string]bool{}
+				for _, c := range lines(pre[2*i+1].out) {
+					in[c] = true
+				}
+				for j := i + 1; j < len(entries); j++ {
+					if h := str(entries[j], "head"); in[h] && h != str(entries[i], "head") {
+						e, b, c := entries[j], pre[2*j], pre[2*j+1]
+						copy(entries[i+1:j+1], entries[i:j])
+						copy(pre[2*i+2:2*j+2], pre[2*i:2*j])
+						entries[i], pre[2*i], pre[2*i+1] = e, b, c
+						moved = true
+						break
+					}
+				}
+			}
+		}
+		full := append([]res(nil), pre...)
+		own := func(i int, went func(j int) bool) (res, res) {
+			gone := map[string]bool{}
+			for j := 0; j < i; j++ {
+				if went(j) && full[2*j+1].ok {
+					gone[str(entries[j], "head")] = true
+					for _, c := range lines(full[2*j+1].out) {
+						gone[c] = true
+					}
+				}
+			}
+			base, kept := full[2*i], []string{}
+			if !full[2*i+1].ok || len(gone) == 0 {
+				return base, full[2*i+1]
+			}
+			for _, c := range lines(full[2*i+1].out) {
+				if !gone[c] {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) == 0 {
+				base = res{str(entries[i], "head"), true} // nothing of its own
+			} else if ps := parent[kept[0]]; len(ps) == 1 && gone[ps[0]] {
+				base = res{ps[0], true} // it starts where the other branch ends
+			}
+			return base, res{strings.Join(kept, "\n"), true}
+		}
+		for i := range entries {
+			pre[2*i], pre[2*i+1] = own(i, func(int) bool { return true })
+		}
 		if gd.on() {
 			pre = append(pre, first[1])
 		}
@@ -2439,7 +2925,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				pairs = append(pairs, [2]string{pre[2*i].out, str(e, "head")})
 			}
 		}
-		touchesDefsAll(".", pairs)
+		// The agents' side of the breaks-together check doesn't depend on the stacking: work it
+		// out while the stacking runs (that is mostly one git process at a time).
+		agentsSide := background(func() { touchesDefsAll(".", pairs) })
 		mineOf := func(commits []string) []*patch {
 			var mine []*patch
 			for _, c := range commits {
@@ -2454,6 +2942,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		// top of the entries before it, as one at a time would. From the first entry that needs
 		// anything else (a conflict, a problem, the guard), the rest go one at a time below.
 		from := 0
+		went := make([]bool, len(entries)) // which entries went on
 		var all []string
 		allOk := len(entries) > 1
 		for i := range entries {
@@ -2468,12 +2957,16 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			// driver's three. Anything git can't do stops it, and the one-at-a-time way below uses
 			// the full driver.
 			lineOnly := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
-			if _, err := gitLong(g.gitDir, append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
-				TryGit("cherry-pick", "--quit") // keep the commits picked before the one git couldn't do
-				Git("reset", "-q", "--hard")
+			// One new commit per pick, in order: entry i's commits end at its tip. Made on objects
+			// alone where it can be (see chainPick); the folder then moves once, below.
+			revs, chained := chainPick(g, start, all, lineOnly)
+			if !chained {
+				if _, err := gitLong(g.gitDir, append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
+					TryGit("cherry-pick", "--quit") // keep the commits picked before the one git couldn't do
+					Git("reset", "-q", "--hard")
+				}
+				revs = lines(Git("rev-list", "--reverse", start+"..HEAD"))
 			}
-			// One new commit per pick, in order: entry i's commits end at its tip.
-			revs := lines(Git("rev-list", "--reverse", start+"..HEAD"))
 			saves, tips := make([]string, len(entries)+1), make([]string, len(entries))
 			cur, k, full := start, 0, 0
 			for i := range entries {
@@ -2491,6 +2984,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			for i := 0; i < full; i++ {
 				mainSide = append(mainSide, [2]string{pre[2*i].out, saves[i]})
 			}
+			agentsSide()
 			touchesDefsAll(".", mainSide)
 			probs := make([][]problem, full)
 			each(full, func(i int) { probs[i] = breaksTogether(".", pre[2*i].out, str(entries[i], "head"), saves[i]) })
@@ -2507,14 +3001,17 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 					}
 				}
 				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced, commits})
-				from = i + 1
+				from, went[i] = i+1, true
 			}
-			if from < len(entries) {
+			if from < len(entries) || (chained && saves[from] != start) {
 				Git("reset", "-q", "--hard", saves[from])
 			}
 		}
+		agentsSide()
 		for i := from; i < len(entries); i++ {
 			e := entries[i]
+			// (one before it may not have gone on)
+			pre[2*i], pre[2*i+1] = own(i, func(j int) bool { return went[j] })
 			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
 				if pre[k].ok {
 					return pre[k].out
@@ -2523,15 +3020,20 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			save, base := HEAD(), got(2*i, "merge-base", str(e, "head"), start)
 			commits := lines(got(2*i+1, "rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
-			picked := true
+			picked, why := true, ""
 			if len(commits) > 0 {
 				_, err := gitLong(g.gitDir, append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)
 				picked = err == nil
+				why = pickWhy(err)
 			}
 			if !picked {
 				TryGit("cherry-pick", "--abort")
 				Git("reset", "-q", "--hard", save)
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", "same lines changed on both sides")}, "next", "run: weft sync   (it shows exactly where), then weft land"))
+				next := "run: weft sync   (it shows exactly where), then weft land"
+				if why != "same lines changed on both sides" {
+					next = "that isn't a clash with main, and nothing changed: run weft land again, and if it stops the same way, fix what git names"
+				}
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", why)}, "next", next))
 				continue
 			}
 			problems := breaksTogether(".", base, str(e, "head"), save)
@@ -2550,8 +3052,12 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 					names = append(names, p.fix.from+" → "+p.fix.to)
 				}
 				if carryRenames(".", base, save, fixes) > 0 {
-					if _, ok := TryGit("commit", "-q", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
+					// --no-verify: weft's own mechanical commit (as in sync); a hook that refused it
+					// left the edits in the leader's folder for the next batch to pick up.
+					if _, ok := TryGit("commit", "-q", "--no-verify", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
 						carried, problems = names, nil
+					} else {
+						Git("reset", "-q", "--hard") // only weft's edits: the problems stand, as if never carried
 					}
 				}
 			}
@@ -2579,19 +3085,24 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				}
 			}
 			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced, commits})
+			went[i] = true
 		}
 		return stacked{start, on}
 	}
-	moveMain := func(tipSha, before string) {
+	// moveMain: an error (and main's folder) when git refused to move main's folder (uncommitted
+	// edits there to a file the batch changes): git then changed nothing, main included.
+	moveMain := func(tipSha, before string) (string, error) {
 		wl := Git("worktree", "list", "--porcelain")
 		for _, b := range strings.Split(wl, "\n\n") {
-			if strings.Contains(b, "branch refs/heads/"+m) {
+			// the whole line: a worktree on main-docs is not main's folder
+			if contains(strings.Split(b, "\n"), "branch refs/heads/"+m) {
 				dir := regexp.MustCompile(`(?m)^worktree (.*)$`).FindStringSubmatch(b)[1]
-				Git("-C", dir, "merge", "--ff-only", "-q", tipSha)
-				return
+				_, err := gitIn(dir, []string{"merge", "--ff-only", "-q", tipSha}, nil)
+				return dir, err
 			}
 		}
 		Git("update-ref", "refs/heads/"+m, tipSha, before)
+		return "", nil
 	}
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
@@ -2640,7 +3151,25 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			mv.Told = append(mv.Told, stringify(e, ""))
 		}
 		movingStart(g.common, mv)
-		moveMain(t, r.start)
+		traceMark("moving main")
+		if dir, err := moveMain(t, r.start); err != nil {
+			if tip(g.common, m) != r.start {
+				panic(err) // main moved after all: the next landing tells the batch (finishMove)
+			}
+			_ = os.Remove(movingFile(g.common))
+			why := m + "'s own folder (" + dir + ") has uncommitted changes to files this landing changes, and moving " + m + " there would overwrite them"
+			if names := gitNames(err.(*gitErr).stderr); len(names) > 0 {
+				why += " (" + strings.Join(names, ", ") + ")"
+			} else {
+				why += " (git: " + gitReason(err.(*gitErr).stderr) + ")"
+			}
+			for _, x := range r.on {
+				qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", why)},
+					"next", "nothing landed and "+m+" didn't move. Whoever works in "+dir+" needs to commit or stash those changes there; then run weft land again"))
+			}
+			return
+		}
+		traceMark("main moved")
 		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
 		for _, x := range r.on {
 			for _, c := range x.replaced {
@@ -2657,6 +3186,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 	}
 	defer func() {
 		gate() // if a stop is under way, it does the restore
+		if onMainHere(g, myBranch, m) {
+			return
+		}
 		if !backOnBranch(g.top, g.gitDir, myBranch) {
 			Git("checkout", "-q", myBranch) // fails with git's own reason
 		}
@@ -2676,13 +3208,13 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		bad := map[*Obj]checkResult{}
 		if !known {
 			r := stack(append(append([]*Obj{}, good...), these...))
-			on := map[*Obj]bool{}
+			on := map[string]bool{} // by branch: stacking hands back copies of the entries
 			for _, x := range r.on {
-				on[x.e] = true
+				on[str(x.e, "branch")] = true
 			}
 			var kept []*Obj // stacking can refuse a change; it then drops out here
 			for _, e := range these {
-				if on[e] {
+				if on[str(e, "branch")] {
 					kept = append(kept, e)
 				}
 			}
@@ -2708,15 +3240,16 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		return append(p1, p2...), b1
 	}
 	r := stack(batch)
+	traceMark("stacked")
 	for len(r.on) > 0 {
 		c := ck.runUpTo(r.start, -1)
 		if c.ok {
 			landed(r, len(r.on), c.steps)
-			return
+			return true
 		}
 		if len(r.on) == 1 {
 			refuseCheck(r.on[0].e, c)
-			return
+			return true
 		}
 		upTo = c.failed
 		pass, bad := culprits(nil, entries(r.on), true)
@@ -2724,18 +3257,51 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			for _, x := range r.on {
 				refuseCheck(x.e, c)
 			}
-			return
+			return true
 		}
 		for e, br := range bad {
 			refuseCheck(e, br)
 		}
 		r = stack(pass)
 	}
+	return true
+}
+
+// pickWhy: why putting a branch's commits on main stopped. A clash says so; anything else (a file
+// in the leader's way, a hook) is git's own words, never "same lines changed" when none were.
+func pickWhy(err error) string {
+	ge, ok := err.(*gitErr)
+	if err == nil {
+		return ""
+	}
+	if !ok || strings.Contains(ge.stdout+ge.stderr, "CONFLICT") {
+		return "same lines changed on both sides"
+	}
+	if names := gitNames(ge.stderr); len(names) > 0 {
+		return "git: " + gitReason(ge.stderr) + " (" + strings.Join(names, ", ") + ")"
+	}
+	return "git: " + gitReason(ge.stderr)
+}
+
+// gitNames: the files git lists, indented, under an error ("would be overwritten by merge:").
+func gitNames(stderr string) []string {
+	var names []string
+	for _, l := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(l, "\t") {
+			names = append(names, strings.TrimSpace(l))
+		}
+	}
+	return names
 }
 
 // settle: report how my entry went; if it landed, bring my branch level with main. One plain
 // line first (so it survives `| tail`), then the details; --json for the full report.
 func settle(e *Obj, m string, args []string) {
+	traceMark("settle")
+	defer traceMark("settled")
+	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
+		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
+	}
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
@@ -2752,7 +3318,31 @@ func settle(e *Obj, m string, args []string) {
 	var details []string
 	if str(e, "status") == "landed" {
 		summary, details = landNews(e, m)
-		TryGit("reset", "-q", "--keep", m) // my work is on main now
+		stale := false
+		g := repo()
+		if now, queued, mt := headOf(g.gitDir, g.common).sha, str(e, "head"), tip(g.common, m); now != mt {
+			// My work is on main now. Only the commits that landed, though: ones made while the
+			// landing waited would be lost to a reset (kept only in the reflog), so they stay.
+			if now != queued && !isAncestor(g.common, now, mt) {
+				// (on the first line: an agent that reads "landed" and stops there must see it)
+				if !isAncestor(g.common, queued, now) {
+					summary += ". Your branch moved while this landing waited, so it was left as it is; run weft sync, then weft land if there's more to land"
+				} else if n := strings.TrimSpace(Git("rev-list", "--count", queued+".."+now)); n == "1" {
+					summary += ". Not on " + m + " yet: the commit you made while this landing waited, left on your branch; run weft sync, then weft land"
+				} else {
+					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run weft sync, then weft land"
+				}
+			} else if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil {
+				// (a file git doesn't track where main now has one): the work is on main, but this
+				// folder isn't, and carrying on from it would build on the old commits.
+				why := "git refused"
+				if ge, ok := err.(*gitErr); ok {
+					why = gitReason(ge.stderr)
+				}
+				stale = true
+				summary += ", but this folder couldn't be moved onto it, so your branch is still on your old commits (git: " + why + "). Move what git names out of the way, then run: git reset --keep " + m
+			}
+		}
 		if contains(args, "--push") {
 			code = 0
 			limit := 90 * time.Second
@@ -2786,8 +3376,12 @@ func settle(e *Obj, m string, args []string) {
 		} else {
 			code = 0
 		}
+		if stale {
+			code = 1 // as with a failed push: landed, but not everything this said it would do happened
+		}
 	} else {
-		summary = "not landed"
+		// (never a bare "not landed": a failed step below says why)
+		summary = "not landed: its turn never came (the entry says \"" + str(e, "status") + "\"). Your work is committed and safe on your branch; run weft land again"
 		for _, st := range steps {
 			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
 				why, more := stepWhy(o)
@@ -2850,9 +3444,10 @@ func stepWhy(o *Obj) (string, []string) {
 	return name + " failed", nil
 }
 
-// autoCheck: no check set? Use the project's own quick check if package.json has one.
+// autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
+// of the repo, not wherever weft was run from).
 func autoCheck() string {
-	s, ok := read("package.json")
+	s, ok := read(filepath.Join(repo().top, "package.json"))
 	if !ok {
 		return ""
 	}
@@ -2973,5 +3568,6 @@ func main() {
 			}
 		}
 	}()
+	traceCPU()
 	os.Exit(code)
 }

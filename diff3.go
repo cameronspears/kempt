@@ -9,6 +9,9 @@ import (
 
 type hunk struct{ a0, a1, b0, b1, side int }
 
+// maxDiffD: the most differences diff traces line by line (its memory grows with the square).
+const maxDiffD = 3000
+
 // diff: Myers diff on arrays of numbers. Change hunks [aStart, aEnd, bStart, bEnd).
 func diff(a, b []int) []hunk {
 	s := 0
@@ -29,11 +32,20 @@ func diff(a, b []int) []hunk {
 		}
 		return nil
 	}
+	// Backtracking needs, for each d, only the diagonals d-1 reached: keep that window, not the
+	// whole array (a copy per step was quadratic: gigabytes on a file whose every line changed).
+	// Past maxDiffD differences, one hunk covers it all: coarser, so a merge stops sooner, never
+	// a wrong one.
 	v := make([]int32, 2*max+2)
 	var trace [][]int32
 	found := false
 	for d := 0; d <= max && !found; d++ {
-		trace = append(trace, append([]int32(nil), v...))
+		if d > maxDiffD {
+			return []hunk{{s, ea, s, eb, 0}}
+		}
+		if d > 0 {
+			trace = append(trace, append([]int32(nil), v[max-(d-1):max+d]...))
+		}
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if k == -d || (k != d && v[max+k-1] < v[max+k+1]) {
@@ -55,16 +67,16 @@ func diff(a, b []int) []hunk {
 	}
 	var hs []hunk
 	x, y := n, m
-	for d := len(trace) - 1; d > 0; d-- {
-		vv := trace[d]
+	for d := len(trace); d > 0; d-- {
+		w := trace[d-1] // diagonal j is w[j+d-1]
 		k := x - y
 		var pk int
-		if k == -d || (k != d && vv[max+k-1] < vv[max+k+1]) {
+		if k == -d || (k != d && w[k-1+d-1] < w[k+1+d-1]) {
 			pk = k + 1
 		} else {
 			pk = k - 1
 		}
-		px := int(vv[max+pk])
+		px := int(w[pk+d-1])
 		py := px - pk
 		for x > px && y > py {
 			x--
@@ -93,7 +105,7 @@ func diff(a, b []int) []hunk {
 
 // splitLines: lines that keep their '\n' (JavaScript's text.split(/(?<=\n)/)).
 func splitLines(t string) []string {
-	out := []string{}
+	out := make([]string, 0, strings.Count(t, "\n")+1)
 	s := 0
 	for {
 		e := strings.IndexByte(t[s:], '\n')
@@ -140,7 +152,64 @@ type mergeText struct {
 	conflict bool
 }
 
+// diff3: lines the three versions share at the start and at the end can't be part of any
+// change, so they are set aside before the lines are split and numbered (on a 10,000-line file
+// with two small edits, that was nearly all the work). The end set aside never reaches into
+// what either side shares with the base at the start, where diff's own trimming decides where
+// an ambiguous insertion goes: the answer is the same as diff3Full's on the whole texts.
 func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
+	head := lineStart(commonPrefix(commonPrefix(ours, base), theirs))
+	pairO, pairT := lineStart(commonPrefix(base, ours)), lineStart(commonPrefix(base, theirs))
+	tail := len(commonSuffix(commonSuffix(ours, base), theirs))
+	// the tail leaves each pair's shared start whole, in every text, and starts a line in all three
+	tail = min(tail, len(base)-max(pairO, pairT), len(ours)-pairO, len(theirs)-pairT)
+	startsLine := func(t string) bool { return tail == len(t) || t[len(t)-tail-1] == '\n' }
+	for tail > 0 && !(startsLine(base) && startsLine(ours) && startsLine(theirs)) {
+		tail--
+	}
+	if head == 0 && tail == 0 {
+		return diff3Full(ours, base, theirs, labels, resolve)
+	}
+	head = min(head, len(base)-tail, len(ours)-tail, len(theirs)-tail)
+	head = lineStart(base[:head])
+	m := diff3Full(ours[head:len(ours)-tail], base[head:len(base)-tail], theirs[head:len(theirs)-tail], labels, resolve)
+	return mergeText{base[:head] + m.text + base[len(base)-tail:], m.conflict}
+}
+
+// lineStart: s cut back to its last whole line.
+func lineStart(s string) int { return strings.LastIndexByte(s, '\n') + 1 }
+
+// commonPrefix and commonSuffix compare big blocks first, then smaller ones (one comparison per
+// 8 bytes was most of the time spent on a big file's shared text).
+func commonPrefix(a, b string) string {
+	n := min(len(a), len(b))
+	i := 0
+	for step := 4096; step >= 8; step /= 8 {
+		for i+step <= n && a[i:i+step] == b[i:i+step] {
+			i += step
+		}
+	}
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return a[:i]
+}
+
+func commonSuffix(a, b string) string {
+	n := min(len(a), len(b))
+	i := 0
+	for step := 4096; step >= 8; step /= 8 {
+		for i+step <= n && a[len(a)-i-step:len(a)-i] == b[len(b)-i-step:len(b)-i] {
+			i += step
+		}
+	}
+	for i < n && a[len(a)-1-i] == b[len(b)-1-i] {
+		i++
+	}
+	return a[len(a)-i:]
+}
+
+func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
 	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
 	d := &ider{map[string]int{}}
 	o, b, t := d.ids(O), d.ids(B), d.ids(T)
@@ -226,19 +295,20 @@ func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) merge
 				for q < len(ro)-p && q < len(rt)-p && ro[len(ro)-1-q] == rt[len(rt)-1-q] {
 					q++
 				}
+				eol := eolOf(B, O, T)
 				nl := func(s []string) string {
 					if len(s) > 0 && !strings.HasSuffix(s[len(s)-1], "\n") {
-						return "\n"
+						return eol
 					}
 					return ""
 				}
 				mo, mt := ro[p:len(ro)-q], rt[p:len(rt)-q]
 				out = append(out, ro[:p]...)
-				out = append(out, "<<<<<<< "+labels[0]+"\n")
+				out = append(out, nl(ro[:p]), "<<<<<<< "+labels[0]+eol)
 				out = append(out, mo...)
-				out = append(out, nl(mo), "=======\n")
+				out = append(out, nl(mo), "======="+eol)
 				out = append(out, mt...)
-				out = append(out, nl(mt), ">>>>>>> "+labels[1]+"\n")
+				out = append(out, nl(mt), ">>>>>>> "+labels[1]+eol)
 				out = append(out, ro[len(ro)-q:]...)
 				conflict = true
 			}
@@ -251,6 +321,23 @@ func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) merge
 	}
 	return mergeText{strings.Join(out, ""), conflict}
 }
+
+// eolOf: the line ending these lines use, from the first that has one (a conflict's markers
+// follow the file's).
+func eolOf(texts ...[]string) string {
+	for _, ls := range texts {
+		for _, l := range ls {
+			if strings.HasSuffix(l, "\n") {
+				if strings.HasSuffix(l, "\r\n") {
+					return "\r\n"
+				}
+				return "\n"
+			}
+		}
+	}
+	return "\n"
+}
+
 func callResolve(r resolveFn, ro, rb, rt []string) []string {
 	if r == nil {
 		return nil
@@ -332,11 +419,13 @@ func combineRenames(ro, rb, rt []string) []string {
 	type al struct {
 		at    []*string
 		ins   [][]string
+		del   [][2]int // base lines this side deleted, [from, to)
 		valid bool
 	}
 	align := func(side []string) al {
 		atv := make([]*string, len(rb))
 		ins := make([][]string, len(rb)+1)
+		var del [][2]int
 		bi, si := 0, 0
 		hs := append(diff(sid(rb), sid(side)), hunk{len(rb), len(rb), len(side), len(side), 0})
 		for _, h := range hs {
@@ -349,17 +438,40 @@ func combineRenames(ro, rb, rt []string) []string {
 			if h.a1 > h.a0 && h.b1 > h.b0 {
 				return al{}
 			}
+			if h.a1 > h.a0 {
+				del = append(del, [2]int{h.a0, h.a1})
+			}
 			for ; bi < h.a1; bi++ {
 				atv[bi] = nil
 			}
 			ins[h.a0] = append(ins[h.a0], side[h.b0:h.b1]...)
 			si = h.b1
 		}
-		return al{atv, ins, true}
+		return al{atv, ins, del, true}
 	}
 	O, T := align(ro), align(rt)
 	if !O.valid || !T.valid {
 		return nil
+	}
+	inB := map[string]bool{}
+	for _, l := range rb {
+		inB[l] = true
+	}
+	// A deletion swallows nothing of the other side's: lines added in or next to what one side
+	// deleted, or deletions that overlap without being the same, are a real conflict.
+	for _, p := range [2][2]al{{O, T}, {T, O}} {
+		for _, d := range p[1].del {
+			for i := d[0]; i <= d[1]; i++ {
+				if len(p[0].ins[i]) > 0 {
+					return nil
+				}
+			}
+			for _, e := range p[0].del {
+				if e != d && e[0] < d[1] && d[0] < e[1] {
+					return nil
+				}
+			}
+		}
 	}
 	out := []string{}
 	line := func(b, o, t string) (string, bool) {
@@ -399,6 +511,11 @@ func combineRenames(ro, rb, rt []string) []string {
 				return nil
 			}
 			continue
+		}
+		// Lines are paired by shape, so "renaming" a line into another line of the base is a
+		// block moved or deleted around look-alikes (class a {, class b {), not a rename.
+		if *o != rb[i] && inB[*o] || *t != rb[i] && inB[*t] {
+			return nil
 		}
 		l, ok := line(rb[i], *o, *t)
 		if !ok {

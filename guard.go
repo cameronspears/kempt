@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -61,14 +62,36 @@ func movingStart(common string, mv moving) {
 	must(os.Rename(t, movingFile(common)))
 }
 
+// movedOn: the move written down, and whether main made it. Main may have moved on since (an
+// outside commit on top), which still counts: the batch's work is on it.
+func movedOn(common string) (mv moving, ok bool) {
+	s, there := read(movingFile(common))
+	if !there || json.Unmarshal([]byte(s), &mv) != nil || mv.Tip == "" {
+		return mv, false
+	}
+	t := tip(common, mv.Main)
+	return mv, t == mv.Tip || (t != "" && isAncestor(common, mv.Tip, t))
+}
+
+// movedWith: where a leader landed this branch's head, if main has moved with it but the leader
+// hasn't told it yet ("" if not).
+func movedWith(common, branch, head string) string {
+	if mv, ok := movedOn(common); ok {
+		for _, t := range mv.Told {
+			if e := qparse(t, true); e != nil && str(e, "branch") == branch && str(e, "head") == head {
+				return str(e, "landedAs")
+			}
+		}
+	}
+	return ""
+}
+
 // finishMove: complete a move a killed leader left half-told. Called with the landing lock held.
 func finishMove(common string) {
-	s, ok := read(movingFile(common))
-	if !ok {
+	if _, there := read(movingFile(common)); !there {
 		return
 	}
-	var mv moving
-	if json.Unmarshal([]byte(s), &mv) == nil && mv.Tip != "" && tip(common, mv.Main) == mv.Tip { // main did move
+	if mv, ok := movedOn(common); ok { // main did move
 		have := map[string]bool{}
 		for _, r := range readLandLog(common, 0) {
 			have[r.Sha] = true
@@ -276,8 +299,8 @@ func (g *guard) load(common string) {
 }
 func (g *guard) on() bool { return len(g.bySha) > 0 }
 
-var revertRe = regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`)
-var replacesRe = regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`)
+var revertRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`) })
+var replacesRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`) })
 
 // check: for an entry stacked from `save` to `head` (its own commits as patches), the recent
 // landings by other branches it would mostly wipe out (refuse), and those it replaces on purpose
@@ -296,10 +319,10 @@ func (g *guard) check(branch, save, head string, mine []*patch) (refuse, replace
 				added[l] = true
 			}
 		}
-		for _, m := range revertRe.FindAllStringSubmatch(p.msg, -1) {
+		for _, m := range revertRe().FindAllStringSubmatch(p.msg, -1) {
 			names = append(names, m[1])
 		}
-		for _, m := range replacesRe.FindAllStringSubmatch(p.msg, -1) {
+		for _, m := range replacesRe().FindAllStringSubmatch(p.msg, -1) {
 			names = append(names, strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ' ' })...)
 		}
 	}
@@ -419,7 +442,7 @@ func fold(m, msg string) {
 // addReplaces: put a Weft-Replaces trailer on the last commit.
 func addReplaces(shas string) {
 	msg := Git("log", "-1", "--format=%B")
-	if replacesRe.MatchString(msg) {
+	if replacesRe().MatchString(msg) {
 		return
 	}
 	msg = strings.TrimRight(msg, "\n") + "\n\nWeft-Replaces: " + shas + "\n"
@@ -434,31 +457,158 @@ func flagValue(args []string, name string) string {
 }
 
 // ---------- the Bash hook: stop the squash that caused the accident ----------
-var softResetRe = regexp.MustCompile(`(?:^|[;&|(]\s*|\s)git((?:\s+-C\s+\S+)?)\s+reset\b([^;&|\n]*)`)
+// shellCommands: the simple commands in a shell line, each as its words with the quotes taken
+// off. A light tokenizer, enough to tell a command from text that only mentions one (a commit
+// message, an echo): it knows quotes, escapes, comments, ; & | ( ) newlines, $( ) and backticks.
+func shellCommands(s string) [][]string {
+	var cmds [][]string
+	var cur []string
+	var w strings.Builder
+	inWord, dq := false, false
+	var outer []bool // for each open $( or backtick: whether it sits in double quotes
+	inTick := 0      // how many of those are backticks
+	endWord := func() {
+		if inWord {
+			cur = append(cur, w.String())
+			w.Reset()
+			inWord = false
+		}
+	}
+	endCmd := func() {
+		endWord()
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
+	open := func() { endCmd(); outer = append(outer, dq); dq = false }
+	closeSub := func() { endCmd(); dq = outer[len(outer)-1]; outer = outer[:len(outer)-1] }
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s):
+			i++
+			if s[i] != '\n' {
+				w.WriteByte(s[i])
+				inWord = true
+			}
+		case c == '\'' && !dq:
+			e := strings.IndexByte(s[i+1:], '\'')
+			if e < 0 {
+				e = len(s) - i - 1
+			}
+			w.WriteString(s[i+1 : i+1+e])
+			inWord = true
+			i += e + 1
+		case c == '"':
+			dq = !dq
+			inWord = true
+		case c == '$' && i+1 < len(s) && s[i+1] == '(':
+			open()
+			i++
+		case c == '`' && inTick > 0:
+			inTick--
+			closeSub()
+		case c == '`':
+			inTick++
+			open()
+		case dq:
+			w.WriteByte(c)
+			inWord = true
+		case c == ')' && len(outer) > inTick:
+			closeSub()
+		case c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n':
+			endCmd()
+		case c == ' ' || c == '\t' || c == '\r':
+			endWord()
+		case c == '#' && !inWord:
+			if e := strings.IndexByte(s[i:], '\n'); e < 0 {
+				i = len(s)
+			} else {
+				i += e - 1
+			}
+		default:
+			w.WriteByte(c)
+			inWord = true
+		}
+	}
+	endCmd()
+	return cmds
+}
+
+// softResetArgs: each `git [-C dir] reset … --soft …` that cmd runs as a command (not one a
+// commit message or an echo mentions), as its -C folder and the words after reset.
+func softResetArgs(cmd string) (out []softReset) {
+	for _, words := range shellCommands(cmd) {
+		for len(words) > 0 && strings.Contains(words[0], "=") { // FOO=bar git …
+			words = words[1:]
+		}
+		if len(words) == 0 || filepath.Base(words[0]) != "git" {
+			continue
+		}
+		gitDir, k := "", 1
+		for k < len(words) && strings.HasPrefix(words[k], "-") {
+			if (words[k] == "-C" || words[k] == "-c") && k+1 < len(words) {
+				if words[k] == "-C" {
+					gitDir = words[k+1]
+				}
+				k++
+			}
+			k++
+		}
+		if k >= len(words) || words[k] != "reset" || !contains(words[k+1:], "--soft") {
+			continue
+		}
+		out = append(out, softReset{gitDir, words[k+1:]})
+	}
+	return out
+}
+
+type softReset struct {
+	gitDir string
+	args   []string
+}
+
+// target: the last argument naming one of the main branches (bare or origin/), or "".
+func (sr softReset) target(names map[string]bool) string {
+	t := ""
+	for _, a := range sr.args {
+		if names[strings.TrimPrefix(a, "origin/")] {
+			t = a
+		}
+	}
+	return t
+}
+
+// softResets: softResetArgs aimed at main or master, as -C folder and target.
+func softResets(cmd string) (out [][2]string) {
+	for _, sr := range softResetArgs(cmd) {
+		if t := sr.target(map[string]bool{"main": true, "master": true}); t != "" {
+			out = append(out, [2]string{sr.gitDir, t})
+		}
+	}
+	return out
+}
 
 // softResetDenial: why a `git reset --soft main` should not run here, or "".
 func softResetDenial(cmd, cwd string) string {
-	for _, m := range softResetRe.FindAllStringSubmatch(cmd, -1) {
-		f := strings.Fields(m[2])
-		if !contains(f, "--soft") {
-			continue
-		}
-		target := ""
-		for _, a := range f {
-			if a == "main" || a == "master" || a == "origin/main" || a == "origin/master" {
-				target = a
-			}
-		}
-		if target == "" {
-			continue
-		}
+	for _, sr := range softResetArgs(cmd) {
+		gitDir := sr.gitDir
 		dir := cwd
-		if c := strings.Fields(m[1]); len(c) == 2 {
-			dir = resolvePath(cwd, strings.Trim(c[1], `"'`))
+		if gitDir != "" {
+			dir = resolvePath(cwd, gitDir)
 		}
 		r := repoOf(dir)
 		if r == nil || !weftOn(r.common) {
 			continue
+		}
+		names := map[string]bool{"main": true, "master": true}
+		if b := findMain(r.common); b != "" {
+			names[b] = true // a repo whose main is trunk or develop
+		}
+		target := sr.target(names)
+		if target == "" || tip(r.common, target) == "" {
+			continue // (no such branch here: git will refuse the reset itself)
 		}
 		if _, err := gitIn(dir, []string{"merge-base", "--is-ancestor", target, "HEAD"}, nil); err == nil {
 			continue // already contains main: the reset can't undo anyone's work
@@ -483,7 +633,12 @@ func landNews(e *Obj, m string) (string, []string) {
 	}
 	summary := "landed " + sh(as) + " on " + m + " on top of " + sh(onto)
 	g := repo()
-	mine, base := headOf(g.gitDir, g.common).sha, str(e, "base") // (where my branch left main, from the leader)
+	// My work as I queued it: by now the folder may already be on main (a leader moves its own
+	// folder there before reporting), and main holds everyone's changes.
+	mine, base := str(e, "head"), str(e, "base") // (where my branch left main, from the leader)
+	if mine == "" {
+		mine = headOf(g.gitDir, g.common).sha
+	}
 	if base == "" {
 		return summary, nil
 	}
@@ -509,7 +664,7 @@ func landNews(e *Obj, m string) (string, []string) {
 	// Functions both sides changed since my last sync, and only then, which of their commits did it.
 	var files []string
 	for _, f := range lines(rs[1].out) {
-		if splittable.MatchString(f) {
+		if splittable().MatchString(f) {
 			files = append(files, f)
 		}
 	}
