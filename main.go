@@ -2556,6 +2556,60 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 			}
 			pre[2*i+1].out = strings.Join(fresh, "\n")
 		}
+		// A branch started from another branch in the batch has that one's commits too: they go
+		// on once, with the entry that owns them (picked again, they came out as empty duplicates
+		// or a conflict with themselves). own: entry i's own base and commits, given which earlier
+		// entries went on; if one didn't, its commits go on with this one, as before.
+		entries = append([]*Obj(nil), entries...)
+		for moved := true; moved; { // so stack each one after the branch it was started from
+			moved = false
+			for i := 0; i < len(entries) && !moved; i++ {
+				in := map[string]bool{}
+				for _, c := range lines(pre[2*i+1].out) {
+					in[c] = true
+				}
+				for j := i + 1; j < len(entries); j++ {
+					if h := str(entries[j], "head"); in[h] && h != str(entries[i], "head") {
+						e, b, c := entries[j], pre[2*j], pre[2*j+1]
+						copy(entries[i+1:j+1], entries[i:j])
+						copy(pre[2*i+2:2*j+2], pre[2*i:2*j])
+						entries[i], pre[2*i], pre[2*i+1] = e, b, c
+						moved = true
+						break
+					}
+				}
+			}
+		}
+		full := append([]res(nil), pre...)
+		own := func(i int, went func(j int) bool) (res, res) {
+			gone := map[string]bool{}
+			for j := 0; j < i; j++ {
+				if went(j) && full[2*j+1].ok {
+					gone[str(entries[j], "head")] = true
+					for _, c := range lines(full[2*j+1].out) {
+						gone[c] = true
+					}
+				}
+			}
+			base, kept := full[2*i], []string{}
+			if !full[2*i+1].ok || len(gone) == 0 {
+				return base, full[2*i+1]
+			}
+			for _, c := range lines(full[2*i+1].out) {
+				if !gone[c] {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) == 0 {
+				base = res{str(entries[i], "head"), true} // nothing of its own
+			} else if ps := parent[kept[0]]; len(ps) == 1 && gone[ps[0]] {
+				base = res{ps[0], true} // it starts where the other branch ends
+			}
+			return base, res{strings.Join(kept, "\n"), true}
+		}
+		for i := range entries {
+			pre[2*i], pre[2*i+1] = own(i, func(int) bool { return true })
+		}
 		if gd.on() {
 			pre = append(pre, first[1])
 		}
@@ -2588,6 +2642,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		// top of the entries before it, as one at a time would. From the first entry that needs
 		// anything else (a conflict, a problem, the guard), the rest go one at a time below.
 		from := 0
+		went := make([]bool, len(entries)) // which entries went on
 		var all []string
 		allOk := len(entries) > 1
 		for i := range entries {
@@ -2646,7 +2701,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 					}
 				}
 				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced, commits})
-				from = i + 1
+				from, went[i] = i+1, true
 			}
 			if from < len(entries) || (chained && saves[from] != start) {
 				Git("reset", "-q", "--hard", saves[from])
@@ -2655,6 +2710,8 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 		agentsSide()
 		for i := from; i < len(entries); i++ {
 			e := entries[i]
+			// (one before it may not have gone on)
+			pre[2*i], pre[2*i+1] = own(i, func(j int) bool { return went[j] })
 			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
 				if pre[k].ok {
 					return pre[k].out
@@ -2719,6 +2776,7 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 				}
 			}
 			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced, commits})
+			went[i] = true
 		}
 		return stacked{start, on}
 	}
