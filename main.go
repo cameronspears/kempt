@@ -2536,7 +2536,7 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
-	var hMu sync.Mutex // h changes after a squash, and onStop runs on the signal's goroutine
+	var hMu sync.Mutex       // h changes after a squash, and onStop runs on the signal's goroutine
 	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
 		hMu.Lock()
 		h := h
