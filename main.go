@@ -2600,15 +2600,14 @@ func land(args []string) {
 			fmt.Fprintln(os.Stderr, n)
 		}
 		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
-		e := qread(h.branch)
-		if e == nil { // a stop arriving as I report: the report has taken my entry, and may have landed
-			e = settling.Load()
-		}
-		if e != nil && int(num(e, "pid")) == os.Getpid() {
+		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
 			if str(e, "status") == "landed" {
 				as = str(e, "landedAs")
 			}
 			_ = os.Remove(qfile(h.branch))
+		}
+		if s, _ := settled.Load().(string); s != "" { // settle got there first and removed the entry
+			as = s
 		}
 		if as != "" {
 			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
@@ -3358,7 +3357,6 @@ func settle(e *Obj, m string, args []string) {
 	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
 		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
 	}
-	settling.Store(e)
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
@@ -3368,6 +3366,9 @@ func settle(e *Obj, m string, args []string) {
 	if n, ok := e.vals["next"].(string); ok && n != "" {
 		next = n
 		report.Set("next", n)
+	}
+	if str(e, "status") == "landed" { // a stop that arrives now must still say the work landed
+		settled.Store(str(e, "landedAs"))
 	}
 	_ = os.Remove(qfile(str(e, "branch")))
 	code := 1
