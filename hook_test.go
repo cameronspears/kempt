@@ -1,9 +1,38 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+// A file reached through a link is the file the link points to; one outside the worktree isn't
+// the worktree's at all.
+func TestRelIn(t *testing.T) {
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	top, out := filepath.Join(d, "repo-with-a-long-name"), filepath.Join(d, "o")
+	os.MkdirAll(filepath.Join(top, "src"), 0o755)
+	os.MkdirAll(filepath.Join(out, "deep", "er"), 0o755)
+	os.WriteFile(filepath.Join(top, "src", "a.ts"), nil, 0o644)
+	os.WriteFile(filepath.Join(out, "deep", "er", "b.ts"), nil, 0o644)
+	os.Symlink("src", filepath.Join(top, "inside"))
+	os.Symlink("src/a.ts", filepath.Join(top, "alink.ts"))
+	os.Symlink(filepath.Join(out, "deep", "er"), filepath.Join(top, "ext"))
+	os.Symlink(filepath.Join(out, "deep", "er", "b.ts"), filepath.Join(top, "outlink.ts"))
+	for f, want := range map[string]string{
+		"src/a.ts": "src/a.ts", "inside/a.ts": "src/a.ts", "alink.ts": "src/a.ts", "src/new.ts": "src/new.ts",
+		"ext/b.ts": "", "outlink.ts": "",
+	} {
+		got, in := relIn(top, filepath.Join(top, f))
+		if got != want || in != (want != "") {
+			t.Errorf("%s: got %q %v, want %q", f, got, in, want)
+		}
+	}
+	if _, in := relIn(top, filepath.Join(d, "repo-with-a-long-name-2", "x.ts")); in {
+		t.Errorf("a sibling folder with the same start is outside")
+	}
+}
 
 // The hook names every piece an edit touches: each of a MultiEdit's edits, and every place a
 // text that isn't unique sits (replace_all edits them all).

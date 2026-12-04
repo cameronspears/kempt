@@ -1604,6 +1604,20 @@ func piecesAt(sp []pieceSpan, text string, needles []string) ([]string, bool) {
 	return found, seen
 }
 
+// relIn: file's path in the worktree at top, links followed (an edit through a link changes the
+// file it points to; git keeps only the link's text), or false if it lies outside.
+func relIn(top, file string) (string, bool) {
+	dir := realPath(filepath.Dir(file)) // the same spelling of the path as top (/tmp vs /private/tmp)
+	full := filepath.Join(dir, filepath.Base(file))
+	if st, err := os.Lstat(full); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		full = realPath(full)
+	}
+	if !strings.HasPrefix(full, top+"/") {
+		return "", false
+	}
+	return full[len(top)+1:], true
+}
+
 func hook() {
 	defer func() { recover() }() // a broken hook must never block an edit
 	var input struct {
@@ -1652,12 +1666,10 @@ func hook() {
 		return // never get in the way
 	}
 	must(os.Chdir(r.top))
-	dir := realPath(filepath.Dir(file)) // the same spelling of the path as r.top (/tmp vs /private/tmp)
-	full := filepath.Join(dir, filepath.Base(file))
-	if len(full) <= len(r.top) {
-		return
+	rel, in := relIn(r.top, file)
+	if !in {
+		return // outside this worktree: not a file git has here
 	}
-	rel := full[len(r.top)+1:]
 	up := upstream(r.common)
 	cur, err := os.ReadFile(file)
 	var olds []string // the texts about to be edited: an Edit's, or every one of a MultiEdit's
