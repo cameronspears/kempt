@@ -2298,13 +2298,21 @@ func land(args []string) {
 	}
 	lockFile := filepath.Join(r.common, "weft-land.lock")
 	qsweep()
-	onStop = func() { // stopped politely: leave this folder, the queue and the lock as if I never ran
+	onStop = func() string { // stopped politely: leave this folder, the queue and the lock as if I never ran
 		if b, ok := busyRead(r.gitDir); ok && b.Pid == os.Getpid() && b.Doing == "land" {
 			backOnBranch(r.top, r.gitDir, b.Branch)
 		}
+		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
+			if str(e, "status") == "landed" {
+				as = str(e, "landedAs")
+			}
 			_ = os.Remove(qfile(h.branch))
 		}
+		if as != "" {
+			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
+		}
+		return ""
 	}
 	// Say I'm coming before the slower checks, so a leader landing right now waits for me
 	// instead of landing without me and running the checks twice.
