@@ -1002,19 +1002,48 @@ type mergeResult struct {
 	how      string
 }
 
-// JSON (package.json, tsconfig, settings): merge setting by setting.
+// JSON (package.json, tsconfig, settings): merge setting by setting. The result is written
+// out afresh, so only files that writing out afresh gives back byte for byte take this way
+// (numbers like 1.0, escapes, one-line or CRLF files, repeated keys go to the line merge).
 func mergeJson(base, ours, theirs string) *mergeResult {
+	texts := []string{ours, theirs}
 	if base == "" {
 		base = "{}"
+	} else {
+		texts = append(texts, base)
 	}
-	b, ok1 := parseJSON(base)
-	o, ok2 := parseJSON(ours)
-	t, ok3 := parseJSON(theirs)
-	if !ok1 || !ok2 || !ok3 {
-		return nil
+	indent := ""
+	for _, x := range texts {
+		if i := jsonIndent(x); indent == "" {
+			indent = i
+		} else if i != "" && i != indent {
+			return nil // re-indented: not this merge's job
+		}
+	}
+	if indent == "" {
+		indent = "  "
+	}
+	vals := []J{NewObj()} // (the base of two new files: {})
+	for _, x := range texts {
+		v, ok := parseJSON(x)
+		if !ok || stringify(v, indent)+trailingNewline(x) != x {
+			return nil
+		}
+		vals = append(vals, v)
+	}
+	o, t, b := vals[1], vals[2], vals[len(vals)-1]
+	if len(vals) == 3 {
+		b = vals[0]
 	}
 	conflict := false
 	same := func(x, y J) bool { return jsonOrUndef(x) == jsonOrUndef(y) }
+	keyed := func(o *Obj) []*piece {
+		var ps []*piece
+		for _, k := range o.Keys() {
+			ps = append(ps, &piece{key: k})
+		}
+		return ps
+	}
 	var m func(b, o, t J) J
 	m = func(b, o, t J) J {
 		if same(o, t) {
@@ -1033,16 +1062,15 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 			if !okB {
 				bb = NewObj()
 			}
-			res := NewObj()
-			seen := map[string]bool{}
-			var keys []string
-			for _, k := range append(oo.Keys(), to.Keys()...) {
-				if !seen[k] {
-					seen[k] = true
-					keys = append(keys, k)
-				}
+			// keys in the order of the side that moved some (both moving them differently is a
+			// conflict), each side's new keys after their neighbours
+			kb, ko, kt := keyed(bb), keyed(oo), keyed(to)
+			if !sameOrder(kb, ko) && !sameOrder(kb, kt) && !sameOrder(ko, kt) {
+				conflict = true
+				return o
 			}
-			for _, k := range keys {
+			res := NewObj()
+			for _, k := range order(kb, ko, kt) {
 				v := m(getU(bb, k), getU(oo, k), getU(to, k))
 				if _, u := v.(undef); !u {
 					res.Set(k, v)
@@ -1057,15 +1085,26 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 	if conflict {
 		return nil
 	}
-	indent := "  "
-	if g := match(jsre(`\n([ \t]+)"`), ours); g != nil {
-		indent = g[1]
-	}
-	nl := ""
-	if strings.HasSuffix(ours, "\n") {
-		nl = "\n"
+	nl := trailingNewline(ours)
+	if nl != trailingNewline(theirs) && nl == trailingNewline(base) {
+		nl = trailingNewline(theirs)
 	}
 	return &mergeResult{stringify(r, indent) + nl, false, "json"}
+}
+
+// jsonIndent: the indent of a JSON file's first indented line ("" if none is).
+func jsonIndent(t string) string {
+	if g := match(jsre(`\n([ \t]+)\S`), t); g != nil {
+		return g[1]
+	}
+	return ""
+}
+
+func trailingNewline(t string) string {
+	if strings.HasSuffix(t, "\n") {
+		return "\n"
+	}
+	return ""
 }
 
 type undef struct{} // a key one side doesn't have
