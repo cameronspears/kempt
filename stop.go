@@ -200,7 +200,8 @@ func backOnBranch(top, gitDir, branch string) bool {
 
 // recoverInterrupted: if weft was killed part-way through a landing or a sync in this folder, put
 // the folder back as it was before. Returns what to tell the agent (nothing if nothing to do).
-func recoverInterrupted(r *repoInfo) []string {
+func recoverInterrupted(r *repoInfo) (notes []string) {
+	defer func() { notes = append(notes, putBack(r.gitDir)...) }() // files a landing moved aside (see aside.go)
 	b, ok := busyRead(r.gitDir)
 	if !ok {
 		if _, there := read(busyFile(r.gitDir)); there {

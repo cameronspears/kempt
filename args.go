@@ -39,7 +39,9 @@ func checkArgs(cmd string, args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "--help" || a == "-h" || a == "help":
+		// A plain `help` asks for help only on its own: `weft rename help showHelp` renames a
+		// function called help, and `weft commit -m x help` commits a file called help.
+		case a == "--help" || a == "-h" || a == "help" && len(args) == 1:
 			return "help"
 		case contains(spec.values, a):
 			if i+1 >= len(args) {
