@@ -2130,6 +2130,30 @@ func lock(file, who string) (bool, *Obj) {
 	lockFd = fh
 	return true, nil
 }
+
+// landingHere: one `weft land` per folder at a time, held until weft exits. A second one here
+// took the first's queue entry for its own (a bare "not landed"), or found the folder off its
+// branch while the first was stacking in it. false, and the other's process id, if one runs.
+var hereFd *os.File
+
+func landingHere(gitDir string) (int, bool) {
+	f := filepath.Join(gitDir, "weft-land-here.lock")
+	fh, err := os.OpenFile(f, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return 0, true // can't tell: go on as before
+	}
+	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		fh.Close()
+		s, _ := read(f)
+		pid, _ := strconv.Atoi(strings.TrimSpace(s))
+		return pid, false
+	}
+	_ = fh.Truncate(0)
+	_, _ = fh.WriteAt([]byte(itoa(os.Getpid())), 0)
+	hereFd = fh
+	return 0, true
+}
+
 func unlockLanding() {
 	if lockFd != nil {
 		_ = lockFd.Truncate(0)
@@ -2151,8 +2175,20 @@ func qdir() string {
 	}
 	return qd
 }
+
+// qfile: one file per branch, and never one for two. Anything but lowercase letters, digits and
+// ._- is written as %XX, capitals too: feat/a and feat_a used to share a file (each '_'), and
+// Fix and fix do on a Mac's disk, so one agent got the other's result.
 func qfile(b string) string {
-	return filepath.Join(qdir(), regexp.MustCompile(`[^\w.-]`).ReplaceAllString(b, "_")+".json")
+	var s strings.Builder
+	for _, c := range []byte(b) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
+			s.WriteByte(c)
+		} else {
+			fmt.Fprintf(&s, "%%%02X", c)
+		}
+	}
+	return filepath.Join(qdir(), s.String()+".json")
 }
 func qparse(s string, ok bool) *Obj {
 	if !ok {
@@ -2165,7 +2201,12 @@ func qparse(s string, ok bool) *Obj {
 	o, _ := v.(*Obj)
 	return o
 }
-func qread(b string) *Obj { return qparse(read(qfile(b))) }
+func qread(b string) *Obj {
+	if e := qparse(read(qfile(b))); e != nil && str(e, "branch") == b { // (only ever my own entry)
+		return e
+	}
+	return nil
+}
 func qwrite(e *Obj) {
 	_ = os.MkdirAll(qdir(), 0o755)
 	f := qfile(e.vals["branch"].(string))
@@ -2233,6 +2274,13 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 func land(args []string) {
 	traceMark("land")
 	r := repo()
+	if pid, ok := landingHere(r.gitDir); !ok {
+		who := ""
+		if pid != 0 {
+			who = " (process " + itoa(pid) + ")"
+		}
+		die("weft land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run weft land again")
+	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -2837,6 +2885,9 @@ func leadBatch(batch []*Obj, m, myBranch string) {
 func settle(e *Obj, m string, args []string) {
 	traceMark("settle")
 	defer traceMark("settled")
+	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
+		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
+	}
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
 		steps = []J{}
@@ -2890,7 +2941,8 @@ func settle(e *Obj, m string, args []string) {
 			code = 0
 		}
 	} else {
-		summary = "not landed"
+		// (never a bare "not landed": a failed step below says why)
+		summary = "not landed: its turn never came (the entry says \"" + str(e, "status") + "\"). Your work is committed and safe on your branch; run weft land again"
 		for _, st := range steps {
 			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
 				why, more := stepWhy(o)

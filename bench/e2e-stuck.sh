@@ -88,7 +88,7 @@ wait $BPID; read code took < "$W/paused/B.code"
 want "B stops (exit 1) between 2 and 3 minutes, not after an hour" "[ $code = 1 ] && [ $took -ge 115 ] && [ $took -le 180 ]"
 want "B says the holder is paused, and its work is safe" "grep -q 'has paused that process' '$W/paused/B.out' && grep -q 'safe on your branch' '$W/paused/B.out'"
 want "B said so while it waited" "grep -q \"waiting for agent-A's landing, which is paused\" '$W/paused/B.out'"
-want "B left the queue; main never moved" "[ ! -e '$W/paused/m/.git/weft-queue/agent-B.json' ] && [ \$(git -C '$W/paused/m' rev-list --count main) = 1 ]"
+want "B left the queue; main never moved" "[ ! -e '$W/paused/m/.git/weft-queue/agent-%42.json' ] && [ \$(git -C '$W/paused/m' rev-list --count main) = 1 ]"
 sed 's/^/        /' "$W/paused/B.out" | tail -2
 
 exit $bad
