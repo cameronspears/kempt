@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -276,8 +277,8 @@ func (g *guard) load(common string) {
 }
 func (g *guard) on() bool { return len(g.bySha) > 0 }
 
-var revertRe = regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`)
-var replacesRe = regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`)
+var revertRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`) })
+var replacesRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`) })
 
 // check: for an entry stacked from `save` to `head` (its own commits as patches), the recent
 // landings by other branches it would mostly wipe out (refuse), and those it replaces on purpose
@@ -296,10 +297,10 @@ func (g *guard) check(branch, save, head string, mine []*patch) (refuse, replace
 				added[l] = true
 			}
 		}
-		for _, m := range revertRe.FindAllStringSubmatch(p.msg, -1) {
+		for _, m := range revertRe().FindAllStringSubmatch(p.msg, -1) {
 			names = append(names, m[1])
 		}
-		for _, m := range replacesRe.FindAllStringSubmatch(p.msg, -1) {
+		for _, m := range replacesRe().FindAllStringSubmatch(p.msg, -1) {
 			names = append(names, strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ' ' })...)
 		}
 	}
@@ -419,7 +420,7 @@ func fold(m, msg string) {
 // addReplaces: put a Weft-Replaces trailer on the last commit.
 func addReplaces(shas string) {
 	msg := Git("log", "-1", "--format=%B")
-	if replacesRe.MatchString(msg) {
+	if replacesRe().MatchString(msg) {
 		return
 	}
 	msg = strings.TrimRight(msg, "\n") + "\n\nWeft-Replaces: " + shas + "\n"
@@ -434,11 +435,13 @@ func flagValue(args []string, name string) string {
 }
 
 // ---------- the Bash hook: stop the squash that caused the accident ----------
-var softResetRe = regexp.MustCompile(`(?:^|[;&|(]\s*|\s)git((?:\s+-C\s+\S+)?)\s+reset\b([^;&|\n]*)`)
+var softResetRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[;&|(]\s*|\s)git((?:\s+-C\s+\S+)?)\s+reset\b([^;&|\n]*)`)
+})
 
 // softResetDenial: why a `git reset --soft main` should not run here, or "".
 func softResetDenial(cmd, cwd string) string {
-	for _, m := range softResetRe.FindAllStringSubmatch(cmd, -1) {
+	for _, m := range softResetRe().FindAllStringSubmatch(cmd, -1) {
 		f := strings.Fields(m[2])
 		if !contains(f, "--soft") {
 			continue
@@ -509,7 +512,7 @@ func landNews(e *Obj, m string) (string, []string) {
 	// Functions both sides changed since my last sync, and only then, which of their commits did it.
 	var files []string
 	for _, f := range lines(rs[1].out) {
-		if splittable.MatchString(f) {
+		if splittable().MatchString(f) {
 			files = append(files, f)
 		}
 	}

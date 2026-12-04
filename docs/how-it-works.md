@@ -42,7 +42,9 @@ weft is a compiled Go program and starts in a few milliseconds, which matters fo
 - starts the git calls it does need side by side, and fetches many file versions through one process;
 - remembers answers in `.git/weft-cache.json` until the file or branch they came from changes;
 - knows a file hasn't changed from its size and modification time, like git's own index, so the hook doesn't re-read every agent's copy on every edit;
-- fetches from the remote at most once every 30 seconds for all agents on the machine, since other agents' work lands on local main.
+- fetches from the remote at most once every 30 seconds for all agents on the machine, since other agents' work lands on local main;
+- stacks a landing batch on git objects alone (`git merge-tree`, the merge cherry-pick uses, writing the same commits), so the leader's folder moves once per batch instead of once per commit;
+- on Linux, lets waiting agents sleep until their place in the queue changes (inotify) instead of looking every few milliseconds, which leaves the CPU to the agent doing the landing.
 
 ## Commands
 

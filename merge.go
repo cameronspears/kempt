@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // Plain git line merge.
@@ -29,7 +30,9 @@ func lineMerge(ours, base, theirs string) (mergeText, error) {
 		p = append(p, f)
 	}
 	// labelled like weft's own conflicts (without labels git would print the temp files' paths)
+	done := traced("git merge-file")
 	out, err := exec.Command(gitBin(), append([]string{"merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs"}, p...)...).Output()
+	done()
 	if err != nil {
 		if e, ok := err.(*exec.ExitError); ok && e.ExitCode() > 0 && e.ExitCode() < 128 {
 			return mergeText{string(out), true}, nil
@@ -537,6 +540,13 @@ func cut(lines []string, span func(a, b int) string, depths []depthLine, from, t
 	return out
 }
 
+// codeSplits: splitCode(text, file) != nil, without cutting the pieces (it fails only on
+// brackets that don't balance).
+func codeSplits(text, file string) bool {
+	depths := lineDepths(text, jsre(`\.[jt]sx$`).MatchString(file), nil)
+	return !(depths[len(depths)-1].depth != 0 && strings.HasSuffix(text, "\n"))
+}
+
 func splitCode(text, file string) []*piece {
 	lines := splitLines(text)
 	off := make([]int, len(lines)+1) // where each line starts: a run of lines is a slice of text, no copy
@@ -590,15 +600,15 @@ func splitCode(text, file string) []*piece {
 			continue
 		}
 		memberKey := func(l string) (string, bool) {
-			m := match(jsre(memberNameRe), l)
+			m := jsre(memberNameRe).FindStringSubmatchIndex(l) // once: whether group 1 took part comes with it
 			if m == nil {
 				return "", false
 			}
 			pre := ""
-			if groupSet(jsre(memberNameRe), l, 1) {
-				pre = jsTrim(m[1]) + " "
+			if m[2] >= 0 {
+				pre = jsTrim(l[m[2]:m[3]]) + " "
 			}
-			return "m:" + pre + m[2], true
+			return "m:" + pre + l[m[4]:m[5]], true
 		}
 		var kids []*piece
 		for _, k := range cut(lines, span, depths, open+1, cl, 1, indentOf(first), memberKey) {
@@ -1117,7 +1127,7 @@ func keepBothAdds(ours, base, theirs, kind, file string) *mergeResult {
 	if r.conflict {
 		return nil
 	}
-	if (kind == "code" && splitCode(r.text, file) == nil) || (kind == "css" && splitCss(r.text) == nil) {
+	if (kind == "code" && !codeSplits(r.text, file)) || (kind == "css" && splitCss(r.text) == nil) {
 		return nil
 	}
 	return &mergeResult{r.text, false, how}
@@ -1191,7 +1201,7 @@ var (
 )
 
 var (
-	htmlTag  = regexp.MustCompile(`<!--[\s\S]*?-->|<(/?)([a-zA-Z][\w-]*)\b[^>]*?(/?)>`)
+	htmlTag  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`<!--[\s\S]*?-->|<(/?)([a-zA-Z][\w-]*)\b[^>]*?(/?)>`) })
 	htmlVoid = map[string]bool{"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true, "img": true, "input": true, "link": true, "meta": true, "source": true, "track": true, "wbr": true}
 )
 
@@ -1202,7 +1212,7 @@ func htmlBalanced(t string) bool {
 		return false // something half-written
 	}
 	var open []string
-	for _, m := range htmlTag.FindAllStringSubmatch(t, -1) {
+	for _, m := range htmlTag().FindAllStringSubmatch(t, -1) {
 		name := strings.ToLower(m[2])
 		switch {
 		case name == "" || m[3] == "/" || htmlVoid[name]: // comment, <x/>, <br>

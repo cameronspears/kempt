@@ -12,10 +12,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"runtime/metrics"
 	"strings"
 	"sync"
@@ -74,25 +76,40 @@ func catchStops() {
 // progress, and say so. (It watches weft's own heap, not the checks or git it starts.)
 const memoryLimit = 2 << 30
 
+// A timer that re-arms itself rather than a goroutine with a ticker: a command that ends within
+// 100 ms (most do) never starts it.
+//
+// Garbage collection waits too: most commands are done in a few milliseconds, and collecting a
+// 3 MB heap over and over (a merge of a 10,000-line file did it 11 times) only adds to that.
+// So collection starts off, held back only by a 128 MB limit, and turns on as usual the first
+// time the timer fires: a long-running command (a landing waiting for checks) collects normally.
 func memoryCeiling() {
-	go func() {
-		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-		for range time.Tick(100 * time.Millisecond) {
-			metrics.Read(s)
-			if s[0].Value.Kind() == metrics.KindUint64 && s[0].Value.Uint64() > memoryLimit {
-				fmt.Fprintln(os.Stderr, "weft stopped itself: it was using over 2 GB of memory, which is a bug in weft (it normally needs under 50 MB). Please report what you were doing.")
-				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-				return
-			}
+	debug.SetGCPercent(-1)
+	debug.SetMemoryLimit(128 << 20)
+	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	var look func()
+	look = func() {
+		if debug.SetGCPercent(100) < 0 { // first time round
+			debug.SetMemoryLimit(math.MaxInt64)
 		}
-	}()
+		metrics.Read(s)
+		if s[0].Value.Kind() == metrics.KindUint64 && s[0].Value.Uint64() > memoryLimit {
+			fmt.Fprintln(os.Stderr, "weft stopped itself: it was using over 2 GB of memory, which is a bug in weft (it normally needs under 50 MB). Please report what you were doing.")
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			return
+		}
+		time.AfterFunc(100*time.Millisecond, look)
+	}
+	time.AfterFunc(100*time.Millisecond, look)
 }
 
 // rawGit: git in dir with no gate, for undoing things while stopping or recovering.
 func rawGit(dir string, args ...string) (string, bool) {
 	cmd := exec.Command(gitBin(), args...)
 	cmd.Dir = dir
+	done := traced(append([]string{"git"}, args...)...)
 	o, err := cmd.Output()
+	done()
 	return strings.TrimSpace(string(o)), err == nil
 }
 
@@ -140,7 +157,9 @@ func gitLong(gitDir string, args, env []string) (string, error) {
 		busyWrite(gitDir, b)
 	}
 	inflight.Add(1)
+	done := traced(append([]string{"git"}, args...)...)
 	err := cmd.Wait()
+	done()
 	inflight.Add(-1)
 	gate()
 	if err != nil {
@@ -256,4 +275,33 @@ func checkEnded(cmd *exec.Cmd) {
 	checksMu.Lock()
 	delete(checkGroups, cmd.Process.Pid)
 	checksMu.Unlock()
+}
+
+// onMainHere: after leading a batch that landed my own work, this folder already holds main's
+// tip (detached). Rather than going back to my branch only to move it to main a moment later
+// (two rewrites of the folder), drop anything the checks left in tracked files, point my branch
+// at main and put the folder on it. Killed part-way, recovery finds what it always does: a
+// detached folder (it goes back on the branch, which is already at main) or one on its branch.
+func onMainHere(g *repoInfo, branch, m string) bool {
+	e := qread(branch)
+	h := headOf(g.gitDir, g.common)
+	if e == nil || str(e, "status") != "landed" || h.branch != "" || h.sha == "" || h.sha != tip(g.common, m) || h.sha != str(e, "main") {
+		return false
+	}
+	if exists(filepath.Join(g.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(g.gitDir, "sequencer")) {
+		return false
+	}
+	restoring.Lock()
+	defer restoring.Unlock()
+	if _, ok := rawGit(g.top, "reset", "-q", "--hard"); !ok {
+		return false
+	}
+	if _, ok := rawGit(g.top, "update-ref", "-m", "weft land: landed on "+m, "refs/heads/"+branch, h.sha, str(e, "head")); !ok {
+		return false
+	}
+	if _, ok := rawGit(g.top, "symbolic-ref", "-m", "weft land: back on "+branch, "HEAD", "refs/heads/"+branch); !ok {
+		return false
+	}
+	busyEnd(g.gitDir)
+	return true
 }

@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var codePats = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"}
@@ -336,7 +338,10 @@ func uses(lines []string, name string, call bool) bool {
 const defRe = `(?m)^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{`
 
 func touchesDefs(repo, a, b string) bool {
-	if v, ok := touched[repo+"\x00"+a+"\x00"+b]; ok {
+	touchedMu.Lock()
+	v, ok := touched[repo+"\x00"+a+"\x00"+b]
+	touchedMu.Unlock()
+	if ok {
 		return v
 	}
 	s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", a, b, "--"}, codePats...)...)
@@ -349,23 +354,60 @@ func touchesDefs(repo, a, b string) bool {
 // lines as removed: a superset of what git diff shows, and touchesDefs only decides whether to
 // look closer. With the diff algorithm git diff would use. If anything doesn't add up, it asks
 // pair by pair as before.
-var touched = map[string]bool{}
+var (
+	touched   = map[string]bool{}
+	touchedMu sync.Mutex
+	algMu     sync.Mutex
+	algOf     = map[string]string{} // diff.algorithm per repo, asked once
+)
 
+// The diff algorithm git diff would use here ("" for git's default).
+func diffAlgorithm(repo string) string {
+	algMu.Lock()
+	defer algMu.Unlock()
+	a, ok := algOf[repo]
+	if !ok {
+		s, _ := sgit(repo, "config", "diff.algorithm")
+		a = strings.TrimSpace(s)
+		algOf[repo] = a
+	}
+	return a
+}
+
+// touchesDefsAll splits the pairs among a few git processes side by side (a 24-pair batch on a
+// 10,000-line file is about 80 ms of diffing in one process).
 func touchesDefsAll(repo string, pairs [][2]string) {
 	if len(pairs) == 0 {
 		return
 	}
+	alg := diffAlgorithm(repo)
+	k := min(runtime.NumCPU(), (len(pairs)+3)/4) // a process costs about a millisecond: give each a few pairs
+	got := make([]bool, len(pairs))
+	each(k, func(c int) {
+		lo, hi := c*len(pairs)/k, (c+1)*len(pairs)/k
+		touchesChunk(repo, alg, pairs[lo:hi], got[lo:hi])
+	})
+	touchedMu.Lock()
+	for i, p := range pairs {
+		touched[repo+"\x00"+p[0]+"\x00"+p[1]] = got[i]
+	}
+	touchedMu.Unlock()
+}
+
+func touchesChunk(repo, alg string, pairs [][2]string, got []bool) {
 	var in strings.Builder
 	for _, p := range pairs {
 		in.WriteString(p[1] + " " + p[0] + "\n")
 	}
 	args := []string{"-C", repo, "diff-tree", "--stdin", "--always", "-p", "-U0", "--no-color"}
-	if alg, ok := sgit(repo, "config", "diff.algorithm"); ok && strings.TrimSpace(alg) != "" {
-		args = append(args, "--diff-algorithm="+strings.TrimSpace(alg))
+	if alg != "" {
+		args = append(args, "--diff-algorithm="+alg)
 	}
 	cmd := exec.Command(gitBin(), append(append(args, "--"), codePats...)...)
 	cmd.Stdin = strings.NewReader(in.String())
+	done := traced("git diff-tree --stdin", itoa(len(pairs)))
 	out, err := cmd.Output()
+	done()
 	var parts []string // each pair's diff, in order
 	if err == nil {
 		var cur *strings.Builder
@@ -381,7 +423,6 @@ func touchesDefsAll(repo string, pairs [][2]string) {
 			}
 		}
 	}
-	got := make([]bool, len(pairs))
 	if len(parts) == len(pairs) {
 		for i := range pairs {
 			got[i] = touchesIn(parts[i])
@@ -391,9 +432,6 @@ func touchesDefsAll(repo string, pairs [][2]string) {
 			s, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color", pairs[i][0], pairs[i][1], "--"}, codePats...)...)
 			got[i] = touchesIn(s)
 		})
-	}
-	for i, p := range pairs {
-		touched[repo+"\x00"+p[0]+"\x00"+p[1]] = got[i]
 	}
 }
 

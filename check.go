@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -76,12 +78,14 @@ func splitAnd(s string) []string {
 	return parts
 }
 
-var npmRunRe = jsre(`^(?:npm|pnpm|yarn) (?:run|run-script)(?: -s| --silent)? ([\w:.-]+)$|^npm (?:test|t)(?: -s| --silent)?$`)
+var npmRunRe = sync.OnceValue(func() *regexp.Regexp {
+	return jsre(`^(?:npm|pnpm|yarn) (?:run|run-script)(?: -s| --silent)? ([\w:.-]+)$|^npm (?:test|t)(?: -s| --silent)?$`)
+})
 
 // npmScript: the script `npm run x` runs, when running it directly does the same thing
 // (no pre/post scripts, package.json at the top of the repo).
 func npmScript(cmd string) (string, bool) {
-	m := match(npmRunRe, cmd)
+	m := match(npmRunRe(), cmd)
 	if m == nil {
 		return "", false
 	}

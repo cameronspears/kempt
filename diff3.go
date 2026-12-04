@@ -93,7 +93,7 @@ func diff(a, b []int) []hunk {
 
 // splitLines: lines that keep their '\n' (JavaScript's text.split(/(?<=\n)/)).
 func splitLines(t string) []string {
-	out := []string{}
+	out := make([]string, 0, strings.Count(t, "\n")+1)
 	s := 0
 	for {
 		e := strings.IndexByte(t[s:], '\n')
@@ -140,7 +140,58 @@ type mergeText struct {
 	conflict bool
 }
 
+// diff3: lines the three versions share at the start and at the end can't be part of any
+// change, so they are set aside before the lines are split and numbered (on a 10,000-line file
+// with two small edits, that was nearly all the work). The end set aside never reaches into
+// what either side shares with the base at the start, where diff's own trimming decides where
+// an ambiguous insertion goes: the answer is the same as diff3Full's on the whole texts.
 func diff3(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
+	head := lineStart(commonPrefix(commonPrefix(ours, base), theirs))
+	pairO, pairT := lineStart(commonPrefix(base, ours)), lineStart(commonPrefix(base, theirs))
+	tail := len(commonSuffix(commonSuffix(ours, base), theirs))
+	// the tail leaves each pair's shared start whole, in every text, and starts a line in all three
+	tail = min(tail, len(base)-max(pairO, pairT), len(ours)-pairO, len(theirs)-pairT)
+	startsLine := func(t string) bool { return tail == len(t) || t[len(t)-tail-1] == '\n' }
+	for tail > 0 && !(startsLine(base) && startsLine(ours) && startsLine(theirs)) {
+		tail--
+	}
+	if head == 0 && tail == 0 {
+		return diff3Full(ours, base, theirs, labels, resolve)
+	}
+	head = min(head, len(base)-tail, len(ours)-tail, len(theirs)-tail)
+	head = lineStart(base[:head])
+	m := diff3Full(ours[head:len(ours)-tail], base[head:len(base)-tail], theirs[head:len(theirs)-tail], labels, resolve)
+	return mergeText{base[:head] + m.text + base[len(base)-tail:], m.conflict}
+}
+
+// lineStart: s cut back to its last whole line.
+func lineStart(s string) int { return strings.LastIndexByte(s, '\n') + 1 }
+
+func commonPrefix(a, b string) string {
+	n := min(len(a), len(b))
+	i := 0
+	for i+8 <= n && a[i:i+8] == b[i:i+8] {
+		i += 8
+	}
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return a[:i]
+}
+
+func commonSuffix(a, b string) string {
+	n := min(len(a), len(b))
+	i := 0
+	for i+8 <= n && a[len(a)-i-8:len(a)-i] == b[len(b)-i-8:len(b)-i] {
+		i += 8
+	}
+	for i < n && a[len(a)-1-i] == b[len(b)-1-i] {
+		i++
+	}
+	return a[len(a)-i:]
+}
+
+func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn) mergeText {
 	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
 	d := &ider{map[string]int{}}
 	o, b, t := d.ids(O), d.ids(B), d.ids(T)
