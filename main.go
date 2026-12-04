@@ -2139,7 +2139,7 @@ func rename(args []string) {
 	must(os.Chdir(repo().top)) // (read from .git directly, as the other commands do)
 	var fs []srcFile
 	var paths []string
-	for _, p := range names(Git("ls-files", "-z", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts")) {
+	for _, p := range names(Git("ls-files", "-z", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts", "*.go", "*.py", "*.pyi", "*.rs")) {
 		if !generated(p) {
 			paths = append(paths, p)
 		}
@@ -2152,7 +2152,16 @@ func rename(args []string) {
 			fs = append(fs, srcFile{p, texts[i]})
 		}
 	}
-	plan := planRename(fs, from, to, opt("--in"), opt("--file"))
+	plan, found := planRenameLang(fs, from, to, opt("--in"), opt("--file"))
+	if !found {
+		var js []srcFile
+		for _, f := range fs {
+			if langOf(f.path) == nil {
+				js = append(js, f)
+			}
+		}
+		plan = planRename(js, from, to, opt("--in"), opt("--file"))
+	}
 	traceMark("planned")
 	if plan.refused != "" {
 		out(obj("ok", false, "refused", plan.refused))
@@ -2180,7 +2189,7 @@ func rename(args []string) {
 		if c, ok := TryGit("config", "weft.check"); ok && c != "" {
 			return c
 		}
-		return autoCheck()
+		return renameCheck()
 	}
 	if plan.needsCheck && checkCmd() == "" {
 		out(obj("ok", false, "refused", from+` has look-alikes, so weft needs a type check to sort them out, and this project has none set (git config weft.check "npx tsc --noEmit")`))
@@ -2262,10 +2271,17 @@ func rename(args []string) {
 	// Let the type checker point at what the text alone couldn't tell: an error naming the new
 	// name at a spot weft changed is undone; an error naming the old name is renamed. Then again.
 	errRe := regexp.MustCompile(`(?m)^([^\t\n\v\f\r (][^(\n]*)\((\d+),(\d+)\): error TS\d+: ([^\n\r]*)$`)
+	// Go's compiler, the same way: "x.go:12:7: v.new undefined (type T has no field or method new)"
+	goErrRe := regexp.MustCompile(`(?m)^(?:vet: )?([^\s:][^:\n]*\.go):(\d+):(\d+): ([^\n]*(?:undefined|has no field or method)[^\n]*)$`)
 	for round := 0; failed != "" && round < 4; round++ {
 		acted := 0
-		for _, m := range errRe.FindAllStringSubmatch(failed, -1) {
+		ms := errRe.FindAllStringSubmatch(failed, -1)
+		for _, m := range goErrRe.FindAllStringSubmatch(failed, -1) {
+			ms = append(ms, append(m, "go"))
+		}
+		for _, m := range ms {
 			file, ln, col, msg := m[1], atoiJS(m[2]), atoiJS(m[3]), m[4]
+			isGo := len(m) > 5
 			if !exists(file) {
 				continue
 			}
@@ -2278,10 +2294,15 @@ func rename(args []string) {
 			for _, l := range ls[:max(0, ln-1)] {
 				pos += len(l) + 1
 			}
-			pos += utf16Offset(ls[max(0, ln-1)], col-1)
+			if isGo {
+				pos += col - 1 // Go counts bytes
+			} else {
+				pos += utf16Offset(ls[max(0, ln-1)], col-1)
+			}
 			for _, nm := range [][2]string{{to, from}, {from, to}} {
 				name, otherN := nm[0], nm[1]
-				if pos < 0 || pos+len(name) > len(text) || text[pos:pos+len(name)] != name || wordAt(text, pos+len(name)) || !strings.Contains(msg, "'"+name+"'") {
+				named := strings.Contains(msg, "'"+name+"'") || isGo && hasWord(msg, name)
+				if pos < 0 || pos+len(name) > len(text) || text[pos:pos+len(name)] != name || wordAt(text, pos+len(name)) || !named {
 					continue
 				}
 				write(file, text[:pos]+otherN+text[pos+len(name):])
@@ -3446,6 +3467,21 @@ func stepWhy(o *Obj) (string, []string) {
 
 // autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
 // of the repo, not wherever weft was run from).
+// renameCheck: the check a rename runs when the project sets none: its own, or else the
+// compiler's type check (land doesn't use this: it never adds a check the project didn't ask for).
+func renameCheck() string {
+	if c := autoCheck(); c != "" {
+		return c
+	}
+	if _, ok := read(filepath.Join(repo().top, "go.mod")); ok {
+		return "go vet ./..." // type-checks every package, tests included
+	}
+	if _, ok := read(filepath.Join(repo().top, "Cargo.toml")); ok {
+		return "cargo check --quiet --all-targets"
+	}
+	return ""
+}
+
 func autoCheck() string {
 	s, ok := read(filepath.Join(repo().top, "package.json"))
 	if !ok {
