@@ -20,7 +20,7 @@ type namer struct {
 }
 
 func nm(re string, key func(m []string) string) namer { return namer{regexp.MustCompile(re), key} }
-func pre(p string) func(m []string) string  { return func(m []string) string { return p + m[1] } }
+func pre(p string) func(m []string) string            { return func(m []string) string { return p + m[1] } }
 
 // holder: a top-level piece whose body is cut into pieces of its own (a class's methods, a
 // struct's fields, an import block's imports), recognised by its first line of code.
