@@ -18,6 +18,6 @@ const debug = (what, input) => {
 export const merge = (path, base, ours, theirs) => debug('merge', { path, base: base ?? '', ours, theirs }); // { text, conflict, how }
 export const lineMerge = (ours, base, theirs) => debug('line-merge', { ours, base, theirs }); // git's own: { text, conflict }
 export const diff3 = (ours, base, theirs) => debug('diff3', { ours, base, theirs }); // weft's in-process line merge
-export const lineDepths = (text, jsx = false) => debug('depths', { text, jsx });
+export const lineDepths = (text, jsx = false, file = '') => debug('depths', { text, jsx, file });
 export const splitCode = (text, file = '') => debug('split', { text, file });
 export const breaksTogether = (repo, base, mine, main) => debug('breaks', { repo, base, mine, main });

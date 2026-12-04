@@ -49,7 +49,7 @@ func jsTail(s string, n int) string {
 	return string(utf16.Decode(u[len(u)-n:]))
 }
 
-var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.md", "*.json", "*.css", "*.scss", "*.html", "*.htm"}
+var files = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.go", "*.py", "*.pyi", "*.rs", "*.md", "*.json", "*.css", "*.scss", "*.html", "*.htm"}
 
 func repo() *repoInfo {
 	r := repoOf(".")
@@ -493,7 +493,7 @@ func mergeDriver(a []string) {
 }
 
 // ---------- which functions/sections did a change touch? ----------
-var splittable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(m?[jt]sx?|cjs|md|s?css|html?)$`) })
+var splittable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(m?[jt]sx?|cjs|go|pyi?|rs|md|s?css|html?)$`) })
 
 type named struct {
 	keys []string
@@ -689,21 +689,36 @@ func splitNamed(file, text string) *named {
 	return n
 }
 
-var (
-	shortA = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`^(m|var|function\*?|class|interface|type|enum|namespace|css):`)
-	})
-	shortB = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(\w+\.)(m|var):`) })
-	shortC = sync.OnceValue(func() *regexp.Regexp { return jsre(`^text:(.{0,40}).*`) })
-)
+// shortKinds: the kinds short drops from a key ("func:T.Get" is T.Get).
+var shortKinds = setOf(strings.Fields("m var function function* class interface type enum namespace css func def fn struct union trait impl mod macro overload"))
 
+// short: a piece's key as people read it: no kind, a member as Owner.name, a plain statement as
+// its first 40 characters in quotes. (String checks, not regexes: it runs for every piece.)
 func short(k string) string {
-	k = replaceFirstRe(shortA(), k, "")
-	if m := shortB().FindStringSubmatchIndex(k); m != nil {
-		k = k[:m[0]] + k[m[2]:m[3]] + k[m[1]:]
+	if i := strings.IndexByte(k, ':'); i > 0 && shortKinds[k[:i]] {
+		k = k[i+1:]
 	}
-	if m := shortC().FindStringSubmatchIndex(k); m != nil {
-		k = k[:m[0]] + `"` + k[m[2]:m[3]] + `…"` + k[m[1]:]
+	if i := strings.IndexByte(k, '.'); i > 0 && strings.TrimLeft(k[:i], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ ") == "" {
+		if r := k[i+1:]; strings.HasPrefix(r, "m:") {
+			k = k[:i+1] + r[2:]
+		} else if strings.HasPrefix(r, "var:") {
+			k = k[:i+1] + r[4:]
+		}
+	}
+	if strings.HasPrefix(k, "text:") {
+		line, rest := k[5:], ""
+		if e := strings.IndexFunc(line, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' }); e >= 0 {
+			line, rest = line[:e], line[e:]
+		}
+		n := 0
+		for i := range line {
+			if n == 40 {
+				line = line[:i]
+				break
+			}
+			n++
+		}
+		k = `"` + line + `…"` + rest
 	}
 	return k
 }
@@ -2139,7 +2154,7 @@ func rename(args []string) {
 	must(os.Chdir(repo().top)) // (read from .git directly, as the other commands do)
 	var fs []srcFile
 	var paths []string
-	for _, p := range names(Git("ls-files", "-z", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts")) {
+	for _, p := range names(Git("ls-files", "-z", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts", "*.go", "*.py", "*.pyi", "*.rs")) {
 		if !generated(p) {
 			paths = append(paths, p)
 		}
@@ -2152,7 +2167,16 @@ func rename(args []string) {
 			fs = append(fs, srcFile{p, texts[i]})
 		}
 	}
-	plan := planRename(fs, from, to, opt("--in"), opt("--file"))
+	plan, found := planRenameLang(fs, from, to, opt("--in"), opt("--file"))
+	if !found {
+		var js []srcFile
+		for _, f := range fs {
+			if langOf(f.path) == nil {
+				js = append(js, f)
+			}
+		}
+		plan = planRename(js, from, to, opt("--in"), opt("--file"))
+	}
 	traceMark("planned")
 	if plan.refused != "" {
 		out(obj("ok", false, "refused", plan.refused))
@@ -2180,7 +2204,7 @@ func rename(args []string) {
 		if c, ok := TryGit("config", "weft.check"); ok && c != "" {
 			return c
 		}
-		return autoCheck()
+		return renameCheck()
 	}
 	if plan.needsCheck && checkCmd() == "" {
 		out(obj("ok", false, "refused", from+` has look-alikes, so weft needs a type check to sort them out, and this project has none set (git config weft.check "npx tsc --noEmit")`))
@@ -2262,10 +2286,22 @@ func rename(args []string) {
 	// Let the type checker point at what the text alone couldn't tell: an error naming the new
 	// name at a spot weft changed is undone; an error naming the old name is renamed. Then again.
 	errRe := regexp.MustCompile(`(?m)^([^\t\n\v\f\r (][^(\n]*)\((\d+),(\d+)\): error TS\d+: ([^\n\r]*)$`)
+	// Go's compiler, the same way: "x.go:12:7: v.new undefined (type T has no field or method new)"
+	// and Rust's: "error[E0599]: no method named `new` found …\n  --> src/x.rs:12:7"
+	rustErrRe := regexp.MustCompile("(?m)^error\\[E\\d+\\]: ([^\\n]*)\\n\\s*--> ([^:\\n]+\\.rs):(\\d+):(\\d+)")
+	goErrRe := regexp.MustCompile(`(?m)^(?:vet: )?([^\s:][^:\n]*\.go):(\d+):(\d+): ([^\n]*(?:undefined|has no field or method)[^\n]*)$`)
 	for round := 0; failed != "" && round < 4; round++ {
 		acted := 0
-		for _, m := range errRe.FindAllStringSubmatch(failed, -1) {
+		ms := errRe.FindAllStringSubmatch(failed, -1)
+		for _, m := range goErrRe.FindAllStringSubmatch(failed, -1) {
+			ms = append(ms, append(m, "go"))
+		}
+		for _, m := range rustErrRe.FindAllStringSubmatch(failed, -1) { // file, line, column, message
+			ms = append(ms, []string{m[0], m[2], m[3], m[4], m[1], "rust"})
+		}
+		for _, m := range ms {
 			file, ln, col, msg := m[1], atoiJS(m[2]), atoiJS(m[3]), m[4]
+			isGo := len(m) > 5
 			if !exists(file) {
 				continue
 			}
@@ -2278,10 +2314,25 @@ func rename(args []string) {
 			for _, l := range ls[:max(0, ln-1)] {
 				pos += len(l) + 1
 			}
-			pos += utf16Offset(ls[max(0, ln-1)], col-1)
+			if isGo && m[5] == "rust" { // Rust counts characters
+				l := ls[max(0, ln-1)]
+				k := 0
+				for i := range l {
+					if k == col-1 {
+						pos += i
+						break
+					}
+					k++
+				}
+			} else if isGo {
+				pos += col - 1 // Go counts bytes
+			} else {
+				pos += utf16Offset(ls[max(0, ln-1)], col-1)
+			}
 			for _, nm := range [][2]string{{to, from}, {from, to}} {
 				name, otherN := nm[0], nm[1]
-				if pos < 0 || pos+len(name) > len(text) || text[pos:pos+len(name)] != name || wordAt(text, pos+len(name)) || !strings.Contains(msg, "'"+name+"'") {
+				named := strings.Contains(msg, "'"+name+"'") || isGo && hasWord(msg, name)
+				if pos < 0 || pos+len(name) > len(text) || text[pos:pos+len(name)] != name || wordAt(text, pos+len(name)) || !named {
 					continue
 				}
 				write(file, text[:pos]+otherN+text[pos+len(name):])
@@ -3446,6 +3497,21 @@ func stepWhy(o *Obj) (string, []string) {
 
 // autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
 // of the repo, not wherever weft was run from).
+// renameCheck: the check a rename runs when the project sets none: its own, or else the
+// compiler's type check (land doesn't use this: it never adds a check the project didn't ask for).
+func renameCheck() string {
+	if c := autoCheck(); c != "" {
+		return c
+	}
+	if _, ok := read(filepath.Join(repo().top, "go.mod")); ok {
+		return "go vet ./..." // type-checks every package, tests included
+	}
+	if _, ok := read(filepath.Join(repo().top, "Cargo.toml")); ok {
+		return "cargo check --quiet --all-targets"
+	}
+	return ""
+}
+
 func autoCheck() string {
 	s, ok := read(filepath.Join(repo().top, "package.json"))
 	if !ok {

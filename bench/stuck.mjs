@@ -14,7 +14,7 @@ const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const show = process.argv.includes('--show');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
-const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|md|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
+const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|cjs|go|pyi?|rs|md|s?css|html?)$`); // KIND='\.(html?)$' scores one kind
 const L = t => t.split(/(?<=\n)/);
 const splice = (lines, at, del, add) => { const o = [...lines]; o.splice(at, del, ...add); return o.join(''); };
 const blank = () => ({ cases: 0, ...Object.fromEntries(TOOLS.map(t => [t, { stuck: 0, right: 0, wrong: 0 }])) });
@@ -28,10 +28,10 @@ function cutPoint(lines, file) {
     const cuts = []; for (let k = 1; k < lines.length; k++) if (depth(lines.slice(0, k).join('')) === 0 && depth(lines.slice(k).join('')) === 0) cuts.push(k);
     return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
   }
-  const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file)), ind = l => l.length - l.trimStart().length;
+  const d = lineDepths(lines.join(''), /\.[jt]sx$/.test(file), file), ind = l => l.length - l.trimStart().length;
   const base = ind(lines[0]), cuts = [];
   for (let k = 1; k < lines.length; k++)
-    if (d[k].depth === 0 && !d[k].inside && lines[k].trim() && ind(lines[k]) === base && !/^\s*([)\]}.,?:]|\/\/|\*|\/\*)/.test(lines[k])) cuts.push(k);
+    if (d[k].depth === 0 && !d[k].inside && lines[k].trim() && ind(lines[k]) === base && !/^\s*([)\]}.,?:]|\/\/|\*|\/\*)/.test(lines[k]) && !(/\.pyi?$/.test(file) && /^\s*(else|elif|except|finally|#)\b|^\s*#/.test(lines[k]))) cuts.push(k); // (Python's else: is its } else {)
   return cuts.length ? cuts[Math.floor(cuts.length / 2)] : -1;
 }
 

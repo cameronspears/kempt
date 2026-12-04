@@ -34,9 +34,13 @@ func debugCmd(args []string) {
 	case "diff3": // { base, ours, theirs } -> { text, conflict }
 		r := diff3(in.Ours, in.Base, in.Theirs, defaultLabels, nil)
 		res = obj("text", r.text, "conflict", r.conflict)
-	case "depths": // { text, jsx } -> [{ depth, inside }] per line
+	case "depths": // { text, jsx, file } -> [{ depth, inside }] per line (file: read as its language)
 		var a []J
-		for _, d := range lineDepths(in.Text, in.Jsx, nil) {
+		ds := lineDepths
+		if lg := langOf(in.File); lg != nil {
+			ds = func(t string, _ bool, _ func(a, b int, s bool)) []depthLine { return lg.depths(t) }
+		}
+		for _, d := range ds(in.Text, in.Jsx, nil) {
 			a = append(a, obj("depth", d.depth, "inside", d.inside))
 		}
 		res = a

@@ -10,9 +10,10 @@ import { WEFT } from './weft.mjs';
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8' }).trim();
 let seed = +seed0; const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
 const names = new Set();
-for (const f of git('ls-files', '*.ts', '*.tsx', '*.js', '*.mjs').split('\n').filter(Boolean)) {
+const PATS = (process.env.PATS || '*.ts *.tsx *.js *.mjs').split(' '); // PATS='*.go' for a Go project
+for (const f of git('ls-files', ...PATS).split('\n').filter(Boolean)) {
   const ps = splitCode(readFileSync(`${repo}/${f}`, 'utf8'), f); if (!ps) continue;
-  for (const p of ps) for (const k of [p, ...(p.kids || [])]) { const m = k.key.match(/^(?:function|m|var|class|type|interface):([A-Za-z_$][\w$]{3,})$/); if (m && m[1] !== 'constructor') names.add(m[1]); }
+  for (const p of ps) for (const k of [p, ...(p.kids || [])]) { const m = k.key.match(/^(?:function|m|var|class|type|interface|func|def|fn|struct|enum|trait):(?:\w+\.)?([A-Za-z_$][\w$]{3,})$/); if (m && m[1] !== 'constructor') names.add(m[1]); }
 }
 const pool = [...names], pick = [];
 while (pick.length < Math.min(+N, pool.length)) { const x = pool.splice(rnd(pool.length), 1)[0]; pick.push(x); }

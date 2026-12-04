@@ -14,7 +14,7 @@ import (
 	"sync"
 )
 
-var codePats = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"}
+var codePats = []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.go", "*.py", "*.pyi", "*.rs"}
 
 // sgit: git -C repo ...; its raw output, "" for exit code 1 (grep found nothing), ok=false otherwise.
 func sgit(repo string, args ...string) (string, bool) {
@@ -67,7 +67,10 @@ func defined(text string, ok bool, file string) *omap[def] {
 	if pieces == nil {
 		return out
 	}
-	keyRe := jsre(`^(?:function\*?|class|var|type|interface|enum|m):(?:get |set )?([\w$#]+)`)
+	keyRe, lg := jsre(`^(?:function\*?|class|var|type|interface|enum|m):(?:get |set )?([\w$#]+)`), langOf(file)
+	if lg != nil {
+		keyRe = lg.defName
+	}
 	skipRe, sigRe, sp := jsre(`^\s*(\/\/|\*|\/\*|@)`), jsre(`\(([^)]*)\)`), jsre(`\s+`)
 	add := func(p *piece) {
 		m := match(keyRe, p.key)
@@ -86,6 +89,11 @@ func defined(text string, ok bool, file string) *omap[def] {
 			}
 		}
 		d := def{body: body}
+		if lg != nil { // the parameters are the brackets after the name (a Go method's receiver comes first)
+			if i := wordIndexes(code, m[1]); len(i) > 0 {
+				code = code[i[0]:]
+			}
+		}
 		if g := match(sigRe, code); g != nil {
 			d.sig, d.hasSig = jsTrim(sp.ReplaceAllString(g[1], " ")), true
 		}
@@ -105,7 +113,7 @@ func changedFiles(repo, a, b string) []string {
 	var out []string
 	re := jsre(codeFile)
 	for _, f := range strings.Split(s, "\n") {
-		if re.MatchString(f) {
+		if re.MatchString(f) || langOf(f) != nil {
 			out = append(out, f)
 		}
 	}
@@ -291,8 +299,9 @@ func shapeChanges(repo, from, to string) shape {
 	for _, name := range append([]string{}, s.resig.keys...) {
 		n := strings.Replace(name, "$", "[$]", 1)
 		const sp = "[[:space:]]"
-		pat := "(function[*]?|class|const|let|var)" + sp + "+" + n + "([^A-Za-z0-9_$]|$)|^" + sp + "+((async|static|get|set)" + sp + "+)*" + n + sp + "*[(<]"
-		defs, _ := sgit(repo, "grep", "-c", "-E", pat, to, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs")
+		pat := "(function[*]?|class|const|let|var)" + sp + "+" + n + "([^A-Za-z0-9_$]|$)|^" + sp + "+((async|static|get|set)" + sp + "+)*" + n + sp + "*[(<]" +
+			"|^func" + sp + "*(\\([^)]*\\))?" + sp + "*" + n + sp + "*[([]|(def|fn)" + sp + "+" + n + sp + "*[(<[]"
+		defs, _ := sgit(repo, "grep", "-c", "-E", pat, to, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.go", "*.py", "*.pyi", "*.rs")
 		count := 0
 		for _, l := range strings.Split(defs, "\n") {
 			parts := strings.Split(l, ":")
@@ -335,7 +344,9 @@ func uses(lines []string, name string, call bool) bool {
 	return false
 }
 
-const defRe = `(?m)^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{`
+const defRe = `(?m)^-\s*(export\s+)?(default\s+)?(async\s+)?(function|class|const|let|var|type|interface|enum)\b|^-\s+(static\s+|async\s+|get\s+|set\s+|private\s+|public\s+|protected\s+)*[\w$#]+\s*\(.*\)\s*(:[^=]*)?\{` +
+	`|^-\s*(func|def|async\s+def)\s|^-\s*(pub(\([^)]*\))?\s+)?(const\s+|async\s+|unsafe\s+)*(fn|struct|enum|trait|static|mod)\s` + // Go, Python, Rust
+	`|^-\t[A-Z]\w*\s` // a Go struct field or interface method others can use
 
 func touchesDefs(repo, a, b string) bool {
 	touchedMu.Lock()

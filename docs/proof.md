@@ -13,6 +13,7 @@ Every measurement behind weft's claims, how it was made, and how to repeat it.
 - [Merges, scored against the right answer](#merges-scored-against-the-right-answer)
 - [Safe renames](#safe-renames)
 - ["Passes alone, breaks together", on real branches](#passes-alone-breaks-together-on-real-branches)
+- [Go, Python and Rust](#go-python-and-rust)
 - [Against Mergiraf and Weave](#against-mergiraf-and-weave)
 - [The safety net, on every push](#the-safety-net-on-every-push)
 - [Repeat it yourself](#repeat-it-yourself)
@@ -158,6 +159,23 @@ Run on every recent unmerged agent branch in seven real repos, the breaks-togeth
 
 The benchmarks also found weft's own bugs, all fixed and re-measured before the numbers above: statements reordered in a script, duplicated functions when both sides renamed one, blank lines lost, a rename next to another agent's new method, two renames on one line, a false "main deleted this" when main had only renamed it, `sync` catching up with a stale remote main, and two git calls started at once both looking up where git lives. That's why git runs first and why every automatic step is checked.
 
+## Go, Python and Rust
+
+The same tests as TypeScript, on real projects in each language: real commits split between two agents and scored against the real commit, and random renames checked by the compiler (Go, Rust) or by the project's own tests plus a scan for undefined names (Python, which has no compiler). Go includes weft's own history. <!--n:languages.stamp-->measured 4 December 2026 · weft 9a3a3b7<!--/n-->. ([`bench/languages.mjs`](../bench/languages.mjs))
+
+<!--b:table:languages-->
+| Language | Cases | Same spot (git → weft) | Neighbouring lines (git → weft) | Same lines, should stop | Silently wrong | Renames kept, checks pass |
+|---|---:|---|---|---|---:|---|
+| TypeScript | 19,903 | 1.2% → **97.7%** | 0.0% → **99.3%** | always stops | 1 | 218 of 220, 0 broken |
+| Go (7 projects) | 5,531 | 0.5% → **96.3%** | 0.0% → **98.9%** | always stops | 0 | 158 of 160, 0 broken |
+| Python (4 projects) | 3,535 | 2.7% → **96.4%** | 0.0% → **99.1%** | always stops | 0 | 19 of 20, 0 broken |
+| Rust (4 projects) | 1,981 | 11.8% → **95.8%** | 0.0% → **99.6%** | always stops | 0 | 19 of 20, 0 broken |
+<!--/b-->
+
+Projects: <!--n:languages.repos-->Go: weft, cobra, bubbletea, fzf, client_golang, viper, hugo; Python: requests, click, flask, httpx; Rust: fd, ripgrep, bat, axum<!--/n-->. Each language has a small profile ([`lang.go`](../lang.go)) that says what its functions, methods, types and imports look like; the merge, the clash warning, the rename and the breaks-together check are shared. [`bench/e2e-lang.sh`](../bench/e2e-lang.sh) runs the whole loop in each language on every push: six agents rename a function, call the old name, add functions and imports at the same spot, and land at once; every task lands, the rename is carried over, and main passes its check (plain git conflicts on both same-spot pairs).
+
+Python renames are the most careful: with no compiler, a method is renamed only when every `.name` in the project goes through `self`, `cls` or its own class, and a top-level name only in files that import it. Where weft can't tell, it refuses and says why.
+
 ## Against Mergiraf and Weave
 
 [Mergiraf](https://mergiraf.org) (syntax-aware merging for 30 programming languages and 11 file formats) and [Weave](https://github.com/Ataraxy-Labs/weave) (entity-level merging for agents, with its own `weave land`) also tackle merging for parallel agents. Rather than compare feature lists, we ran both through the same tests as weft, each used the way its own documentation says. Versions tested: Mergiraf 0.20.0 and Weave 0.7.1, the current releases on 1 December 2026.
@@ -220,13 +238,13 @@ The same right-answer benchmark, with each tool run exactly as git runs a merge 
 
 | | Merge that understands code | Warns before a clash | Catches "breaks together" | Safe rename | Landing |
 |---|---|---|---|---|---|
-| **weft** | ✓ JS/TS/JSX, CSS, Markdown, JSON, HTML; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
+| **weft** | ✓ JS/TS/JSX, Go, Python, Rust, CSS, Markdown, JSON, HTML; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
 | [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ 38 languages; replaces git's merge | advisory claims (experimental, off by default) | per-file gate (lost changes, duplicates, syntax), `weave check` for names left dangling in other files, + your verify command | – | ✓ one at a time, retries, publishes to a remote (a queue is experimental) |
 | [Mergiraf](https://mergiraf.org) | ✓ 30 languages + 11 file formats | – | – | – | – |
 | Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per pull request |
 | Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – (each agent gets a copy; merging is plain git) |
 
-If you only need better merging across many languages, Mergiraf and Weave cover far more of them. weft is for the whole loop when many agents share one JavaScript or TypeScript repo, and that's where these measurements come from.
+If you only need better merging across many languages, Mergiraf and Weave cover far more of them. weft is for the whole loop when many agents share one repo in JavaScript, TypeScript, Go, Python or Rust.
 
 ## The safety net, on every push
 
@@ -252,6 +270,8 @@ node bench/speed.mjs ~/code/your-ts-repo 24                # how fast each comma
 node bench/split.mjs ~/code/repo 300                       # two agents, exact right answers
 node bench/stuck.mjs ~/code/repo 300                       # where git gets stuck, and true clashes
 node bench/renames.mjs ~/copy-of-repo 60                   # random renames on a copy with weft.check set
+node bench/languages.mjs /tmp/langs                        # Go, Python and Rust: merges and renames on pinned repos
+bench/e2e-lang.sh /tmp/w-lang                              # the whole loop in Go, Python and Rust
 node bench/charts.mjs                                      # rewrite the charts and every number in the docs
 node bench/charts.mjs --check                              # are the docs in step with bench/results/?
 ```

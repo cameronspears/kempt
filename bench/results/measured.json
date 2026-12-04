@@ -55,5 +55,16 @@
   ],
   "rerun": "bench/checks.sh ~/Projects/ground-rules 12 175",
   "note": "before: weft b254067"
+ },
+ "languages.json": {
+  "weft": "9a3a3b7",
+  "date": "2026-12-04",
+  "code": [
+   "lang.go",
+   "langrename.go",
+   "merge.go",
+   "diff3.go"
+  ],
+  "rerun": "node bench/languages.mjs <dir for the clones>"
  }
 }
