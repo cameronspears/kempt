@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,26 @@ func catchStops() {
 		}
 		fmt.Fprintln(os.Stderr, "weft: stopped before it finished; what was in progress is undone. Your commits are safe on your branch.")
 		os.Exit(128 + int(sig.(syscall.Signal)))
+	}()
+}
+
+// memoryCeiling: weft normally uses 10 to 20 MB (measured on a 300-file TypeScript project). If its
+// own memory ever passes 2 GB that is a bug in weft, and on a 16 GB laptop shared by many agents
+// a runaway freezes everyone: stop the same way a polite stop does, undoing what was in
+// progress, and say so. (It watches weft's own heap, not the checks or git it starts.)
+const memoryLimit = 2 << 30
+
+func memoryCeiling() {
+	go func() {
+		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		for range time.Tick(100 * time.Millisecond) {
+			metrics.Read(s)
+			if s[0].Value.Kind() == metrics.KindUint64 && s[0].Value.Uint64() > memoryLimit {
+				fmt.Fprintln(os.Stderr, "weft stopped itself: it was using over 2 GB of memory, which is a bug in weft (it normally needs under 50 MB). Please report what you were doing.")
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				return
+			}
+		}
 	}()
 }
 

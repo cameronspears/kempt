@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"time"
 )
 
 func debugCmd(args []string) {
@@ -61,6 +62,12 @@ func debugCmd(args []string) {
 			a = append(a, p.json())
 		}
 		res = a
+	case "hog": // {} -> never answers: takes memory until weft's own ceiling stops it (for the safety net)
+		var keep [][]byte
+		for {
+			keep = append(keep, make([]byte, 64<<20)) // counted at once, never touched: no real memory is used
+			time.Sleep(5 * time.Millisecond)
+		}
 	default:
 		die("usage: weft debug merge|line-merge|diff3|depths|split|breaks < input.json")
 	}

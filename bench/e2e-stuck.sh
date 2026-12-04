@@ -6,6 +6,7 @@
 #  2. A main with rewritten history: land died with no message (latent).
 #  3. A push the remote rejects because both mains moved: "fix that" with no way to (expria).
 #  4. The landing queue held by a paused process: everyone behind it waited in silence (headroom).
+# Also: a weft that runs away with memory must stop itself before it can freeze the machine.
 # Exits 1 if any outcome is wrong. Takes about 2.5 minutes (case 4 waits out weft's real limit).
 # Usage: bench/e2e-stuck.sh <workdir> [weft binary]
 set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/weft}
@@ -64,6 +65,10 @@ repo slow; git config weft.check "sleep 9"; agent slow A; agent slow B
 cd "$W/slow/B"; weft land > ../B.out 2>&1; code=$?; wait $!
 want "B lands once A's checks finish" "[ $code = 0 ] && git log --format=%s main | grep -q \"B's work\" && git log --format=%s main | grep -q \"A's work\""
 want "B was told who it waited for" "grep -q \"waiting for agent-A's landing to finish\" ../B.out"
+
+echo "-- a weft that runs away with memory stops itself"
+echo '{}' | cap 60 "$CLI" debug hog > "$W/hog.out" 2> "$W/hog.err"; code=$?
+want "it stops itself (exit 143) and says why" "[ $code = 143 ] && grep -q 'over 2 GB of memory' '$W/hog.err'"
 
 echo "-- 4. the queue is held by a paused process"
 wait $BPID; read code took < "$W/paused/B.code"

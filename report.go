@@ -33,6 +33,31 @@ func logLand(common string, t landTry) {
 	}
 }
 
+// keepMerge: every merge weft did more than pass through (finished, or handed back), with the
+// three versions it was given, in <git dir>/weft-merges. The diary says a merge happened; this
+// lets it be looked at and run again: is the answer right, and does a newer weft still give it
+// (node bench/replay.mjs)? Nothing leaves the machine. The newest 300 are kept; huge files aren't.
+func keepMerge(common, file, base, ours, theirs string, r mergeResult) {
+	if len(base)+len(ours)+len(theirs) > 1500000 {
+		return
+	}
+	dir := filepath.Join(common, "weft-merges")
+	if os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	j, _ := json.Marshal(map[string]any{"at": time.Now().UTC().Format(time.RFC3339), "file": file, "how": r.how, "conflict": r.conflict,
+		"base": base, "ours": ours, "theirs": theirs, "result": r.text})
+	name := fmt.Sprintf("%013d-%d.json", time.Now().UnixMilli(), os.Getpid())
+	if os.WriteFile(filepath.Join(dir, name), j, 0o644) != nil {
+		return
+	}
+	if ents, err := os.ReadDir(dir); err == nil && len(ents) > 300 { // names sort oldest first
+		for _, e := range ents[:len(ents)-300] {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 type mergeRec struct {
 	At       string `json:"at"`
 	File     string `json:"file"`

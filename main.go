@@ -382,9 +382,13 @@ func mergeDriver(a []string) {
 		c, err := strconv.Atoi(a[4])
 		gitStuck = err == nil && c > 0 && c < 128
 	}
-	r, err := mergeAfter(a[3], rd(a[0]), rd(a[1]), rd(a[2]), gitStuck)
+	base, ours, theirs := rd(a[0]), rd(a[1]), rd(a[2])
+	r, err := mergeAfter(a[3], base, ours, theirs, gitStuck)
 	must(err)
 	must(os.WriteFile(a[1], []byte(r.text), 0o644))
+	if g := repoOf("."); g != nil && r.how != "line" {
+		keepMerge(g.common, a[3], base, ours, theirs, r)
+	}
 	// diary: every merge git couldn't do alone, so anything odd can be traced later (weft report)
 	if g := repoOf("."); g != nil {
 		line := stringify(obj("at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "file", a[3], "how", r.how, "conflict", r.conflict, "branch", headOf(g.gitDir, g.common).branch), "")
@@ -2873,6 +2877,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGQUIT)
 	go func() { <-quit; os.Exit(131) }()
 	catchStops()
+	memoryCeiling()
 	code := 0
 	func() {
 		defer func() {
