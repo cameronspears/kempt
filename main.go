@@ -183,7 +183,9 @@ func setup() {
 		}
 		must(os.WriteFile(attr, []byte(have+sep+add), 0o644))
 	}
-	Git("config", "rerere.enabled", "true") // a conflict solved once stays solved
+	if _, set := TryGit("config", "rerere.enabled"); !set { // a conflict solved once stays solved (unless you said no)
+		Git("config", "rerere.enabled", "true")
+	}
 	out("ready: git merge, rebase, pull and cherry-pick now merge by function for " + strings.Join(files, " ") + " (all worktrees of this repo)")
 }
 func must(err error) {
@@ -254,8 +256,11 @@ func dropWeftHooks(pre []J) []J {
 		if isObj {
 			if hs, ok := o.vals["hooks"].([]J); ok {
 				var left []J
+				had := false
 				for _, h := range hs {
-					if !isWeftHook(h) {
+					if isWeftHook(h) {
+						had = true
+					} else {
 						left = append(left, h)
 					}
 				}
@@ -263,7 +268,7 @@ func dropWeftHooks(pre []J) []J {
 					left = []J{}
 				}
 				o.Set("hooks", left)
-				if len(left) == 0 {
+				if len(left) == 0 && had { // (a group that was empty before isn't weft's to remove)
 					continue
 				}
 			}
@@ -352,7 +357,9 @@ func install(args []string) {
 	// 1. git: every repo merges through weft
 	Git("config", "--global", "merge.weft.name", "code-aware merge for parallel agents")
 	Git("config", "--global", "merge.weft.driver", driverCmd(bin))
-	Git("config", "--global", "rerere.enabled", "true")
+	if _, set := TryGit("config", "--global", "rerere.enabled"); !set { // a "false" of the user's own stays
+		Git("config", "--global", "rerere.enabled", "true")
+	}
 	f := globalAttr()
 	_ = os.MkdirAll(filepath.Dir(f), 0o755)
 	lines := []string{mark}
