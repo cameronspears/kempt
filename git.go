@@ -475,8 +475,16 @@ func refSha(common, ref string) string {
 		s, _ := TryGit("--git-dir", common, "rev-parse", "-q", "--verify", ref)
 		return s
 	}
-	if s, ok := read(filepath.Join(common, ref)); ok && strings.TrimSpace(s) != "" {
-		return strings.TrimSpace(s)
+	for hops := 0; hops < 5; hops++ {
+		s, ok := read(filepath.Join(common, ref))
+		s = strings.TrimSpace(s)
+		if !ok || s == "" {
+			break
+		}
+		if !strings.HasPrefix(s, "ref: ") {
+			return s
+		}
+		ref = s[5:] // a branch that points at another (refs/heads/master -> main): follow it
 	}
 	return packedRef(common, ref)
 }
@@ -505,8 +513,13 @@ func worktrees(common string) []wtree {
 	ents, _ := os.ReadDir(filepath.Join(common, "worktrees"))
 	for _, e := range ents {
 		gd := filepath.Join(common, "worktrees", e.Name())
-		if dot, ok := read(filepath.Join(gd, "gitdir")); ok && exists(strings.TrimSpace(dot)) {
-			out = append(out, wtree{realPath(filepath.Dir(strings.TrimSpace(dot))), gd})
+		dot, ok := read(filepath.Join(gd, "gitdir"))
+		dot = strings.TrimSpace(dot)
+		if ok && dot != "" && !filepath.IsAbs(dot) {
+			dot = filepath.Join(gd, dot) // worktree.useRelativePaths (git 2.48): relative to this folder
+		}
+		if ok && dot != "" && exists(dot) {
+			out = append(out, wtree{realPath(filepath.Dir(dot)), gd})
 		}
 	}
 	return out

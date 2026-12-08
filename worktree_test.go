@@ -64,3 +64,33 @@ func TestTheirWorkSparse(t *testing.T) {
 		t.Fatalf("want app/b.ts deleted, got %+v", others)
 	}
 }
+
+// TestRefsAndWorktreesReadDirectly: a branch that points at another (refs/heads/master -> main)
+// reads as its commit, not as "ref: refs/heads/main"; a worktree whose gitdir file is relative
+// (git 2.48's worktree.useRelativePaths) is still listed.
+func TestRefsAndWorktreesReadDirectly(t *testing.T) {
+	dir, git, write := testRepo(t)
+	write("a", "a\n")
+	git("add", "-A")
+	git("commit", "-qm", "a")
+	git("symbolic-ref", "refs/heads/master", "refs/heads/main")
+	r := repoOf(dir)
+	if got, want := tip(r.common, "master"), git("rev-parse", "HEAD"); got != want {
+		t.Errorf("tip(master) = %q, want %q", got, want)
+	}
+	wt := dir + "-wt"
+	git("worktree", "add", "-q", wt, "-b", "feat")
+	t.Cleanup(func() { os.RemoveAll(wt) })
+	gd := filepath.Join(dir, ".git", "worktrees", filepath.Base(wt))
+	rel, _ := filepath.Rel(gd, filepath.Join(wt, ".git"))
+	if err := os.WriteFile(filepath.Join(gd, "gitdir"), []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range worktrees(r.common) {
+		found = found || w.gitDir == gd
+	}
+	if !found {
+		t.Errorf("the worktree with a relative gitdir is missing: %+v", worktrees(r.common))
+	}
+}
