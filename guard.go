@@ -598,7 +598,7 @@ func softResetArgs(cmd string) (out []softReset) {
 // it in the same line (`cd ../stale && git reset --soft main` once went unchecked).
 func softResetsIn(cmd, cwd string) (out []softReset) {
 	for _, words := range shellCommands(cmd) {
-		for len(words) > 0 && strings.Contains(words[0], "=") { // FOO=bar git …
+		for len(words) > 0 && (strings.Contains(words[0], "=") || words[0] == "sudo" || words[0] == "env" || words[0] == "command") { // FOO=bar git …, sudo git …
 			words = words[1:]
 		}
 		if len(words) == 2 && words[0] == "cd" && cwd != "" && !strings.HasPrefix(words[1], "~") && words[1] != "-" {
@@ -636,7 +636,8 @@ type softReset struct {
 func (sr softReset) target(names map[string]bool) string {
 	t := ""
 	for _, a := range sr.args {
-		if names[strings.TrimPrefix(a, "origin/")] {
+		n := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(a, "refs/heads/"), "refs/remotes/"), "origin/")
+		if names[n] {
 			t = a
 		}
 	}

@@ -54,6 +54,9 @@ func TestSoftResets(t *testing.T) {
 		"git commit -m 'x'; \\\ngit reset --soft main":       "main",
 		"git commit -m \"$(echo x)\"; git reset --soft main": "main",
 		"cat <<EOF > f\nhi\nEOF\ngit reset --soft main":      "main",
+		"git reset --soft refs/heads/main":                   "refs/heads/main",
+		"sudo git reset --soft main":                         "main",
+		"env GIT_EDITOR=true git reset --soft main":          "main",
 	}
 	for cmd, want := range runs {
 		got := softResets(cmd)
