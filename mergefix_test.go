@@ -178,3 +178,24 @@ func TestDiffBig(t *testing.T) {
 		t.Fatalf("took %v", d)
 	}
 }
+
+// TestMergeKeepsNewPieceInPlace: one side changed two neighbouring pieces (so weft can't tell
+// renamed from replaced), the other added a piece between them. The new piece used to land after
+// both (configure() running after run()); now it stays put or the merge stops. Found by a bug
+// hunt, 7 Dec.
+func TestMergeKeepsNewPieceInPlace(t *testing.T) {
+	for _, x := range []struct{ name, file, b, o, th, before, after string }{
+		{"a statement", "a.ts", "init()\nrun()\ndone()\n", "init({ a: 1 })\nrun({ b: 2 })\ndone()\n", "init()\nconfigure()\nrun()\ndone()\n", "configure", "run("},
+		{"a section", "a.md", "# T\n\n## A\n\none\n\n## B\n\ntwo\n\n## C\n\nthree\n",
+			"# T\n\n## A2\n\none\n\n## B2\n\ntwo\n\n## C\n\nthree\n",
+			"# T\n\n## A\n\none\n\n## New\n\nnew\n\n## B\n\ntwo\n\n## C\n\nthree\n", "## New", "## B2"},
+	} {
+		r, err := merge(x.file, x.b, x.o, x.th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.conflict && strings.Index(r.text, x.before) > strings.Index(r.text, x.after) {
+			t.Errorf("%s: %s moved after %s (%s)\n%s", x.name, x.before, x.after, r.how, r.text)
+		}
+	}
+}

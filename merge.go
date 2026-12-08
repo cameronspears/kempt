@@ -986,6 +986,21 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 			}
 		}
 	}
+	// the other side added a piece right beside an ambiguous gap: where it goes is a guess
+	inB := setOf(keysOfList(B))
+	for _, x := range [2]struct {
+		amb  map[string]bool
+		side []*piece
+	}{{ambO, T}, {ambT, O}} {
+		for i, p := range x.side {
+			if !x.amb[p.key] {
+				continue
+			}
+			if i > 0 && !inB[x.side[i-1].key] || i+1 < len(x.side) && !inB[x.side[i+1].key] {
+				return nil, -1
+			}
+		}
+	}
 	for _, key := range order(B, O, T) {
 		pb, po, pt := b[key], o[key], t[key]
 		rb, hb := rend(pb)

@@ -109,7 +109,7 @@ func splitAndRaw(s string) []string {
 			last = i + 1
 		case strings.IndexByte(";|&()`\n", c) >= 0,
 			c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'), // a comment: `tsc # && rm -rf dist` runs only tsc
-			c == '[' && i+1 < len(s) && s[i+1] == '[': // [[ -f a && -f b ]] is one test, not two steps
+			c == '[' && i+1 < len(s) && s[i+1] == '[':               // [[ -f a && -f b ]] is one test, not two steps
 			return []string{strings.TrimSpace(s)}
 		}
 	}
