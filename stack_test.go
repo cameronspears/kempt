@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +76,9 @@ func TestChainPickMatchesCherryPick(t *testing.T) {
 	driver := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
 	commits := []string{plain, signed, formfeed, edit, clash}
 	revs, ok := chainPick(g, start, commits, driver)
+	if !ok && !gitAtLeast(t, 2, 42) {
+		t.Skip("git before 2.42 has no --attr-source: chainPick hands the batch to cherry-pick")
+	}
 	if !ok || len(revs) != 4 {
 		t.Fatalf("chainPick: ok %v, %d commits (want 4, stopping at the clash)", ok, len(revs))
 	}
@@ -85,6 +89,17 @@ func TestChainPickMatchesCherryPick(t *testing.T) {
 			t.Fatalf("commit %d: chainPick wrote\n%s\ncherry-pick wrote\n%s", i, git("cat-file", "-p", revs[i]), git("cat-file", "-p", want))
 		}
 	}
+}
+
+// gitAtLeast: the git on this machine is major.minor or newer.
+func gitAtLeast(t *testing.T, major, minor int) bool {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b int
+	fmt.Sscanf(strings.TrimPrefix(strings.TrimSpace(string(out)), "git version "), "%d.%d", &a, &b)
+	return a > major || a == major && b >= minor
 }
 
 // TestChainOk: set-ups where cherry-pick does more than merge and write the commit send the batch
