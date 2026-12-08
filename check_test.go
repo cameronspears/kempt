@@ -65,6 +65,10 @@ func TestSplitAndKeepsShellState(t *testing.T) {
 		"VAR=1 && test $VAR = 1":                {"VAR=1 && test $VAR = 1"},
 		`X="a b" Y=2 && echo $X`:                {`X="a b" Y=2 && echo $X`},
 		"npm run lint && pushd web && npm test": {"npm run lint && pushd web && npm test"},
+		"tsc # fast && rm -rf dist":             {"tsc # fast && rm -rf dist"},
+		"[[ -f a && -f b ]] && make":            {"[[ -f a && -f b ]] && make"},
+		"command cd x && make":                  {"command cd x && make"},
+		"make a#b && make c":                    {"make a#b", "make c"},
 	} {
 		if got := splitAnd(in); !reflect.DeepEqual(got, want) {
 			t.Errorf("splitAnd(%q) = %q, want %q", in, got, want)
@@ -231,5 +235,25 @@ func TestCheckLeavesBackgroundJob(t *testing.T) {
 	if pid > 0 && syscall.Kill(pid, 0) == nil {
 		syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("the background job %d was left running", pid)
+	}
+}
+
+// TestCachedBuildStepStillRuns: a build step that passed on this code before still runs when a
+// later step must run, or the later step tests another tree's build left in the folder.
+func TestCachedBuildStepStillRuns(t *testing.T) {
+	_, git, write := testRepo(t)
+	write(".gitignore", "out.txt\n")
+	write("src.txt", "bad\n")
+	git("add", "-A")
+	git("commit", "-qm", "T")
+	T := git("rev-parse", "HEAD")
+	ck := newChecker("cp src.txt out.txt && grep -q good out.txt", func() string { return git("rev-parse", "HEAD") })
+	ck.runUpTo(T, -1)
+	write("src.txt", "good\n")
+	git("commit", "-qam", "U")
+	ck.runUpTo(git("rev-parse", "HEAD"), -1)
+	git("checkout", "-q", T)
+	if r := ck.runUpTo(T, -1); r.ok {
+		t.Errorf("broken tree T passed the second time: %v", r.steps)
 	}
 }

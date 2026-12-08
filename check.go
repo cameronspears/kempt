@@ -74,7 +74,11 @@ func changesShell(part string) bool {
 	if s == "" {
 		return true // only assignments: they last for the rest of the shell
 	}
-	switch strings.Fields(s)[0] {
+	f := strings.Fields(s)
+	if (f[0] == "command" || f[0] == "builtin") && len(f) > 1 {
+		f = f[1:] // command cd sub is still a cd
+	}
+	switch f[0] {
 	case "cd", "pushd", "popd", "export", "unset", "source", ".", "set", "alias", "unalias", "umask",
 		"ulimit", "shopt", "declare", "typeset", "readonly", "local", "eval", "trap", "exec":
 		return true
@@ -103,7 +107,9 @@ func splitAndRaw(s string) []string {
 			parts = append(parts, strings.TrimSpace(s[last:i]))
 			i++
 			last = i + 1
-		case strings.IndexByte(";|&()`\n", c) >= 0:
+		case strings.IndexByte(";|&()`\n", c) >= 0,
+			c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'), // a comment: `tsc # && rm -rf dist` runs only tsc
+			c == '[' && i+1 < len(s) && s[i+1] == '[': // [[ -f a && -f b ]] is one test, not two steps
 			return []string{strings.TrimSpace(s)}
 		}
 	}
@@ -192,7 +198,13 @@ func (b *passBook) add(tree string, s checkStep) {
 	if len(b.seen) > 5000 { // keep the newest few thousand
 		s, _ := read(b.file)
 		ls := lines(s)
-		_ = os.WriteFile(b.file, []byte(strings.Join(ls[len(ls)-2000:], "\n")+"\n"), 0o644)
+		ls = ls[max(0, len(ls)-2000):] // (the file may have been cut short meanwhile)
+		_ = os.WriteFile(b.file, []byte(strings.Join(ls, "\n")+"\n"), 0o644)
+		b.seen = map[string]bool{}
+		for _, k := range ls {
+			b.seen[k] = true
+		}
+		b.seen[l] = true
 	}
 	if f, err := os.OpenFile(b.file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		_, _ = f.WriteString(l + "\n")
@@ -241,11 +253,20 @@ func (c *checker) runUpTo(start string, last int) checkResult {
 		return res
 	}
 	tree := Git("rev-parse", "HEAD^{tree}")
+	// A remembered pass is skipped only after the last step that must run: the steps before it
+	// may build what it runs on. Skipping `npm run build` (passed on this code before) and then
+	// running `node dist/test.js` tested whatever build another tree had left in the folder.
+	mustRun := -1
+	for i, s := range c.steps {
+		if (last < 0 || i <= last) && !c.passes.has(tree, s) {
+			mustRun = i
+		}
+	}
 	for i, s := range c.steps {
 		if last >= 0 && i > last {
 			break
 		}
-		if c.passes.has(tree, s) {
+		if i > mustRun && c.passes.has(tree, s) {
 			res.steps = append(res.steps, obj("step", s.cmd, "ok", true, "skipped", "already passed on this exact code"))
 			continue
 		}
