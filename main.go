@@ -1414,6 +1414,9 @@ func sync_(args []string) {
 	if !shared {
 		die(noSharedHistory(r.common, up))
 	}
+	if why := newFileClash(r.top, base, upSha); why != "" {
+		die("weft sync didn't move your branch: " + why)
+	}
 	p.at("putting your commits on top of " + up)
 	res, ok, why := tryRebase(up, before, base, p)
 	if ok {
@@ -2620,6 +2623,14 @@ func land(args []string) {
 	if Git("status", "--porcelain", "--untracked-files=no") != "" {
 		_ = os.Remove(qfile(h.branch))
 		die(`you have uncommitted changes: commit them first (weft commit -m "...")`)
+	}
+	if mt := tip(r.common, m); mt != "" {
+		if base, ok := TryGit("merge-base", "HEAD", mt); ok {
+			if why := newFileClash(r.top, base, mt); why != "" {
+				_ = os.Remove(qfile(h.branch))
+				die("not landed: " + why)
+			}
+		}
 	}
 	if contains(args, "--squash") {
 		fold(m, flagValue(args, "-m"))

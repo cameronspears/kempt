@@ -3,7 +3,8 @@
 #  - merges anything wrong it merged right before, on real commits of pinned public repos
 #    (scored against exact right answers, compared with bench/results/safety.json), or
 #  - lets a real incident happen again: the 2 Dec wipe-out (guard.sh), the 3 Dec 16-minute push
-#    hang (e2e-hang.sh), "passes alone, breaks together" plus a landing rush (e2e-land.sh), and
+#    hang (e2e-hang.sh), "passes alone, breaks together" (also from a new file not committed yet
+#    when main moved, 7 Dec) plus a landing rush (e2e-land.sh), and
 #    the ways weft left agents stuck or surprised (e2e-stuck.sh: --help landing work, a main with
 #    rewritten history, a push both sides moved under, a paused process holding the queue), or
 #  - is hurt by being killed: landings and syncs interrupted at random moments and at the worst

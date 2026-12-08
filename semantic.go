@@ -539,6 +539,41 @@ func breaksTogether(repo, base, mine, main string) []problem {
 	return problems
 }
 
+// newFileClash: why moving this folder from base up to main would leave a new file that isn't
+// committed yet calling a name main renamed or removed meanwhile, or "". sync and land only ask
+// for tracked edits to be committed, so a new file rode along: once committed on top of main,
+// its own base already had the rename and the landing check had nothing to compare (7 Dec 2026).
+func newFileClash(repo, base, main string) string {
+	if base == main {
+		return ""
+	}
+	out, _ := sgit(repo, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, codePats...)...)
+	files := names(out)
+	if len(files) == 0 || !touchesDefs(repo, base, main) {
+		return ""
+	}
+	theirs := shapeChanges(repo, base, main)
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(repo, f))
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(b), "\n")
+		for _, n := range theirs.removed.keys {
+			if !uses(lines, n, false) {
+				continue
+			}
+			what, then := "removed `"+n+"`", "then land: weft shows what to fix"
+			if theirs.renamed.has(n) {
+				what, then = "renamed `"+n+"` to `"+theirs.renamed.m[n]+"`", "then land: weft carries the rename into it"
+			}
+			return "your new file " + f + " isn't committed yet and uses `" + n + "`, but main " + what + " since your branch left it. " +
+				"Commit it first (git add " + f + " && git commit -m \"...\"), " + then
+		}
+	}
+	return ""
+}
+
 // carryRenames: carry exact renames into the other side's new code, in the working tree.
 // Returns how many lines changed.
 func carryRenames(repo, base, mainTip string, fixes []*fix) int {

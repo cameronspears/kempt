@@ -94,4 +94,24 @@ plain dirty A; echo "an edit in main's folder" >> a.txt; cd ../A; echo A >> a.tx
 weft land > ../A.out 2>&1; echo $? > ../A.code
 want "refused, naming main's folder and the file" "! landed dirty A && grep -q \"main's own folder (.*dirty/main)\" ../A.out && grep -q 'a.txt' ../A.out"
 want "  main didn't move and its folder's edit is untouched" "[ \"\$(git -C ../main log --format=%s main)\" = base ] && tail -1 ../main/a.txt | grep -q 'an edit' && [ ! -e ../main/.git/weft-moving ]"
+echo "-- a new file not committed yet calls a name main renames meanwhile (7 Dec 2026: main was left broken)"
+# shop <name> <how A renames: sed|weft> <what B runs before committing tip.ts: land|sync>
+shop() {
+  local d="$W/$1"; mkdir -p "$d"; git init -q -b main "$d/main"; cd "$d/main"; git config user.email a@a; git config user.name a
+  printf 'export function total(prices: number[]): number { return prices.reduce((a, b) => a + b, 0); }\n' > cart.ts
+  printf 'import { total } from "./cart";\n\nexport function receipt(prices: number[]): string {\n  return "Total: " + total(prices);\n}\n' > checkout.ts
+  git add -A; git commit -qm base; weft setup >/dev/null
+  for a in A B; do git worktree add -q "../$a" -b "agent-$a" main; done
+  cd ../B; printf 'import { total } from "./cart";\n\nexport function withTip(prices: number[]): number {\n  return total(prices) * 1.2;\n}\n' > tip.ts
+  cd ../A; if [ "$2" = weft ]; then weft rename total sum >/dev/null; else sed -i.bak 's/total/sum/g' cart.ts checkout.ts && rm *.bak; fi
+  git commit -qam "rename total to sum"; weft land >/dev/null
+  cd ../B; weft "$3" > ../early.out 2>&1; echo $? > ../early.code
+  git add tip.ts; git commit -qm "add tip.ts"; weft land > ../B.out 2>&1; echo $? > ../B.code
+  git -C ../main reset -q --hard
+}
+for v in "sed land" "sed sync" "weft land"; do
+  set -- $v; shop "shop-$1-$2" "$1" "$2"
+  want "A renames with $1, B runs weft $2 with tip.ts not committed: refused, naming the file and the rename" "[ \"\$(cat ../early.code)\" != 0 ] && grep -q 'tip.ts' ../early.out && grep -q 'renamed .total. to .sum.' ../early.out"
+  want "  then B commits and lands: the rename is carried into tip.ts, import line included" "[ \"\$(cat ../B.code)\" = 0 ] && grep -q 'import { sum }' ../main/tip.ts && grep -q 'return sum(prices)' ../main/tip.ts && ! git -C ../main grep -q total -- '*.ts'"
+done
 exit $bad
