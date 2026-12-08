@@ -2040,6 +2040,11 @@ func runCmdEnv(check string, env []string) (string, bool) {
 	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder weft was run from
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
+	// A check that leaves something running in the background (`server & npm test`, a watcher)
+	// holds the output pipe open after it ends, and Wait waited for it: up to the 30-minute limit,
+	// then a pass reported as "timed out". Now the output stops a second after the check ends,
+	// and whatever it left running in its group is ended with it.
+	cmd.WaitDelay = time.Second
 	done := make(chan error, 1)
 	gate()
 	if err := cmd.Start(); err != nil {
@@ -2048,7 +2053,14 @@ func runCmdEnv(check string, env []string) (string, bool) {
 	checkStarted(cmd)
 	inflight.Add(1)
 	defer traced("check", check)()
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // what it left behind
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // it passed; only its leftovers held the output open
+		}
+		done <- err
+	}()
 	select {
 	case err := <-done:
 		inflight.Add(-1)
@@ -2068,6 +2080,7 @@ func runCmdEnv(check string, env []string) (string, bool) {
 		return s, false
 	case <-time.After(30 * time.Minute):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done // (the output is read only once nothing writes it)
 		inflight.Add(-1)
 		checkEnded(cmd)
 		return o.String() + e.String() + "timed out", false
@@ -2586,6 +2599,10 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 
 func land(args []string) {
 	traceMark("land")
+	if contains(args, "-m") && !contains(args, "--squash") { // (it was quietly ignored)
+		fmt.Fprintln(os.Stderr, "weft land -m names the one commit --squash folds your work into, so it needs --squash: weft land --squash -m \"...\". Nothing was done.")
+		exit(2)
+	}
 	r := repo()
 	if pid, ok := landingHere(r.gitDir); !ok {
 		who := ""
@@ -2657,6 +2674,11 @@ func land(args []string) {
 		fold(m, flagValue(args, "-m"))
 	}
 	if rp := flagValue(args, "--replaces"); rp != "" {
+		if mt := tip(r.common, m); mt != "" && isAncestor(r.common, strings.TrimSpace(Git("rev-parse", "HEAD")), mt) {
+			// nothing of this branch's own to mark: amending would land main's last commit again
+			_ = os.Remove(qfile(h.branch))
+			die("not landed: this branch has no commits of its own past " + m + ", so there is nothing to mark as replacing " + rp + ". Commit your work first, then weft land --replaces " + rp)
+		}
 		addReplaces(rp)
 	}
 	nh := headOf(r.gitDir, r.common)

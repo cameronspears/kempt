@@ -47,6 +47,10 @@ func checkArgs(cmd string, args []string) string {
 			if i+1 >= len(args) {
 				return a + " needs a value after it"
 			}
+			if v := args[i+1]; contains(spec.flags, v) || contains(spec.values, v) {
+				// `-m --push` read --push as the message, and the command pushed as well
+				return a + " needs a value after it (it got the option " + v + ")"
+			}
 			i++
 		case contains(spec.flags, a):
 		case strings.HasPrefix(a, "-") && a != "-" && a != "--":

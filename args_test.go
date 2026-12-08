@@ -21,3 +21,13 @@ func TestHelpWord(t *testing.T) {
 		}
 	}
 }
+
+// TestOptionAsValue: `-m --push` is refused, not a commit message "--push" that also pushes.
+func TestOptionAsValue(t *testing.T) {
+	if got := checkArgs("land", []string{"--squash", "-m", "--push"}); got == "" {
+		t.Error("land --squash -m --push: accepted")
+	}
+	if got := checkArgs("land", []string{"--squash", "-m", "fix the --push flag"}); got != "" {
+		t.Errorf("a message mentioning an option: %q", got)
+	}
+}

@@ -247,7 +247,11 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 		return nil // still running
 	}
 	// Its long git command dies with it within a second (see gitLong); don't start before it has.
-	if b.Group > 1 {
+	// Only if that group is still weft's: a note left long ago names a process group whose number
+	// the system may have given to something else since, which was waited on for 3 s on every
+	// hook and then killed, its index.lock removed from under it.
+	ours := b.Group > 1 && syscall.Kill(-b.Group, 0) == nil && weftGroup(b.Group)
+	if ours {
 		for t := time.Now(); syscall.Kill(-b.Group, 0) == nil && time.Since(t) < 3*time.Second; {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -256,7 +260,7 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 	// A git killed with it leaves its lock behind, the plain ones too (a checkout or reset killed
 	// part-way): the owner is gone, so it is stale, unless a git started in this folder just now.
 	lk := filepath.Join(r.gitDir, "index.lock")
-	if st, err := os.Stat(lk); err == nil && (b.Group > 1 || time.Since(st.ModTime()) > time.Second) {
+	if st, err := os.Stat(lk); err == nil && (ours || time.Since(st.ModTime()) > time.Second) {
 		_ = os.Remove(lk)
 	}
 	if busyDone(r.gitDir, r.common, b) {
@@ -293,6 +297,22 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 		return []string{"weft: your last landing was stopped part-way. This folder is back on " + b.Branch + " and nothing was lost; if your work isn't on main yet, run weft land again."}
 	}
 	return []string{"weft: your last landing was stopped part-way and weft couldn't put this folder back on " + b.Branch + ". Your commits are safe there: run git checkout " + b.Branch}
+}
+
+// weftGroup: process group g is one weft started (a long git command or a check), not a group
+// whose number was handed out again after weft's ended.
+func weftGroup(g int) bool {
+	o, err := exec.Command("ps", "-A", "-o", "pgid=,command=").Output()
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(o), "\n") {
+		f := strings.Fields(l)
+		if len(f) > 1 && f[0] == itoa(g) && (strings.Contains(l, " weft-git ") || strings.Contains(l, " weft-check ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- checks: stopped with weft, however weft stops ----------

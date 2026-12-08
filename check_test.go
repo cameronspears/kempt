@@ -5,8 +5,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // testRepo: a fresh repo in a temp folder with git's config isolated, and weft working in it
@@ -208,5 +211,25 @@ func TestMoveAside(t *testing.T) {
 	}
 	if exists(asideDir(g.gitDir)) {
 		t.Error("aside folder left behind")
+	}
+}
+
+// TestCheckLeavesBackgroundJob: a check that passes but leaves something running in the
+// background returns at once (it once waited up to 30 minutes, then said "timed out"), and what
+// it left is ended.
+func TestCheckLeavesBackgroundJob(t *testing.T) {
+	dir, _, _ := testRepo(t)
+	pidFile := filepath.Join(dir, "bg.pid")
+	st := time.Now()
+	out, ok := runCmdEnv("sleep 30 & echo $! > "+pidFile+"; echo started", nil)
+	if !ok || time.Since(st) > 10*time.Second {
+		t.Fatalf("ok %v after %v: %s", ok, time.Since(st), out)
+	}
+	b, _ := os.ReadFile(pidFile)
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	time.Sleep(100 * time.Millisecond)
+	if pid > 0 && syscall.Kill(pid, 0) == nil {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("the background job %d was left running", pid)
 	}
 }
