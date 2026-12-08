@@ -333,6 +333,9 @@ func onMainHere(g *repoInfo, branch, m string) bool {
 	if exists(filepath.Join(g.gitDir, "CHERRY_PICK_HEAD")) || exists(filepath.Join(g.gitDir, "sequencer")) {
 		return false
 	}
+	if landedClash(g.top, str(e, "head"), h.sha) != "" {
+		return false // back on the branch instead: settle says why
+	}
 	restoring.Lock()
 	defer restoring.Unlock()
 	if _, ok := rawGit(g.top, "reset", "-q", "--hard"); !ok {

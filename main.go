@@ -1414,7 +1414,7 @@ func sync_(args []string) {
 	if !shared {
 		die(noSharedHistory(r.common, up))
 	}
-	if why := newFileClash(r.top, base, upSha); why != "" {
+	if why := newFileClash(r.top, base, upSha, "land"); why != "" {
 		die("weft sync didn't move your branch: " + why)
 	}
 	p.at("putting your commits on top of " + up)
@@ -2626,7 +2626,7 @@ func land(args []string) {
 	}
 	if mt := tip(r.common, m); mt != "" {
 		if base, ok := TryGit("merge-base", "HEAD", mt); ok {
-			if why := newFileClash(r.top, base, mt); why != "" {
+			if why := newFileClash(r.top, base, mt, "land"); why != "" {
 				_ = os.Remove(qfile(h.branch))
 				die("not landed: " + why)
 			}
@@ -3401,6 +3401,10 @@ func settle(e *Obj, m string, args []string) {
 				} else {
 					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run weft sync, then weft land"
 				}
+			} else if why := landedClash(g.top, queued, mt); why != "" {
+				// (another change in the same batch renamed what a file not committed yet uses)
+				stale = true
+				summary += ", but this folder was left on your old commits: " + why
 			} else if _, err := gitIn("", []string{"reset", "-q", "--keep", m}, nil); err != nil {
 				// (a file git doesn't track where main now has one): the work is on main, but this
 				// folder isn't, and carrying on from it would build on the old commits.

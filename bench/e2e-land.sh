@@ -114,4 +114,24 @@ for v in "sed land" "sed sync" "weft land"; do
   want "A renames with $1, B runs weft $2 with tip.ts not committed: refused, naming the file and the rename" "[ \"\$(cat ../early.code)\" != 0 ] && grep -q 'tip.ts' ../early.out && grep -q 'renamed .total. to .sum.' ../early.out"
   want "  then B commits and lands: the rename is carried into tip.ts, import line included" "[ \"\$(cat ../B.code)\" = 0 ] && grep -q 'import { sum }' ../main/tip.ts && grep -q 'return sum(prices)' ../main/tip.ts && ! git -C ../main grep -q total -- '*.ts'"
 done
+# The same when the rename lands in B's own batch: B's check before queueing saw no rename yet.
+# shopbatch <name> <leader> <other>: B has a commit to land and tip.ts not committed yet.
+shopbatch() {
+  local d="$W/$1"; mkdir -p "$d"; git init -q -b main "$d/main"; cd "$d/main"; git config user.email a@a; git config user.name a
+  printf 'export function total(prices: number[]): number { return prices.reduce((a, b) => a + b, 0); }\n' > cart.ts
+  printf 'import { total } from "./cart";\n\nexport function receipt(prices: number[]): string {\n  return "Total: " + total(prices);\n}\n' > checkout.ts
+  echo notes > notes.txt; git add -A; git commit -qm base; weft setup >/dev/null
+  for a in A B; do git worktree add -q "../$a" -b "agent-$a" main; done
+  cd ../A; sed -i.bak 's/total/sum/g' cart.ts checkout.ts && rm *.bak; git commit -qam "rename total to sum"
+  cd ../B; echo "B was here" >> notes.txt; git commit -qam "B notes"
+  printf 'import { total } from "./cart";\n\nexport function withTip(prices: number[]): number {\n  return total(prices) * 1.2;\n}\n' > tip.ts
+  lead "$1" "$2" "$3"
+  cd "$d/B"; git add tip.ts; git commit -qm "add tip.ts"; weft sync > ../sync.out 2>&1; weft land > ../B2.out 2>&1; echo $? > ../B2.code
+  git -C ../main reset -q --hard
+}
+for v in "A B" "B A"; do
+  set -- $v; shopbatch "shopbatch-$1" "$1" "$2"; cd "$W/shopbatch-$1/B"
+  want "A's rename and B land in one batch led by $1: both land, B's folder stays put, naming tip.ts" "landed shopbatch-$1 A && grep -q '^landed' ../B.out && grep -q 'left on your old commits.*tip.ts' ../B.out"
+  want "  then B commits tip.ts, syncs and lands: the rename is carried in, B's notes landed once" "[ \"\$(cat ../B2.code)\" = 0 ] && grep -q 'import { sum }' ../main/tip.ts && ! git -C ../main grep -q total -- '*.ts' && [ \"\$(git -C ../main log --format=%s main | grep -c 'B notes')\" = 1 ]"
+done
 exit $bad

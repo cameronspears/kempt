@@ -543,7 +543,8 @@ func breaksTogether(repo, base, mine, main string) []problem {
 // committed yet calling a name main renamed or removed meanwhile, or "". sync and land only ask
 // for tracked edits to be committed, so a new file rode along: once committed on top of main,
 // its own base already had the rename and the landing check had nothing to compare (7 Dec 2026).
-func newFileClash(repo, base, main string) string {
+// next: what to run once the file is committed ("land", or "run weft sync" after a landing).
+func newFileClash(repo, base, main, next string) string {
 	if base == main {
 		return ""
 	}
@@ -563,15 +564,26 @@ func newFileClash(repo, base, main string) string {
 			if !uses(lines, n, false) {
 				continue
 			}
-			what, then := "removed `"+n+"`", "then land: weft shows what to fix"
+			what, then := "removed `"+n+"`", "weft shows what to fix"
 			if theirs.renamed.has(n) {
-				what, then = "renamed `"+n+"` to `"+theirs.renamed.m[n]+"`", "then land: weft carries the rename into it"
+				what, then = "renamed `"+n+"` to `"+theirs.renamed.m[n]+"`", "weft carries the rename into it"
 			}
 			return "your new file " + f + " isn't committed yet and uses `" + n + "`, but main " + what + " since your branch left it. " +
-				"Commit it first (git add " + f + " && git commit -m \"...\"), " + then
+				"Commit it first (git add " + f + " && git commit -m \"...\"), then " + next + ": " + then
 		}
 	}
 	return ""
+}
+
+// landedClash: newFileClash for a folder about to follow main once its commits (queued) landed.
+// A change landed in the same batch may have renamed what a file not committed yet uses; the
+// folder then stays on its commits, and weft sync (dropping the ones already on main) carries it.
+func landedClash(top, queued, mainTip string) string {
+	base, ok := sgit(top, "merge-base", queued, mainTip)
+	if !ok || strings.TrimSpace(base) == "" {
+		return ""
+	}
+	return newFileClash(top, strings.TrimSpace(base), mainTip, "run weft sync")
 }
 
 // carryRenames: carry exact renames into the other side's new code, in the working tree.
