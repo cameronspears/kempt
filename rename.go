@@ -6,6 +6,7 @@ package main
 
 import (
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -318,7 +319,8 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 			}
 			if name == from {
 				body := leadRe.ReplaceAllString(f.text[t.start:t.end], "") // ^-anchored: only ever the first
-				topDefs = append(topDefs, topDef{f.path, strings.SplitN(t.key, ":", 2)[0], expRe.MatchString(body)})
+				exported := expRe.MatchString(body) || exportedLater(f.text, from)
+				topDefs = append(topDefs, topDef{f.path, strings.SplitN(t.key, ":", 2)[0], exported})
 			}
 			if name == to {
 				clashes = append(clashes, to+" already exists in "+f.path)
@@ -334,10 +336,18 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 	if len(clashes) > 0 {
 		return renamePlan{refused: "can't rename to " + to + ": " + clashes[0]}
 	}
+	textOf := map[string]string{}
+	for _, f := range files {
+		textOf[f.path] = f.text
+	}
 
 	var edits, skipped []use
 	what, needsCheck, skippedNote := "", false, ""
-	if len(memberDefs) > 0 {
+	topWanted := onlyFile != "" && hasTopIn(topDefs, onlyFile)
+	if len(memberDefs) > 0 && len(topDefs) > 0 && cls == "" && !topWanted {
+		return renamePlan{refused: from + " is both a top-level name (in " + topDefs[0].file + ") and a member of " + memberDefs[0].cls + ". Say which, e.g.: weft rename " + from + " " + to + " --file " + topDefs[0].file + "  or  --in " + memberDefs[0].cls}
+	}
+	if len(memberDefs) > 0 && !topWanted {
 		var classes []string
 		seen := map[string]bool{}
 		for _, d := range memberDefs {
@@ -427,6 +437,9 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 			if others > 0 && !u.call && !guess {
 				skipped = append(skipped, u)
 				continue
+			}
+			if !ownReceiver(textOf[u.file], u.a, target.cls) {
+				guess = true // s.write(…) may be this class's write, or a stream's: only a type check can tell
 			}
 			edits = append(edits, u)
 		}
@@ -626,6 +639,14 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 		ni, _ := n.(int)
 		byFile.Set(e.file, ni+1)
 	}
+	for _, f := range files {
+		if out[f.path] == f.text {
+			continue
+		}
+		if p := identAt(f.text, jsxRe.MatchString(f.path), to); p >= 0 {
+			return renamePlan{refused: "can't rename to " + to + ": " + f.path + " already uses that name (line " + itoa(strings.Count(f.text[:p], "\n")+1) + "), and the rename would mix the two up"}
+		}
+	}
 	pl := renamePlan{what: what, needsCheck: needsCheck, changes: len(edits), files: byFile, texts: out}
 	if len(skipped) > 0 {
 		pl.skipped = itoa(len(skipped)) + " uses of ." + from + " without a call were left alone: they may belong to other objects"
@@ -711,9 +732,10 @@ func bracketGroups(t string, jsx bool) []group {
 // the ones a local hides, which the plan leaves alone and says so.
 func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
 	gs := bracketGroups(t, jsx)
-	byOpen := map[int]int{}
+	byOpen, closeOf := map[int]int{}, map[int]int{}
 	for k, g := range gs {
 		byOpen[g.open] = k
+		closeOf[g.close] = k
 	}
 	inner := func(pos int) int { // the innermost group around pos
 		k := sort.Search(len(gs), func(k int) bool { return gs[k].open >= pos }) - 1
@@ -843,6 +865,26 @@ func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
 		}
 		return gs[g].open, e, true
 	}
+	// fnScope: the body of the function around group g (var belongs to it, not to a block); -1 at top level
+	fnScope := func(g int) int {
+		for k := g; k >= 0; k = gs[k].parent {
+			if t[gs[k].open] != '{' {
+				continue
+			}
+			b := skipSpaceBack(t, gs[k].open-1)
+			if at(t, b) == '>' && at(t, b-1) == '=' {
+				return k // (…) => { … }
+			}
+			if at(t, b) == ')' {
+				if pk, ok := closeOf[b]; ok {
+					if _, _, isFn := params(pk); isFn {
+						return k
+					}
+				}
+			}
+		}
+		return -1
+	}
 	decl := map[string]bool{"const": true, "let": true, "var": true, "function": true, "class": true}
 	type rng struct{ a, b int }
 	var scopes []rng
@@ -861,6 +903,13 @@ func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
 		}
 		switch {
 		case decl[w] && (before != '*' || w == "function"):
+			if w == "var" {
+				g = fnScope(g)
+				if g < 0 {
+					scopes = append(scopes, rng{0, len(t)}) // a top-level var in a block: the module's own name
+					break
+				}
+			}
 			if a, b, ok := scopeOf(g); ok {
 				scopes = append(scopes, rng{a, b})
 			}
@@ -889,6 +938,8 @@ func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
 			if k, ok := byOpen[q]; ok {
 				if _, _, isBody := body(gs[k].close+1, -1); isBody && at(t, skipSpaceFwd(t, gs[k].close+1)) != '=' {
 					hidden[u.a] = true
+				} else if !isBody && at(t, skipSpaceFwd(t, gs[k].close+1)) == ':' {
+					hidden[u.a] = true // load(): void in a type literal or interface: a signature, a member
 				}
 			}
 		}
@@ -908,4 +959,52 @@ func shadows(t string, jsx bool, us []use) (hidden map[int]bool, scoped int) {
 		}
 	}
 	return hidden, scoped
+}
+
+// exportedLater: name is exported by an export list (`export { name }`, `export { name as x }`)
+// or `export default name` somewhere in t, not only by `export` before its declaration.
+func exportedLater(t, name string) bool {
+	for _, m := range exportListRe.FindAllStringSubmatch(t, -1) {
+		for _, part := range strings.Split(m[1], ",") {
+			if f := strings.Fields(part); len(f) > 0 && f[0] == name {
+				return true
+			}
+		}
+	}
+	for _, m := range exportDefaultRe.FindAllStringSubmatch(t, -1) {
+		if m[1] == name {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	exportListRe    = regexp.MustCompile(`(?m)^\s*export\s*\{([^}]*)\}\s*(?:;|$)`) // no "from": its own names
+	exportDefaultRe = regexp.MustCompile(`(?m)^\s*export\s+default\s+([\w$]+)\s*;?\s*$`)
+)
+
+// ownReceiver: the .name at a is called on this, super or the class itself (cls.name), so it's
+// surely that class's member.
+func ownReceiver(t string, a int, cls string) bool {
+	p := skipSpaceBack(t, a-1) // the dot
+	p = skipSpaceBack(t, p-1)
+	q := p
+	for q >= 0 && isWordB(t[q]) {
+		q--
+	}
+	w := t[q+1 : p+1]
+	return (w == "this" || w == "super" || w == cls) && (q < 0 || t[q] != '.')
+}
+
+// identAt: where name first stands as an identifier of its own in the code of t (not after a
+// dot, not in a string or comment), or -1.
+func identAt(t string, jsx bool, name string) int {
+	pos := -1
+	lineDepths(t, jsx, func(a, b int, _ bool) {
+		if pos < 0 && t[a:b] == name && !(a > 0 && t[skipSpaceBack(t, a-1)] == '.' && a > 1) {
+			pos = a
+		}
+	})
+	return pos
 }

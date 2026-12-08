@@ -149,6 +149,11 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 		}
 		what = from + " (interface method, with its implementations: " + strings.Join(owners, ", ") + ")"
 	}
+	if lg == pyLang {
+		if why := pyUnsafe(files, from, defPkg, member); why != "" {
+			return renamePlan{refused: why + ", which weft can't rename safely without a type check; rename it by hand"}, true
+		}
+	}
 	out, byFile := map[string]string{}, NewObj()
 	changes, leftAlone := 0, 0
 	for _, f := range files {
@@ -268,4 +273,71 @@ func describeDefs(ds []langDef) string {
 		s = append(s, w)
 	}
 	return strings.Join(s, ", ")
+}
+
+// pyUnsafe: Python shapes where a word-by-word rename gives wrong code and nothing checks it: the
+// name as a parameter or keyword argument (callers' run(load=True) would break), inside an
+// f-string (a runtime NameError), listed in __all__ (a star import breaks), or the defining
+// module imported under another name (mm.load would be missed). "" when none is there.
+func pyUnsafe(files []srcFile, from, module string, member bool) string {
+	n := regexp.QuoteMeta(from)
+	def := regexp.MustCompile(`\b(?:def\s+\w+\s*\(|lambda\b)[^)]*?\b` + n + `\b`)
+	all := regexp.MustCompile(`__all__\s*\+?=\s*[\[(][^\])]*['"]` + n + `['"]`)
+	alias := regexp.MustCompile(`(?m)^\s*import\s+(?:[\w.]+\.)?` + regexp.QuoteMeta(module) + `\s+as\s+\w+`)
+	for _, f := range files {
+		if langOf(f.path) != pyLang || !strings.Contains(f.text, from) && !strings.Contains(f.text, module) {
+			continue
+		}
+		switch {
+		case !member && def.MatchString(f.text):
+			return from + " is also a parameter name (in " + f.path + ")"
+		case kwArg(f.text, from):
+			return from + " is also a keyword argument (in " + f.path + ")"
+		case fStringHas(f.text, from):
+			return from + " is used inside an f-string (in " + f.path + ")"
+		case !member && all.MatchString(f.text):
+			return from + " is listed in __all__ (in " + f.path + ")"
+		case !member && alias.MatchString(f.text):
+			return "the module " + module + " is imported under another name (in " + f.path + ")"
+		}
+	}
+	return ""
+}
+
+// kwArg: name=… inside a call's or a definition's parentheses (not name == …, not a plain assignment).
+func kwArg(t, name string) bool {
+	for _, i := range wordIndexes(t, name) {
+		j := skipSpaceFwd(t, i+len(name))
+		if at(t, j) != '=' || at(t, j+1) == '=' {
+			continue
+		}
+		b := skipSpaceBack(t, i-1)
+		if c := at(t, b); c == '(' || c == ',' {
+			return true
+		}
+	}
+	return false
+}
+
+var fStringRe = regexp.MustCompile(`(?i)(?:^|[^\w])(?:rf|fr|f)("""|\'\'\'|"|')`)
+
+// fStringHas: name appears as a word inside the braces of some f-string in t.
+func fStringHas(t, name string) bool {
+	for _, m := range fStringRe.FindAllStringSubmatchIndex(t, -1) {
+		q := t[m[2]:m[3]]
+		body := t[m[3]:]
+		end := strings.Index(body, q)
+		if len(q) == 1 {
+			if nl := strings.IndexByte(body, '\n'); nl >= 0 && (end < 0 || nl < end) {
+				end = nl
+			}
+		}
+		if end < 0 {
+			end = len(body)
+		}
+		if b := body[:end]; strings.Contains(b, "{") && hasWord(b, name) {
+			return true
+		}
+	}
+	return false
 }

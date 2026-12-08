@@ -2219,8 +2219,29 @@ func rename(args []string) {
 		before[f.path] = f.text
 		order = append(order, f.path)
 	}
-	write := func(p, t string) { must(os.WriteFile(p, []byte(t), 0o644)) }
+	// Stopped part-way (Ctrl-C, a kill): every file goes back as it was before the rename. The
+	// lock keeps a write on this goroutine from landing after the files are put back.
+	var wmu sync.Mutex
+	stoppedHere := false
+	write := func(p, t string) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if !stoppedHere {
+			must(os.WriteFile(p, []byte(t), 0o644))
+		}
+	}
 	readS := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+	onStop = func() string {
+		wmu.Lock()
+		defer wmu.Unlock()
+		stoppedHere = true
+		for _, p := range order {
+			if readS(p) != before[p] {
+				_ = os.WriteFile(p, []byte(before[p]), 0o644)
+			}
+		}
+		return "weft: stopped before the rename finished; every file is back as it was."
+	}
 	for _, p := range order {
 		if t, ok := plan.texts[p]; ok && t != before[p] {
 			write(p, t)

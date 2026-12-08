@@ -123,3 +123,68 @@ function v() {
 		}
 	}
 }
+
+// Shapes found by a bug hunt (7 Dec): each once renamed the wrong thing or missed real uses.
+func TestRenameHuntCases(t *testing.T) {
+	plan := func(from, to string, fs ...string) renamePlan {
+		var files []srcFile
+		for i := 0; i < len(fs); i += 2 {
+			files = append(files, srcFile{fs[i], fs[i+1]})
+		}
+		return planRename(files, from, to, "", "")
+	}
+	// a class method of the same name must not take over the top-level function's rename
+	if pl := plan("load", "fetchIt", "a.ts", "export function load(n: number) { return n }\n",
+		"b.ts", "import { load } from './a'\nexport class Cache {\n  load() { return load(1) }\n}\n"); !strings.Contains(pl.refused, "Say which") {
+		t.Errorf("member and top-level: refused %q, changed %v", pl.refused, pl.texts)
+	}
+	// s.write(…) may be a stream's: a method rename called on other objects needs a type check
+	if pl := plan("write", "put", "store.js", "export class Store {\n  write(x) { this.write2 = x }\n}\n",
+		"b.js", "s.write(1)\nprocess.stdout.write('hi')\n"); pl.refused != "" || !pl.needsCheck {
+		t.Errorf("other receivers: refused %q needsCheck %v", pl.refused, pl.needsCheck)
+	}
+	if pl := plan("write", "put", "store.js", "export class Store {\n  write(x) { return x }\n  go() { return this.write(1) }\n}\n"); pl.needsCheck {
+		t.Errorf("only this.write: needsCheck")
+	}
+	// the new name already used in a file the rename changes
+	if pl := plan("load", "fetch", "a.js", "export function load(u) { return u }\n",
+		"b.js", "import { load } from './a'\nload(1)\nfetch('/x')\n"); !strings.Contains(pl.refused, "already uses") {
+		t.Errorf("capture: refused %q", pl.refused)
+	}
+	// var in a block belongs to the whole function
+	a := "export function load() { return 1 }\nexport function g() {\n  if (true) { var load = 3 }\n  return load\n}\n"
+	if pl := plan("load", "fetchIt", "a.js", a); pl.texts["a.js"] != strings.Replace(a, "function load()", "function fetchIt()", 1) {
+		t.Errorf("var in a block:\n%s", pl.texts["a.js"])
+	}
+	// a method signature in a type literal is a member
+	b := "import { load } from './a'\ntype Api = { load(): void }\nload()\n"
+	if pl := plan("load", "fetchIt", "a.ts", "export function load() {}\n", "b.ts", b); pl.texts["b.ts"] != strings.NewReplacer("{ load }", "{ fetchIt }", "\nload()", "\nfetchIt()").Replace(b) {
+		t.Errorf("type literal:\n%s", pl.texts["b.ts"])
+	}
+	// exported by a list after the declaration: importers change too
+	if pl := plan("load", "fetchIt", "a.js", "function load() {}\nexport { load }\n", "b.js", "import { load } from './a'\nload()\n"); pl.texts["b.js"] != "import { fetchIt } from './a'\nfetchIt()\n" {
+		t.Errorf("export list: b.js\n%s", pl.texts["b.js"])
+	}
+}
+
+// Python shapes a word-by-word rename gets wrong are refused; a plain one still goes through.
+func TestRenamePythonUnsafe(t *testing.T) {
+	m := "def load(x):\n    return x\n"
+	for name, extra := range map[string][2]string{
+		"parameter": {"def run(load=False):\n    return load\n", ""},
+		"keyword":   {"", "from pkg.m import load\nrun(load=True)\n"},
+		"f-string":  {"def show():\n    return f\"v {load(1)}\"\n", ""},
+		"__all__":   {"__all__ = [\"load\"]\n", ""},
+		"alias":     {"", "import pkg.m as mm\nmm.load(3)\n"},
+	} {
+		files := []srcFile{{"pkg/m.py", m + extra[0]}, {"a.py", "from pkg.m import load\nload(1)\n" + extra[1]}}
+		pl, _ := planRenameLang(files, "load", "fetch", "", "")
+		if pl.refused == "" {
+			t.Errorf("%s: not refused:\n%v", name, pl.texts)
+		}
+	}
+	pl, _ := planRenameLang([]srcFile{{"pkg/m.py", m}, {"a.py", "from pkg.m import load\nprint(load(1))\n"}}, "load", "fetch", "", "")
+	if pl.refused != "" || pl.texts["a.py"] != "from pkg.m import fetch\nprint(fetch(1))\n" {
+		t.Errorf("plain: refused %q, %q", pl.refused, pl.texts["a.py"])
+	}
+}
