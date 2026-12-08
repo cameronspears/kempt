@@ -3516,8 +3516,14 @@ func settle(e *Obj, m string, args []string) {
 	}
 	report.Set("ok", code == 0)
 	report.Set("summary", summary)
-	try := landTry{At: time.Now().UnixMilli(), Branch: str(e, "branch"), Ok: code == 0, Ms: time.Now().UnixMilli() - int64(num(e, "at"))}
+	// The diary counts landings: work that reached main landed, even when the push or the folder's
+	// move after it failed (the exit code says that part; the report used to count it "not landed").
+	landedHere := str(e, "status") == "landed"
+	try := landTry{At: time.Now().UnixMilli(), Branch: str(e, "branch"), Ok: landedHere, Ms: time.Now().UnixMilli() - int64(num(e, "at"))}
 	for _, st := range steps {
+		if landedHere {
+			break
+		}
 		if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
 			try.Step, _ = o.vals["step"].(string)
 			break
