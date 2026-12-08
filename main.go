@@ -3210,8 +3210,8 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				return dir, err
 			}
 		}
-		Git("update-ref", "refs/heads/"+m, tipSha, before)
-		return "", nil
+		_, err := gitIn("", []string{"update-ref", "refs/heads/" + m, tipSha, before}, nil)
+		return "", err
 	}
 	landed := func(r stacked, size int, checks []J) {
 		t := HEAD()
@@ -3262,8 +3262,18 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		movingStart(g.common, mv)
 		traceMark("moving main")
 		if dir, err := moveMain(t, r.start); err != nil {
-			if tip(g.common, m) != r.start {
+			if now := tip(g.common, m); now == t {
 				panic(err) // main moved after all: the next landing tells the batch (finishMove)
+			} else if now != r.start {
+				// Someone moved main themselves (a commit in main's folder, a push from elsewhere)
+				// while this batch was being checked: nothing landed. git's own words ("Not
+				// possible to fast-forward") told the agents nothing and left the note behind.
+				_ = os.Remove(movingFile(g.common))
+				for _, x := range r.on {
+					qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", m+" moved while this landing was being checked (a commit made on "+m+" directly, not through weft land), so this batch, checked against the old "+m+", can't go on top of it")},
+						"next", "nothing landed and nothing was lost: run weft land again, and it lands on the new "+m))
+				}
+				return
 			}
 			_ = os.Remove(movingFile(g.common))
 			why := m + "'s own folder (" + dir + ") has uncommitted changes to files this landing changes, and moving " + m + " there would overwrite them"
