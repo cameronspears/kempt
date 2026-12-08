@@ -550,12 +550,25 @@ func newFileClash(repo, base, main, next string) string {
 	}
 	out, _ := sgit(repo, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, codePats...)...)
 	files := names(out)
+	where := map[string]string{} // a file a landing set aside for its checks: read it where it is now
+	if r := repoOf(repo); r != nil {
+		for f, at := range asideNow(r.gitDir) {
+			if matchesCode(f) {
+				files = append(files, f)
+				where[f] = at
+			}
+		}
+	}
 	if len(files) == 0 || !touchesDefs(repo, base, main) {
 		return ""
 	}
 	theirs := shapeChanges(repo, base, main)
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(repo, f))
+		at := where[f]
+		if at == "" {
+			at = filepath.Join(repo, f)
+		}
+		b, err := os.ReadFile(at)
 		if err != nil {
 			continue
 		}
@@ -635,4 +648,14 @@ func carryRenames(repo, base, mainTip string, fixes []*fix) int {
 		}
 	}
 	return changed
+}
+
+// matchesCode: the file is one codePats names.
+func matchesCode(f string) bool {
+	for _, p := range codePats {
+		if ok, _ := filepath.Match(p, filepath.Base(f)); ok {
+			return true
+		}
+	}
+	return false
 }

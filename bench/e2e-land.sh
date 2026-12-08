@@ -139,4 +139,10 @@ done
 plain alias A; cd ../A; echo A >> a.txt; git commit -qam "A work"
 git -c alias.land="!$CLI land" land > ../A.out 2>&1
 want "land run from a git alias lands, and the branch keeps its commit" "[ \"\$(git -C ../main log --format=%s main | head -1)\" = 'A work' ] && [ \"\$(git log --format=%s -1)\" = 'A work' ]"
+# A file the agent forgot to git add: its own check passed when it led the batch, and main
+# broke (7 Dec). The leader's untracked files are set aside while the checks run.
+plain forgot A; git config weft.check "sh check.sh"; cd ../A
+echo 'test -f new.txt' > check.sh; git add check.sh; git commit -qm "A needs new.txt"; echo hi > new.txt
+weft land > ../A.out 2>&1
+want "a check that needs a file not committed is refused, and the file is still there" "! landed forgot A && [ -f new.txt ]"
 exit $bad

@@ -188,13 +188,15 @@ func TestMoveAside(t *testing.T) {
 	write("scratch.txt", "not in the way\n")
 	g := repoOf(dir)
 	way := inTheWay(g, start, []string{head})
-	if want := []string{".env", "build", "notes.txt"}; !reflect.DeepEqual(way, want) {
+	// scratch.txt isn't in the way, but untracked and not ignored: it goes too, so the checks
+	// see only what lands
+	if want := []string{".env", "build", "notes.txt", "scratch.txt"}; !reflect.DeepEqual(way, want) {
 		t.Fatalf("in the way: %q, want %q", way, want)
 	}
 	if err := moveAside(g, way); err != nil {
 		t.Fatal(err)
 	}
-	if exists(filepath.Join(dir, "notes.txt")) || !exists(filepath.Join(dir, "scratch.txt")) {
+	if exists(filepath.Join(dir, "notes.txt")) || exists(filepath.Join(dir, "scratch.txt")) {
 		t.Fatal("moved the wrong files")
 	}
 	git("reset", "-q", "--hard", head) // what landing does here: other's files now in their place
@@ -203,6 +205,9 @@ func TestMoveAside(t *testing.T) {
 	notes := putBack(g.gitDir)
 	if b, _ := os.ReadFile(filepath.Join(dir, ".env")); string(b) != "SECRET=mine\n" {
 		t.Errorf(".env not put back: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "scratch.txt")); string(b) != "not in the way\n" {
+		t.Errorf("scratch.txt not put back: %q", b)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "build/out.js")); string(b) != "built\n" {
 		t.Errorf("build/ not put back: %q", b)

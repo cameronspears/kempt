@@ -7,12 +7,18 @@ package main
 // cherry-pick that refused because of one was reported as "same lines changed". So before
 // stacking, the leader moves exactly those files (untracked or ignored, at a path the batch
 // writes) into its git dir, and puts them back when it's done. Usually there are none.
+//
+// It also moves every file git doesn't track and doesn't ignore: the checks must see what lands
+// and nothing else. A file the agent forgot to git add made its own check pass when it led the
+// batch, and main broke (hunt, Dec 2026). Ignored files (node_modules, .env, builds) stay: they
+// are the checks' surroundings, not the code.
 
 import (
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 )
@@ -56,18 +62,35 @@ func inTheWay(g *repoInfo, start string, heads []string) []string {
 			}
 		}
 	}
-	if len(cands) == 0 {
-		return nil
+	// Of those, the ones git doesn't track, ignored ones too (a whole untracked folder as one);
+	// and every untracked file that isn't ignored, wherever it is.
+	calls := [][]string{{"ls-files", "-z", "--others", "--exclude-standard", "--directory"}}
+	if len(cands) > 0 {
+		calls = append(calls, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory", "--"}, cands...))
 	}
-	// Of those, the ones git doesn't track, ignored ones too (a whole untracked folder as one).
-	o, _ := gitIn(g.top, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--directory", "--"}, cands...), nil)
 	var way []string
-	for _, p := range strings.Split(o, "\x00") {
-		if p = strings.TrimSuffix(strings.Trim(p, "\n"), "/"); p != "" {
-			way = append(way, p)
+	have := map[string]bool{}
+	for _, r := range gitAll(g.top, calls) {
+		for _, p := range strings.Split(r.out, "\x00") {
+			if p = strings.TrimSuffix(strings.Trim(p, "\n"), "/"); p != "" && !have[p] {
+				have[p] = true
+				way = append(way, p)
+			}
 		}
 	}
-	return way
+	// a path inside a folder that goes as a whole goes with it
+	keep := way[:0]
+	for _, p := range way {
+		inside := false
+		for q := filepath.Dir(p); q != "." && q != "/"; q = filepath.Dir(q) {
+			inside = inside || have[q]
+		}
+		if !inside {
+			keep = append(keep, p)
+		}
+	}
+	sort.Strings(keep)
+	return keep
 }
 
 // moveAside moves paths (relative to g.top) into the git dir. All or nothing.
@@ -137,4 +160,30 @@ func putBack(gitDir string) []string {
 		_ = os.RemoveAll(d)
 	}
 	return notes
+}
+
+// asideNow: the files moveAside is holding for this folder right now (path → where it is kept);
+// a file inside a folder that went as a whole is listed by its own path.
+func asideNow(gitDir string) map[string]string {
+	d := asideDir(gitDir)
+	s, ok := read(filepath.Join(d, "list"))
+	if !ok {
+		return nil
+	}
+	var l asideList
+	if json.Unmarshal([]byte(s), &l) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for i, p := range l.Paths {
+		src := filepath.Join(d, itoa(i))
+		_ = filepath.WalkDir(src, func(at string, e os.DirEntry, err error) error {
+			if err == nil && !e.IsDir() {
+				rel, _ := filepath.Rel(src, at)
+				out[filepath.ToSlash(filepath.Join(p, rel))] = at
+			}
+			return nil
+		})
+	}
+	return out
 }
