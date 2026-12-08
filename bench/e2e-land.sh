@@ -143,6 +143,14 @@ want "land run from a git alias lands, and the branch keeps its commit" "[ \"\$(
 # broke (7 Dec). The leader's untracked files are set aside while the checks run.
 plain forgot A; git config weft.check "sh check.sh"; cd ../A
 echo 'test -f new.txt' > check.sh; git add check.sh; git commit -qm "A needs new.txt"; echo hi > new.txt
-weft land > ../A.out 2>&1
+weft land > ../A.out 2>&1; echo $? > ../A.code
 want "a check that needs a file not committed is refused, and the file is still there" "! landed forgot A && [ -f new.txt ]"
+# The check from package.json is the batch's, not the leader's old copy (7 Dec): B tightens
+# scripts.check and lands; A, made before that, breaks the new check and must be refused.
+plain script A B; echo '{"scripts":{"check":"true"}}' > package.json; git add package.json; git commit -qm "check script"
+for a in A B; do git -C ../$a reset -q --hard main; done
+cd ../A; echo x > x; git add x; git commit -qm "A adds x"
+cd ../B; echo '{"scripts":{"check":"test ! -f x"}}' > package.json; git commit -qam "B: no x allowed"; weft land > ../B.out 2>&1
+cd ../A; weft land > ../A.out 2>&1; echo $? > ../A.code
+want "a check script changed on main is the one the batch is checked with" "! landed script A && ! git -C ../main ls-files --error-unmatch x >/dev/null 2>&1"
 exit $bad

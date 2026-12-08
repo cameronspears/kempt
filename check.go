@@ -221,6 +221,7 @@ type checker struct {
 	baselines map[string]string // "<main commit> <step key>" → that step's output there ("" = passed)
 	head      func() string
 	ran       bool // a step has run in this folder, and may have changed files in it
+	auto      bool // no weft.check: the check is package.json's, read from the code being checked
 }
 
 // discard: a checkout made with -f once a step has run, dropping what the checks changed.
@@ -239,16 +240,28 @@ type checkResult struct {
 }
 
 func newChecker(check string, head func() string) *checker {
-	c := &checker{check: check, passes: openPasses(), baselines: map[string]string{}, head: head}
-	if check != "" {
-		c.steps = checkSteps(check)
-	}
+	c := &checker{check: check, passes: openPasses(), baselines: map[string]string{}, head: head, auto: check == ""}
+	c.readSteps()
 	return c
+}
+
+// readSteps: the check's steps as the code checked out now has them. A check from package.json,
+// or an npm script it calls, is read from the code being checked: read once from the leader's
+// own folder before stacking, a batch that changed scripts.check was checked with the old one.
+func (c *checker) readSteps() {
+	if c.auto {
+		c.check = autoCheck()
+	}
+	c.steps = nil
+	if c.check != "" {
+		c.steps = checkSteps(c.check)
+	}
 }
 
 // runUpTo runs steps 0..last (all of them if last < 0), stopping at the first that fails.
 func (c *checker) runUpTo(start string, last int) checkResult {
 	res := checkResult{ok: true, failed: -1}
+	c.readSteps()
 	if len(c.steps) == 0 {
 		return res
 	}

@@ -2856,10 +2856,7 @@ type onEntry struct {
 func leadBatch(batch []*Obj, m, myBranch string) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
-	check, _ := TryGit("config", "weft.check")
-	if check == "" {
-		check = autoCheck()
-	}
+	check, _ := TryGit("config", "weft.check") // "": the project's own check script, read from the batch's package.json
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	var gd guard
 	gd.load(g.common)
@@ -3243,7 +3240,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			}
 		}
 		cs := obj("step", "checks", "ok", true, "ran", checks)
-		if check == "" {
+		if ck.check == "" {
 			cs = obj("step", "checks", "ok", true, "note", `none set (git config weft.check "npm test")`)
 		}
 		var told []*Obj
