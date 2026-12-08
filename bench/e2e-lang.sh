@@ -47,7 +47,7 @@ class Shape:
 def main():
     print(split_lines("a\nb"), os.sep)
 EOF
-      cp "$W/$L/main/app.py" "$W/$L/main/other.py"; sed -i 's/^def split_lines/def other_lines/; s/split_lines("a/other_lines("a/' "$W/$L/main/other.py"
+      cp "$W/$L/main/app.py" "$W/$L/main/other.py"; perl -pi -e 's/^def split_lines/def other_lines/; s/split_lines\("a/other_lines("a/' "$W/$L/main/other.py"
       F=app.py; G=other.py; OLD=split_lines; NEW=split_text_lines; CHECK="python3 -c 'import app, other' && ! grep -rn '<<<<<<<' *.py"
       FN1='def added_by_a():\n    return 1\n\n\n'; FN2='def added_by_b():\n    return 2\n\n\n'; SPOT='def main():'; N1=added_by_a; N2=added_by_b; HOOK='print(split_lines('
       CALL='def use_old():\n    from app import split_lines\n    return split_lines("x")\n'
@@ -85,7 +85,7 @@ EOF
   esac
   repo "$L" "$CHECK"
   # A renames OLD -> NEW everywhere, the way an agent does it by hand. B adds a call to OLD.
-  cd ../A; for f in $(git ls-files); do sed -i "s/\b$OLD\b/$NEW/g" "$f"; done; git commit -qam "A renames $OLD"
+  cd ../A; git ls-files -z | xargs -0 perl -pi -e "s/\\b$OLD\\b/$NEW/g"; git commit -qam "A renames $OLD"
   cd ../B; edit "$G" "s + r'''$(printf "$CALL")'''"; git commit -qam "B calls $OLD"
   # C and D each add a new function at the same spot; E and F each add an import (and use it)
   cd ../C; edit "$F" "s.replace('$SPOT', '''$(printf "$FN1")\n''' + '$SPOT', 1)"; git commit -qam "C adds a function"

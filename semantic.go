@@ -600,7 +600,7 @@ func carryRenames(repo, base, mainTip string, fixes []*fix) int {
 		d, _ := sgit(repo, append([]string{"diff", "-U0", "--no-color"}, rng...)...)
 		for _, l := range strings.Split(d, "\n") {
 			if strings.HasPrefix(l, "+++ ") {
-				file = l[min(6, len(l)):]
+				file = diffName(l, "b/")
 				continue
 			}
 			if file != "" && strings.HasPrefix(l, "+") && hasWord(l, fx.from) {
@@ -615,7 +615,7 @@ func carryRenames(repo, base, mainTip string, fixes []*fix) int {
 			path := repo + "/" + f
 			b, err := os.ReadFile(path)
 			if err != nil {
-				panic(err)
+				continue // (the check afterwards says what's still wrong)
 			}
 			text := string(b)
 			ls := strings.Split(text, "\n")

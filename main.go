@@ -3605,6 +3605,18 @@ const usage = `usage: weft <command>
             runs the checks and undoes everything if they fail. --dry-run to preview
   hook      (for Claude Code) warn an agent before it edits a function another agent is changing`
 
+// dropGitEnv: git sets GIT_DIR (and in hooks GIT_INDEX_FILE) for its hooks and for `!` aliases.
+// weft finds the repo from the folder it runs in and runs git in other folders (the leader's,
+// main's), where an inherited GIT_DIR points every call at the wrong worktree: `git -c
+// alias.land='!weft land' land` said it landed, left main where it was and reset the branch to
+// main, its commit only in the reflog. git starts aliases and hooks at the folder's top, so the
+// folder alone still says which repo this is. (The merge driver keeps them: git runs it mid-merge.)
+func dropGitEnv() {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_NAMESPACE"} {
+		os.Unsetenv(k)
+	}
+}
+
 func main() {
 	// Asked for a goroutine dump (SIGQUIT), Go 1.26 on Apple silicon sometimes loops forever printing
 	// it, spinning a core and holding the landing lock (1 in 60 tries while spawning git). Just exit.
@@ -3638,6 +3650,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, why+". Nothing was done. Run `weft` to see every command and its options.")
 			code = 2
 			return
+		}
+		if cmd != "merge-driver" {
+			dropGitEnv()
 		}
 		switch cmd {
 		case "install":

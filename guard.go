@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -225,9 +226,9 @@ func parsePatches(s string) []*patch {
 		case strings.HasPrefix(l, "diff --git "):
 			inHead, oldF, newF = true, "", ""
 		case inHead && strings.HasPrefix(l, "--- "):
-			oldF = strings.TrimPrefix(l[4:], "a/")
+			oldF = diffName(l, "a/")
 		case inHead && strings.HasPrefix(l, "+++ "):
-			newF = strings.TrimPrefix(l[4:], "b/")
+			newF = diffName(l, "b/")
 		case strings.HasPrefix(l, "@@"):
 			inHead = false
 		case inHead || l == "":
@@ -735,4 +736,22 @@ func landNews(e *Obj, m string) (string, []string) {
 		details = append([]string{"other agents changed the same functions since your last sync (check they still fit together):"}, append(clash, details...)...)
 	}
 	return summary, details
+}
+
+// diffName: the file named on a diff's "--- a/…" or "+++ b/…" line. git ends the line with a tab
+// when the name has a space, and quotes a name holding a quote, a backslash or a control
+// character ("b/say \"hi\".txt"), even with core.quotePath=false. Read raw, "my notes.txt\t"
+// was no file at all: the wipe-out guard saw none of its lines, and carrying a rename into it
+// crashed the whole batch (7 Dec). "" for /dev/null.
+func diffName(l, prefix string) string {
+	n := strings.TrimSuffix(l[4:], "\t")
+	if strings.HasPrefix(n, `"`) {
+		if u, err := strconv.Unquote(n); err == nil {
+			n = u
+		}
+	}
+	if n == "/dev/null" {
+		return ""
+	}
+	return strings.TrimPrefix(n, prefix)
 }

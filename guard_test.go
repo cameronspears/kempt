@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestSoftResetDenialTrunk: a repo whose main is called trunk gets the same guard as main.
@@ -69,5 +73,43 @@ func TestSoftResets(t *testing.T) {
 		if got := softResets(cmd); len(got) != 0 {
 			t.Errorf("%q: got %v, want none", cmd, got)
 		}
+	}
+}
+
+// TestGuardFileNames: a wipe-out of another agent's lines is refused whatever the file is called:
+// git ends the diff's file line with a tab for a name with a space, and quotes one with a quote.
+func TestGuardFileNames(t *testing.T) {
+	for _, name := range []string{"plain.txt", "my notes.txt", "café.txt", "dir with space/x.go", `say "hi".txt`} {
+		t.Run(name, func(t *testing.T) {
+			dir, git, write := testRepo(t)
+			old, _ := os.Getwd()
+			os.Chdir(dir)
+			defer os.Chdir(old)
+			write(name, "header line one\n")
+			git("add", ".")
+			git("commit", "-qm", "base")
+			base := git("rev-parse", "HEAD")
+			write(name, "header line one\nalpha function one\nbeta function two\ngamma function three\ndelta function four\nepsilon five\n")
+			git("commit", "-qam", "their work")
+			theirs := git("rev-parse", "HEAD")
+			j, _ := json.Marshal(landRec{Sha: theirs, Branch: "other", At: time.Now().UnixMilli()})
+			os.WriteFile(filepath.Join(dir, ".git", "weft-landed.log"), append(j, '\n'), 0o644)
+			// my stale copy: written from the base version
+			git("checkout", "-q", "-b", "mine", base)
+			write(name, "header line one\nmine added\n")
+			git("commit", "-qam", "my work")
+			// stacked on main (theirs): the stale rewrite, as a land would cherry-pick it
+			git("checkout", "-q", "--detach", theirs)
+			write(name, "header line one\nmine added\n")
+			git("commit", "-qam", "my work stacked")
+			head := git("rev-parse", "HEAD")
+			var g guard
+			g.load(filepath.Join(dir, ".git"))
+			mine := parsePatches(git(append(append([]string{"log"}, patchFlags...), theirs+".."+head)...))
+			refuse, _ := g.check("mine", theirs, head, mine)
+			if len(refuse) == 0 {
+				t.Errorf("%q: wipe-out of all 5 of their lines NOT refused", name)
+			}
+		})
 	}
 }

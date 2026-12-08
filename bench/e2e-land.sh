@@ -134,4 +134,9 @@ for v in "A B" "B A"; do
   want "A's rename and B land in one batch led by $1: both land, B's folder stays put, naming tip.ts" "landed shopbatch-$1 A && grep -q '^landed' ../B.out && grep -q 'left on your old commits.*tip.ts' ../B.out"
   want "  then B commits tip.ts, syncs and lands: the rename is carried in, B's notes landed once" "[ \"\$(cat ../B2.code)\" = 0 ] && grep -q 'import { sum }' ../main/tip.ts && ! git -C ../main grep -q total -- '*.ts' && [ \"\$(git -C ../main log --format=%s main | grep -c 'B notes')\" = 1 ]"
 done
+# Landing from a git alias (`!weft land`) or a hook, where git sets GIT_DIR: it once said
+# "landed", left main where it was and reset the branch to main (7 Dec).
+plain alias A; cd ../A; echo A >> a.txt; git commit -qam "A work"
+git -c alias.land="!$CLI land" land > ../A.out 2>&1
+want "land run from a git alias lands, and the branch keeps its commit" "[ \"\$(git -C ../main log --format=%s main | head -1)\" = 'A work' ] && [ \"\$(git log --format=%s -1)\" = 'A work' ]"
 exit $bad
