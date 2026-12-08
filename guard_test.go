@@ -29,6 +29,10 @@ func TestSoftResetDenialTrunk(t *testing.T) {
 			t.Errorf("%q: denial %q", c, got)
 		}
 	}
+	// run from somewhere else, after a cd into the stale folder: still refused
+	if got := softResetDenial("cd "+dir+" && git reset --soft trunk", t.TempDir()); got == "" {
+		t.Error("cd <folder> && git reset --soft trunk: not refused")
+	}
 }
 
 // The Bash hook stops a soft reset onto main that runs, not one a commit message mentions.
@@ -49,6 +53,7 @@ func TestSoftResets(t *testing.T) {
 		"git commit -m \"a\" && git reset --soft main":       "main",
 		"git commit -m 'x'; \\\ngit reset --soft main":       "main",
 		"git commit -m \"$(echo x)\"; git reset --soft main": "main",
+		"cat <<EOF > f\nhi\nEOF\ngit reset --soft main":      "main",
 	}
 	for cmd, want := range runs {
 		got := softResets(cmd)
@@ -69,6 +74,10 @@ func TestSoftResets(t *testing.T) {
 		`git commit -m "a; git reset --soft main"`,
 		"git commit -m \"use `weft land` not git reset --soft main\"",
 		`grep -r "git reset --soft main" docs`,
+		// heredoc bodies are text: Claude Code's usual way to write a commit message
+		"git commit -m \"$(cat <<'EOF'\nUndo the squash\n\ngit reset --soft main lost work\nEOF\n)\"",
+		"git commit -F - <<EOF\ngit reset --soft master\nEOF",
+		"cat <<-\"END\" | tee x\n\tgit reset --soft main\n\tEND",
 	} {
 		if got := softResets(cmd); len(got) != 0 {
 			t.Errorf("%q: got %v, want none", cmd, got)

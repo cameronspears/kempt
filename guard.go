@@ -482,6 +482,7 @@ func shellCommands(s string) [][]string {
 			cur = nil
 		}
 	}
+	var heredocs []string // delimiters of << heredocs whose bodies start at the next line (a "-" first: tabs stripped)
 	open := func() { endCmd(); outer = append(outer, dq); dq = false }
 	closeSub := func() { endCmd(); dq = outer[len(outer)-1]; outer = outer[:len(outer)-1] }
 	for i := 0; i < len(s); i++ {
@@ -518,6 +519,53 @@ func shellCommands(s string) [][]string {
 			inWord = true
 		case c == ')' && len(outer) > inTick:
 			closeSub()
+		case c == '<' && !dq && strings.HasPrefix(s[i:], "<<") && !strings.HasPrefix(s[i:], "<<<"):
+			// a heredoc: its body is text, not commands (a commit message line that starts with
+			// `git reset --soft main` was once refused as one)
+			j := i + 2
+			strip := j < len(s) && s[j] == '-'
+			if strip {
+				j++
+			}
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			k := j
+			for k < len(s) && strings.IndexByte(" \t\n;&|()<>", s[k]) < 0 {
+				k++
+			}
+			d := strings.NewReplacer("'", "", "\"", "", "\\", "").Replace(s[j:k])
+			if d != "" {
+				if strip {
+					d = "-" + d
+				}
+				heredocs = append(heredocs, d)
+			}
+			endWord()
+			i = k - 1
+		case c == '\n' && len(heredocs) > 0:
+			endCmd()
+			for _, d := range heredocs { // skip each body, up to its delimiter line
+				strip := strings.HasPrefix(d, "-")
+				d = strings.TrimPrefix(d, "-")
+				for i < len(s) {
+					e := strings.IndexByte(s[i+1:], '\n')
+					end := len(s)
+					if e >= 0 {
+						end = i + 1 + e
+					}
+					line := s[i+1 : end]
+					if strip {
+						line = strings.TrimLeft(line, "\t")
+					}
+					i = end
+					if line == d {
+						break
+					}
+				}
+			}
+			heredocs = nil
+			i-- // the delimiter line's newline ends the command after it
 		case c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n':
 			endCmd()
 		case c == ' ' || c == '\t' || c == '\r':
@@ -540,9 +588,22 @@ func shellCommands(s string) [][]string {
 // softResetArgs: each `git [-C dir] reset … --soft …` that cmd runs as a command (not one a
 // commit message or an echo mentions), as its -C folder and the words after reset.
 func softResetArgs(cmd string) (out []softReset) {
+	for _, sr := range softResetsIn(cmd, "") {
+		out = append(out, sr)
+	}
+	return out
+}
+
+// softResetsIn: softResetArgs, each with the folder it runs in: cwd, as moved by any `cd` before
+// it in the same line (`cd ../stale && git reset --soft main` once went unchecked).
+func softResetsIn(cmd, cwd string) (out []softReset) {
 	for _, words := range shellCommands(cmd) {
 		for len(words) > 0 && strings.Contains(words[0], "=") { // FOO=bar git …
 			words = words[1:]
+		}
+		if len(words) == 2 && words[0] == "cd" && cwd != "" && !strings.HasPrefix(words[1], "~") && words[1] != "-" {
+			cwd = resolvePath(cwd, words[1])
+			continue
 		}
 		if len(words) == 0 || filepath.Base(words[0]) != "git" {
 			continue
@@ -560,7 +621,7 @@ func softResetArgs(cmd string) (out []softReset) {
 		if k >= len(words) || words[k] != "reset" || !contains(words[k+1:], "--soft") {
 			continue
 		}
-		out = append(out, softReset{gitDir, words[k+1:]})
+		out = append(out, softReset{gitDir, words[k+1:], cwd})
 	}
 	return out
 }
@@ -568,6 +629,7 @@ func softResetArgs(cmd string) (out []softReset) {
 type softReset struct {
 	gitDir string
 	args   []string
+	cwd    string // the folder it runs in ("" when not asked)
 }
 
 // target: the last argument naming one of the main branches (bare or origin/), or "".
@@ -593,11 +655,11 @@ func softResets(cmd string) (out [][2]string) {
 
 // softResetDenial: why a `git reset --soft main` should not run here, or "".
 func softResetDenial(cmd, cwd string) string {
-	for _, sr := range softResetArgs(cmd) {
+	for _, sr := range softResetsIn(cmd, cwd) {
 		gitDir := sr.gitDir
-		dir := cwd
+		dir := sr.cwd
 		if gitDir != "" {
-			dir = resolvePath(cwd, gitDir)
+			dir = resolvePath(dir, gitDir)
 		}
 		r := repoOf(dir)
 		if r == nil || !weftOn(r.common) {
