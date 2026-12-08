@@ -2678,7 +2678,10 @@ func land(args []string) {
 		}
 	}
 	if contains(args, "--squash") {
-		fold(m, flagValue(args, "-m"))
+		// from where the branch left the main it synced onto: after weft sync onto an origin/main
+		// that was ahead, folding from this machine's main swept the other machine's commits into
+		// this agent's one
+		fold(upstream(r.common), flagValue(args, "-m"))
 	}
 	if rp := flagValue(args, "--replaces"); rp != "" {
 		if mt := tip(r.common, m); mt != "" && isAncestor(r.common, strings.TrimSpace(Git("rev-parse", "HEAD")), mt) {
