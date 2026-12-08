@@ -1810,7 +1810,7 @@ func hook() {
 				return
 			}
 		}
-		if r := repoOf(input.Cwd); r != nil {
+		if r := repoOf(input.Cwd); r != nil && weftOn(r.common) { // (off means off: no recovery, no notes)
 			say(append(recoverInterrupted(r), inboxTake(r.gitDir)...))
 		}
 		return
