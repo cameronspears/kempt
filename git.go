@@ -40,6 +40,13 @@ func findGit() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	// Only Apple's /usr/bin/git is a launcher. Any other git first on the PATH (Homebrew's) is
+	// the real thing: use it. The remembered path is only for the launcher, or a git installed
+	// later was never used (weft stayed on Apple's 2.39 after brew install git).
+	if p, err := exec.LookPath("git"); err == nil && p != "/usr/bin/git" {
+		gitPath = p
+		return
+	}
 	home, _ := os.UserHomeDir()
 	memo := filepath.Join(home, "Library", "Caches", "weft-git-path")
 	if b, err := os.ReadFile(memo); err == nil {
