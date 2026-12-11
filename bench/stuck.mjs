@@ -8,9 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { lineMerge, lineDepths } from './weft.mjs';
+import { lineMerge, lineDepths } from './kempt.mjs';
 import { mergeWith, available } from './tools.mjs';
-const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available[t]); // which merge tools to score
+const TOOLS = (process.env.TOOLS || 'git,kempt').split(',').filter(t => available[t]); // which merge tools to score
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const show = process.argv.includes('--show');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -39,7 +39,7 @@ function score(kind, f, C, vp, x, y, truth, alsoRight = null) {
   const r = res[kind]; r.cases++;
   for (const [who, m] of TOOLS.map(t => [t, mergeWith(t, f, vp, x, y)])) {
     const v = m.conflict ? 'stuck' : m.text === truth || m.text === alsoRight ? 'right' : 'wrong'; r[who][v]++;
-    if (who === 'weft' && v === 'wrong') {
+    if (who === 'kempt' && v === 'wrong') {
       const blankOnly = m.text.replace(/\n\s*\n/g, '\n') === truth.replace(/\n\s*\n/g, '\n');
       wrongs.push({ kind, commit: C.slice(0, 9), f, how: m.how, blankOnly });
       if (show) { const d = mkdtempSync(join(tmpdir(), 'w-')); writeFileSync(join(d, 'want'), truth); writeFileSync(join(d, 'got'), m.text);
@@ -78,7 +78,7 @@ for (const C of commits) {
         const xa = splice(pl, at, b, added), yo = splice(pl, at, b, other);
         if (r) for (const [who, mm] of TOOLS.map(t => [t, mergeWith(t, f, vp, xa, yo)])) {
           r[who][mm.conflict ? 'right' : 'wrong']++; // here "right" means: correctly stopped
-          if (who === 'weft' && !mm.conflict) wrongs.push({ kind: 'true-clash', commit: C.slice(0, 9), f, how: mm.how });
+          if (who === 'kempt' && !mm.conflict) wrongs.push({ kind: 'true-clash', commit: C.slice(0, 9), f, how: mm.how });
         }
       }
       if (b >= 2 && b === d) { // same number of lines rewritten in place

@@ -1,6 +1,6 @@
 package main
 
-// Small pieces of JavaScript behaviour weft's results depend on, so the Go version gives
+// Small pieces of JavaScript behaviour kempt's results depend on, so the Go version gives
 // byte-identical answers: what counts as whitespace, how regexes read `\s` and `.`, how
 // numbers print, and the key order JSON objects keep.
 
@@ -258,7 +258,7 @@ func (o *Obj) Keys() []string {
 // parseJSON reads JSON as JavaScript's JSON.parse does (strictly), keeping key order.
 func parseJSON(s string) (J, bool) { return (&jp{s: s}).all() }
 
-// parseJSONKeep reads a file weft edits in place and writes back (Claude Code's settings): numbers
+// parseJSONKeep reads a file kempt edits in place and writes back (Claude Code's settings): numbers
 // stay as their text, and strings that can't be written back the same (a lone "\ud83d") stay as
 // they were written. Read as values, 12345678901234567890 came back as 12345678901234567000.
 func parseJSONKeep(s string) (J, bool) { return (&jp{s: s, keep: true}).all() }

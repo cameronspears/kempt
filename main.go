@@ -1,4 +1,4 @@
-// weft: a layer on top of git for many agents working in one repo at once.
+// kempt: a layer on top of git for many agents working in one repo at once.
 // Agents keep using plain git; `setup` makes git's own merges, rebases and pulls use the
 // code-aware merger. The other commands answer the questions agents keep asking git.
 package main
@@ -35,7 +35,7 @@ func out(v any) {
 	fmt.Println(stringify(v, " "))
 }
 
-type exitCode int // panic(exitCode(n)) ends weft with that code, after output is written
+type exitCode int // panic(exitCode(n)) ends kempt with that code, after output is written
 
 func die(msg string) { fmt.Fprintln(os.Stderr, msg); panic(exitCode(1)) }
 func exit(code int)  { panic(exitCode(code)) }
@@ -68,12 +68,12 @@ func mainBranch(common string) string {
 	if m := findMain(common); m != "" {
 		return m
 	}
-	die("weft can't tell which branch is main here: there is no main or master branch, and neither git config weft.main, the remote's default branch nor init.defaultBranch names one that exists. Tell it with: git config weft.main <branch>")
+	die("kempt can't tell which branch is main here: there is no main or master branch, and neither git config kempt.main, the remote's default branch nor init.defaultBranch names one that exists. Tell it with: git config kempt.main <branch>")
 	return ""
 }
 
-// findMain: the branch weft lands on, or "". main or master first; then, for a repo whose main
-// is called trunk or develop, what git config weft.main, the remote's default branch
+// findMain: the branch kempt lands on, or "". main or master first; then, for a repo whose main
+// is called trunk or develop, what git config kempt.main, the remote's default branch
 // (origin/HEAD) or init.defaultBranch name, if that branch exists.
 var (
 	mains   = map[string]string{}
@@ -94,7 +94,7 @@ func findMain(common string) string {
 		}
 	}
 	if m == "" {
-		named, _ := TryGit("--git-dir", common, "config", "weft.main")
+		named, _ := TryGit("--git-dir", common, "config", "kempt.main")
 		cands := []string{named}
 		if h, ok := TryGit("--git-dir", common, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); ok {
 			cands = append(cands, strings.TrimPrefix(h, "refs/remotes/origin/"))
@@ -111,7 +111,7 @@ func findMain(common string) string {
 	return m
 }
 
-// upstream: what to catch up with: local main (where weft land puts work), unless the remote's main is ahead of it.
+// upstream: what to catch up with: local main (where kempt land puts work), unless the remote's main is ahead of it.
 func upstream(common string) string {
 	m := mainBranch(common)
 	o := "origin/" + m
@@ -124,9 +124,9 @@ func upstream(common string) string {
 
 // noSharedHistory: what to say when this branch and `onto` have no commit in common (a history
 // rewritten on one side). Rebasing or landing across that would replay everything or fail with no
-// message; choosing which side is real is the owner's call, so weft stops and says so.
+// message; choosing which side is real is the owner's call, so kempt stops and says so.
 func noSharedHistory(common, onto string) string {
-	msg := "your branch and " + onto + " share no history: one of them was rewritten or replaced, so there is nothing to put your work on top of. weft changed nothing."
+	msg := "your branch and " + onto + " share no history: one of them was rewritten or replaced, so there is nothing to put your work on top of. kempt changed nothing."
 	m := mainBranch(common)
 	if o := "origin/" + m; onto == m && tip(common, o) != "" {
 		if _, ok := TryGit("merge-base", "HEAD", o); ok {
@@ -162,15 +162,15 @@ func self() string {
 // ---------- setup: plug the merger into git (this clone only, nothing committed) ----------
 func setup() {
 	common := Git("rev-parse", "--git-common-dir")
-	Git("config", "merge.weft.name", "code-aware merge for parallel agents")
-	Git("config", "merge.weft.driver", driverCmd(self()))
+	Git("config", "merge.kempt.name", "code-aware merge for parallel agents")
+	Git("config", "merge.kempt.driver", driverCmd(self()))
 	attr := filepath.Join(common, "info", "attributes")
 	_ = os.MkdirAll(filepath.Dir(attr), 0o755)
 	have, _ := read(attr)
 	add := ""
 	for _, f := range files {
-		if !strings.Contains(have, f+" merge=weft") {
-			add += f + " merge=weft\n"
+		if !strings.Contains(have, f+" merge=kempt") {
+			add += f + " merge=kempt\n"
 		}
 	}
 	if !strings.Contains(have, "*-lock.json merge=text") {
@@ -210,46 +210,46 @@ func globalAttr() string {
 	return filepath.Join(xdg, "git", "attributes")
 }
 
-const mark = "# weft: merge by function (remove with: weft off)"
+const mark = "# kempt: merge by function (remove with: kempt off)"
 
-// The live copy is frozen: rebuilding weft never changes what git runs until `weft install`.
-func live() string { return filepath.Join(home(), ".local", "share", "weft") }
+// The live copy is frozen: rebuilding kempt never changes what git runs until `kempt install`.
+func live() string { return filepath.Join(home(), ".local", "share", "kempt") }
 
 // git runs the driver through sh. Git's own line merge goes first, right in the shell: when it
-// works, that is weft's answer anyway. Otherwise weft runs: exit 0 = merged, 7 = real conflict
+// works, that is kempt's answer anyway. Otherwise kempt runs: exit 0 = merged, 7 = real conflict
 // (written with markers). Anything else (a crash) falls back to git's own merge.
 func driverCmd(bin string) string {
-	return `g="` + gitBin() + `"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.weft; c=$?; [ $c -eq 0 ] && mv %A.weft %A && exit 0; rm -f %A.weft; ` +
+	return `g="` + gitBin() + `"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.kempt; c=$?; [ $c -eq 0 ] && mv %A.kempt %A && exit 0; rm -f %A.kempt; ` +
 		`"` + bin + `" merge-driver %O %A %B %P $c; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`
 }
 
-const agentNote = "<!-- weft:start -->\n" + `# Git with several agents (weft)
+const agentNote = "<!-- kempt:start -->\n" + `# Git with several agents (kempt)
 
-Several agents may work in this repo at once, each in its own worktree. weft handles that; keep using plain git for everything else.
-- Before starting work in a worktree, and before landing: ` + "`weft sync`" + `. If it's stuck, it names the function and what each side was doing: keep both intents.
-- To put finished work on main: ` + "`weft land`" + ` (` + "`--push`" + ` to push too, ` + "`--squash -m \"...\"`" + ` to land it as one commit). Don't merge or push to main by hand, and don't squash with ` + "`git reset --soft main`" + `. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
-- ` + "`weft land`" + ` runs the project's checks once, on everyone's work combined, and says exactly which change failed and why. Quick checks while you work are fine; don't run the slow full checks yourself before landing.
+Several agents may work in this repo at once, each in its own worktree. kempt handles that; keep using plain git for everything else.
+- Before starting work in a worktree, and before landing: ` + "`kempt sync`" + `. If it's stuck, it names the function and what each side was doing: keep both intents.
+- To put finished work on main: ` + "`kempt land`" + ` (` + "`--push`" + ` to push too, ` + "`--squash -m \"...\"`" + ` to land it as one commit). Don't merge or push to main by hand, and don't squash with ` + "`git reset --soft main`" + `. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
+- ` + "`kempt land`" + ` runs the project's checks once, on everyone's work combined, and says exactly which change failed and why. Quick checks while you work are fine; don't run the slow full checks yourself before landing.
 - If a hook says another agent is changing the same function, change something else if you can, keep the edit small, and land soon.
-- To rename a function, method, class, type or constant: ` + "`weft rename <old> <new>`" + `, not by hand. If it refuses, run the command it suggests.
-- ` + "`weft status`" + ` shows where you are and who else is touching what.
-<!-- weft:end -->`
+- To rename a function, method, class, type or constant: ` + "`kempt rename <old> <new>`" + `, not by hand. If it refuses, run the command it suggests.
+- ` + "`kempt status`" + ` shows where you are and who else is touching what.
+<!-- kempt:end -->`
 
 func claudeDir() string { return filepath.Join(home(), ".claude") }
 
-var weftHookRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`weft[\\/](src[\\/]cli\.mjs|weft)"? hook`) })
+var kemptHookRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`kempt[\\/](src[\\/]cli\.mjs|kempt)"? hook`) })
 
-func isWeftHook(h J) bool {
+func isKemptHook(h J) bool {
 	o, ok := h.(*Obj)
 	if !ok {
 		return false
 	}
 	c, _ := o.Get("command")
 	s, ok := c.(string)
-	return ok && weftHookRe().MatchString(s)
+	return ok && kemptHookRe().MatchString(s)
 }
 
-// dropWeftHooks takes weft's hook out of a PreToolUse list, and groups left empty.
-func dropWeftHooks(pre []J) []J {
+// dropKemptHooks takes kempt's hook out of a PreToolUse list, and groups left empty.
+func dropKemptHooks(pre []J) []J {
 	var keep []J
 	for _, g := range pre {
 		o, isObj := g.(*Obj)
@@ -258,7 +258,7 @@ func dropWeftHooks(pre []J) []J {
 				var left []J
 				had := false
 				for _, h := range hs {
-					if isWeftHook(h) {
+					if isKemptHook(h) {
 						had = true
 					} else {
 						left = append(left, h)
@@ -268,7 +268,7 @@ func dropWeftHooks(pre []J) []J {
 					left = []J{}
 				}
 				o.Set("hooks", left)
-				if len(left) == 0 && had { // (a group that was empty before isn't weft's to remove)
+				if len(left) == 0 && had { // (a group that was empty before isn't kempt's to remove)
 					continue
 				}
 			}
@@ -281,7 +281,7 @@ func dropWeftHooks(pre []J) []J {
 	return keep
 }
 func markedBlock() *regexp.Regexp {
-	return regexp.MustCompile(regexp.QuoteMeta(mark) + `[\s\S]*?# weft end\n?`)
+	return regexp.MustCompile(regexp.QuoteMeta(mark) + `[\s\S]*?# kempt end\n?`)
 }
 func replaceFirstRe(re *regexp.Regexp, s, with string) string {
 	if m := re.FindStringIndex(s); m != nil {
@@ -293,32 +293,32 @@ func replaceFirstRe(re *regexp.Regexp, s, with string) string {
 // version is set when a release is built (see .github/workflows/release.yml).
 var version = "built from source"
 
-// rollback: go back to the weft that was installed before the last update (install.sh keeps it
-// next to the program as weft.prev). The two swap places, so running it again undoes it.
+// rollback: go back to the kempt that was installed before the last update (install.sh keeps it
+// next to the program as kempt.prev). The two swap places, so running it again undoes it.
 func rollback() {
 	me := self()
 	prev := me + ".prev"
 	if !exists(prev) {
-		die("there is no earlier weft to go back to here (" + prev + " is kept by the installer from the next update on)")
+		die("there is no earlier kempt to go back to here (" + prev + " is kept by the installer from the next update on)")
 	}
 	tmp := me + ".swap"
 	must(os.Rename(me, tmp))
 	must(os.Rename(prev, me))
 	must(os.Rename(tmp, prev))
 	if o, err := exec.Command(me, "install").CombinedOutput(); err != nil {
-		die("the earlier weft is in place but its install step failed:\n" + string(o))
+		die("the earlier kempt is in place but its install step failed:\n" + string(o))
 	}
-	// A weft from before v0.2.11 knows neither `version` nor `rollback`: say so, and how to return.
+	// A kempt from before v0.2.11 knows neither `version` nor `rollback`: say so, and how to return.
 	v, _ := exec.Command(me, "version").Output()
-	if m := regexp.MustCompile(`^weft \S+\n?$`).FindString(string(v)); m != "" {
-		out("weft is back on " + strings.TrimPrefix(strings.TrimSpace(m), "weft ") + ". The one you left is kept: weft rollback again returns to it.")
+	if m := regexp.MustCompile(`^kempt \S+\n?$`).FindString(string(v)); m != "" {
+		out("kempt is back on " + strings.TrimPrefix(strings.TrimSpace(m), "kempt ") + ". The one you left is kept: kempt rollback again returns to it.")
 		return
 	}
-	out("weft is back on the one installed before (older than v0.2.11, so it can't say its version or roll forward itself). To return to the newest: curl -fsSL https://raw.githubusercontent.com/cameronspears/weft/main/install.sh | sh")
+	out("kempt is back on the one installed before (older than v0.2.11, so it can't say its version or roll forward itself). To return to the newest: curl -fsSL https://raw.githubusercontent.com/cameronspears/kempt/main/install.sh | sh")
 }
 
-// readSettings: Claude Code's settings.json, read so that writing it back changes only weft's
-// hook: a leading BOM (some editors on Windows write one) is set aside and kept, and values weft
+// readSettings: Claude Code's settings.json, read so that writing it back changes only kempt's
+// hook: a leading BOM (some editors on Windows write one) is set aside and kept, and values kempt
 // doesn't touch keep their exact text. why says what is wrong if it can't be read as JSON.
 func readSettings(sp string) (st *Obj, bom string, why string) {
 	s, ok := read(sp)
@@ -342,11 +342,11 @@ func install(args []string) {
 	sp := filepath.Join(claudeDir(), "settings.json")
 	st, bom, why := readSettings(sp)
 	if why != "" && !contains(args, "--git-only") { // before anything changes: all of install, or none
-		die(why + "; fix it or run: weft install --git-only. Nothing was changed.")
+		die(why + "; fix it or run: kempt install --git-only. Nothing was changed.")
 	}
 	l := live()
 	must(os.MkdirAll(l, 0o755))
-	bin := filepath.Join(l, "weft")
+	bin := filepath.Join(l, "kempt")
 	src, err := os.ReadFile(self())
 	must(err)
 	// Swapped in whole: git may be running the old program as a merge driver this instant, and
@@ -354,9 +354,9 @@ func install(args []string) {
 	must(os.WriteFile(bin+".new", src, 0o755))
 	must(os.Rename(bin+".new", bin))
 	var done []J
-	// 1. git: every repo merges through weft
-	Git("config", "--global", "merge.weft.name", "code-aware merge for parallel agents")
-	Git("config", "--global", "merge.weft.driver", driverCmd(bin))
+	// 1. git: every repo merges through kempt
+	Git("config", "--global", "merge.kempt.name", "code-aware merge for parallel agents")
+	Git("config", "--global", "merge.kempt.driver", driverCmd(bin))
 	if _, set := TryGit("config", "--global", "rerere.enabled"); !set { // a "false" of the user's own stays
 		Git("config", "--global", "rerere.enabled", "true")
 	}
@@ -364,9 +364,9 @@ func install(args []string) {
 	_ = os.MkdirAll(filepath.Dir(f), 0o755)
 	lines := []string{mark}
 	for _, x := range files {
-		lines = append(lines, x+" merge=weft")
+		lines = append(lines, x+" merge=kempt")
 	}
-	block := strings.Join(append(lines, "*-lock.json merge=text", "*.lock merge=text", "# weft end"), "\n") + "\n"
+	block := strings.Join(append(lines, "*-lock.json merge=text", "*.lock merge=text", "# kempt end"), "\n") + "\n"
 	have := ""
 	if s, ok := read(f); ok {
 		have = replaceFirstRe(markedBlock(), s, "")
@@ -385,28 +385,28 @@ func install(args []string) {
 			st.Set("hooks", hooks)
 		}
 		pre, _ := hooks.vals["PreToolUse"].([]J)
-		pre = dropWeftHooks(pre)
+		pre = dropKemptHooks(pre)
 		pre = append(pre, obj("matcher", "Edit|Write|MultiEdit|Bash", "hooks", []J{obj("type", "command", "command", `"`+bin+`" hook`, "timeout", 10)}))
 		hooks.Set("PreToolUse", pre)
 		_ = os.MkdirAll(claudeDir(), 0o755)
 		must(writeSettings(sp, st, bom))
 		done = append(done, "Claude Code warns an agent before it edits a function another agent is changing, and stops a `git reset --soft main` that would undo others' work")
-		// 3. Claude Code: how to use weft, in the global CLAUDE.md
+		// 3. Claude Code: how to use kempt, in the global CLAUDE.md
 		mp := filepath.Join(claudeDir(), "CLAUDE.md")
 		md, _ := read(mp)
-		md = replaceFirstRe(regexp.MustCompile(`<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?`), md, "")
+		md = replaceFirstRe(regexp.MustCompile(`<!-- kempt:start -->[\s\S]*?<!-- kempt:end -->\n?`), md, "")
 		md = dropOldSection(md)
 		md = replaceFirstRe(regexp.MustCompile(`[\t\n\v\f\r ]*$`), md, "\n\n")
 		must(os.WriteFile(mp, []byte(md+agentNote+"\n"), 0o644))
-		done = append(done, "agents are told how to use weft (in ~/.claude/CLAUDE.md)")
+		done = append(done, "agents are told how to use kempt (in ~/.claude/CLAUDE.md)")
 	}
-	out(obj("ok", true, "on", done, "running", l, "undo", "weft off"))
+	out(obj("ok", true, "on", done, "running", l, "undo", "kempt off"))
 }
 
-// dropOldSection: an older unmarked "# Git with several agents (weft)" section, up to the next
+// dropOldSection: an older unmarked "# Git with several agents (kempt)" section, up to the next
 // "# " heading or the end.
 func dropOldSection(md string) string {
-	start := regexp.MustCompile(`(?m)^# Git with several agents \(weft\)\n`).FindStringIndex(md)
+	start := regexp.MustCompile(`(?m)^# Git with several agents \(kempt\)\n`).FindStringIndex(md)
 	if start == nil {
 		return md
 	}
@@ -427,7 +427,7 @@ func contains(a []string, s string) bool {
 }
 
 func off() {
-	for _, k := range []string{"merge.weft.name", "merge.weft.driver"} {
+	for _, k := range []string{"merge.kempt.name", "merge.kempt.driver"} {
 		TryGit("config", "--global", "--unset", k)
 	}
 	f := globalAttr()
@@ -439,7 +439,7 @@ func off() {
 	if why == "" && exists(sp) {
 		if hooks, ok := st.vals["hooks"].(*Obj); ok {
 			if pre, ok := hooks.vals["PreToolUse"].([]J); ok {
-				pre = dropWeftHooks(pre)
+				pre = dropKemptHooks(pre)
 				if len(pre) == 0 {
 					hooks.Del("PreToolUse")
 				} else {
@@ -453,17 +453,17 @@ func off() {
 	}
 	mp := filepath.Join(claudeDir(), "CLAUDE.md")
 	if s, ok := read(mp); ok {
-		must(os.WriteFile(mp, []byte(replaceFirstRe(regexp.MustCompile(`\n*<!-- weft:start -->[\s\S]*?<!-- weft:end -->\n?`), s, "\n")), 0o644))
+		must(os.WriteFile(mp, []byte(replaceFirstRe(regexp.MustCompile(`\n*<!-- kempt:start -->[\s\S]*?<!-- kempt:end -->\n?`), s, "\n")), 0o644))
 	}
 	plain := "git merges like plain git again everywhere (rerere stays on; it only remembers your own fixes)"
 	if why != "" {
 		// Said plainly: this once reported the hook removed when it was still there.
-		out(obj("ok", false, "off", []J{plain, "the weft notes in ~/.claude/CLAUDE.md are removed"},
-			"notDone", "the Claude Code hook is still in "+sp+": "+why+", so weft left it alone (with weft off, the hook says nothing)",
-			"next", "fix the JSON in "+sp+" (or delete weft's \"hook\" entry under PreToolUse by hand), then run weft off again"))
+		out(obj("ok", false, "off", []J{plain, "the kempt notes in ~/.claude/CLAUDE.md are removed"},
+			"notDone", "the Claude Code hook is still in "+sp+": "+why+", so kempt left it alone (with kempt off, the hook says nothing)",
+			"next", "fix the JSON in "+sp+" (or delete kempt's \"hook\" entry under PreToolUse by hand), then run kempt off again"))
 		exit(1)
 	}
-	out(obj("ok", true, "off", []J{plain, "the Claude Code hook and the weft notes in ~/.claude/CLAUDE.md are removed"}))
+	out(obj("ok", true, "off", []J{plain, "the Claude Code hook and the kempt notes in ~/.claude/CLAUDE.md are removed"}))
 }
 
 // git calls this with: base file, ours file (write result here), theirs file, path.
@@ -485,10 +485,10 @@ func mergeDriver(a []string) {
 	if g := repoOf("."); g != nil && r.how != "line" {
 		keepMerge(g.common, a[3], base, ours, theirs, r)
 	}
-	// diary: every merge git couldn't do alone, so anything odd can be traced later (weft report)
+	// diary: every merge git couldn't do alone, so anything odd can be traced later (kempt report)
 	if g := repoOf("."); g != nil {
 		line := stringify(obj("at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "file", a[3], "how", r.how, "conflict", r.conflict, "branch", headOf(g.gitDir, g.common).branch), "")
-		if fh, err := os.OpenFile(filepath.Join(g.common, "weft-merges.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		if fh, err := os.OpenFile(filepath.Join(g.common, "kempt-merges.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 			_, _ = fh.WriteString(line + "\n")
 			fh.Close()
 		}
@@ -1332,7 +1332,7 @@ func startProgress(cmd, first string) *progress {
 				return
 			case <-t.C:
 				p.mu.Lock()
-				fmt.Fprintf(os.Stderr, "weft %s: still working, %d s so far (%s)\n", cmd, int(time.Since(t0).Seconds()), p.now)
+				fmt.Fprintf(os.Stderr, "kempt %s: still working, %d s so far (%s)\n", cmd, int(time.Since(t0).Seconds()), p.now)
 				p.mu.Unlock()
 				t.Reset(15 * time.Second)
 			}
@@ -1346,7 +1346,7 @@ func (p *progress) end()            { close(p.done) }
 func sync_(args []string) {
 	r := repo()
 	if contains(args, "-m") && !contains(args, "--squash") { // (it was once quietly ignored)
-		fmt.Fprintln(os.Stderr, "weft sync -m names the one commit --squash folds your work into, so it needs --squash: weft sync --squash -m \"...\". Nothing was done.")
+		fmt.Fprintln(os.Stderr, "kempt sync -m names the one commit --squash folds your work into, so it needs --squash: kempt sync --squash -m \"...\". Nothing was done.")
 		exit(2)
 	}
 	for _, note := range recoverInterrupted(r) {
@@ -1365,7 +1365,7 @@ func sync_(args []string) {
 	// Other agents' work lands on local main, so fetching only catches pushes from elsewhere. One
 	// fetch every 30 seconds serves every agent on this machine (a fetch from GitHub takes ~0.4 s).
 	// A fetch that fails or stalls costs at most 30 s and isn't fatal: sync goes on with what's here.
-	stamp := filepath.Join(r.common, "weft-fetched")
+	stamp := filepath.Join(r.common, "kempt-fetched")
 	fetch := regexp.MustCompile(`(?m)^\s*\[remote\s`).MatchString(cfg) && nowMs()-mtimeMs(stamp) > 30e3
 	p := startProgress("sync", "fetching from the remote")
 	defer p.end()
@@ -1379,8 +1379,8 @@ func sync_(args []string) {
 		fetched <- false
 	}
 	if exists(filepath.Join(r.gitDir, "rebase-merge")) || exists(filepath.Join(r.gitDir, "rebase-apply")) {
-		// (weft once answered "already up to date" here: mid-rebase, HEAD sits on top of main)
-		die("a rebase is in progress in this folder, so there is nothing to sync yet. If you were fixing a conflict: finish the edit, git add the file, then git -c core.editor=true rebase --continue. To drop it and go back to how your branch was: git rebase --abort. Then run weft sync again.")
+		// (kempt once answered "already up to date" here: mid-rebase, HEAD sits on top of main)
+		die("a rebase is in progress in this folder, so there is nothing to sync yet. If you were fixing a conflict: finish the edit, git add the file, then git -c core.editor=true rebase --continue. To drop it and go back to how your branch was: git rebase --abort. Then run kempt sync again.")
 	}
 	status, err := gitIn("", []string{"status", "--porcelain", "-z", "--untracked-files=no"}, nil)
 	if err != nil {
@@ -1404,8 +1404,8 @@ func sync_(args []string) {
 		if len(fs) > 3 {
 			fs, more = fs[:3], " and "+itoa(len(fs)-3)+" more"
 		}
-		die("weft sync needs your changes committed first (" + strings.Join(fs, ", ") + more + "). " +
-			"A normal commit is fine: git add -A && git commit -m \"what you changed\". Then run weft sync again.")
+		die("kempt sync needs your changes committed first (" + strings.Join(fs, ", ") + more + "). " +
+			"A normal commit is fine: git add -A && git commit -m \"what you changed\". Then run kempt sync again.")
 	}
 	up := upstream(r.common)
 	if contains(args, "--squash") { // one commit to rebase: conflicts get resolved once, not once per commit
@@ -1422,7 +1422,7 @@ func sync_(args []string) {
 		die(noSharedHistory(r.common, up))
 	}
 	if why := newFileClash(r.top, base, upSha, "land"); why != "" {
-		die("weft sync didn't move your branch: " + why)
+		die("kempt sync didn't move your branch: " + why)
 	}
 	p.at("putting your commits on top of " + up)
 	res, ok, why := tryRebase(up, before, base, p)
@@ -1469,10 +1469,10 @@ func sync_(args []string) {
 			conflicts = append(conflicts, c)
 		}
 	}
-	if len(files) == 0 { // not a conflict: the rebase stopped for another reason, or weft's check after it failed
+	if len(files) == 0 { // not a conflict: the rebase stopped for another reason, or kempt's check after it failed
 		next := "run git status to see why the rebase stopped; to give up: git rebase --abort"
 		if !exists(filepath.Join(r.gitDir, "rebase-merge")) && !exists(filepath.Join(r.gitDir, "rebase-apply")) {
-			next = "your commits are on top of " + up + ", but weft's check afterwards failed; weft land checks again before main moves"
+			next = "your commits are on top of " + up + ", but kempt's check afterwards failed; kempt land checks again before main moves"
 		}
 		out(obj("ok", false, "next", next))
 		exit(1)
@@ -1484,7 +1484,7 @@ func sync_(args []string) {
 		quoted[i] = shQuote(shown[i])
 	}
 	next := "edit the marked spots, keeping what both sides wanted, then: git add " + strings.Join(quoted, " ") +
-		" && git -c core.editor=true rebase --continue, then weft sync again. (To give up: git rebase --abort)"
+		" && git -c core.editor=true rebase --continue, then kempt sync again. (To give up: git rebase --abort)"
 	o := obj("ok", false, "files", shown, "next", next)
 	if mine != "" {
 		o.Set("yourCommit", mine)
@@ -1518,9 +1518,9 @@ func rebaseRefusedNext(stderr string, rel func(string) string) string {
 		}
 	}
 	if len(fs) > 0 {
-		return "main now has " + strings.Join(fs, ", ") + ", and the same name here is a file you never committed. Move or delete it (or commit it, if it's yours), then weft sync again."
+		return "main now has " + strings.Join(fs, ", ") + ", and the same name here is a file you never committed. Move or delete it (or commit it, if it's yours), then kempt sync again."
 	}
-	return "fix what git names above, then weft sync again"
+	return "fix what git names above, then kempt sync again"
 }
 
 func abs(n int) int {
@@ -1580,7 +1580,7 @@ func blameOn(f, upText, chunk string, near int, base, upSha string) string {
 }
 
 // tryRebase: the rebase and what follows it; ok=false if any of it failed (then: stuck). why is
-// what git said when the rebase itself failed ("" when it ran and weft's check after it failed).
+// what git said when the rebase itself failed ("" when it ran and kempt's check after it failed).
 func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool, why string) {
 	defer func() {
 		if e := recover(); e != nil {
@@ -1626,18 +1626,18 @@ func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool, why str
 		}
 	}
 	if len(fixes) > 0 && carryRenames(".", base, mainTip, fixes) > 0 {
-		// weft's own mechanical commit, like its others: the repo's pre-commit hook is for the
+		// kempt's own mechanical commit, like its others: the repo's pre-commit hook is for the
 		// agent's work, and one that refused here left the edits behind with sync saying ok.
-		if _, err := gitIn("", []string{"commit", "-q", "--no-verify", "-am", "weft: carry renames into new code (" + joinJ(names) + ")"}, nil); err == nil {
+		if _, err := gitIn("", []string{"commit", "-q", "--no-verify", "-am", "kempt: carry renames into new code (" + joinJ(names) + ")"}, nil); err == nil {
 			res.Set("carried", names)
 		} else {
-			Git("reset", "-q", "--hard") // only weft's edits: sync starts with nothing uncommitted
-			rest = append(rest, "main renamed "+joinJ(names)+" and your new code still uses the old name; weft couldn't commit the rename here ("+gitReason(err.(*gitErr).stderr)+"), so it put the files back as they were")
+			Git("reset", "-q", "--hard") // only kempt's edits: sync starts with nothing uncommitted
+			rest = append(rest, "main renamed "+joinJ(names)+" and your new code still uses the old name; kempt couldn't commit the rename here ("+gitReason(err.(*gitErr).stderr)+"), so it put the files back as they were")
 		}
 	}
 	if len(rest) > 0 {
 		res.Set("heads_up", rest)
-		res.Set("next", "fix these before landing (weft land will refuse them otherwise)")
+		res.Set("next", "fix these before landing (kempt land will refuse them otherwise)")
 	}
 	return res, true, ""
 }
@@ -1656,7 +1656,7 @@ func commit(args []string) {
 	}
 	i := indexOf(args, "-m")
 	if i < 0 || i+1 >= len(args) || args[i+1] == "" {
-		die(`usage: weft commit -m "message" [files...]`)
+		die(`usage: kempt commit -m "message" [files...]`)
 	}
 	msg := args[i+1]
 	var fs []string
@@ -1810,7 +1810,7 @@ func hook() {
 				return
 			}
 		}
-		if r := repoOf(input.Cwd); r != nil && weftOn(r.common) { // (off means off: no recovery, no notes)
+		if r := repoOf(input.Cwd); r != nil && kemptOn(r.common) { // (off means off: no recovery, no notes)
 			say(append(recoverInterrupted(r), inboxTake(r.gitDir)...))
 		}
 		return
@@ -1820,8 +1820,8 @@ func hook() {
 		return
 	}
 	r := repoOf(filepath.Dir(file))
-	if r == nil || !weftOn(r.common) {
-		return // not a repo, or weft is off for it: say nothing
+	if r == nil || !kemptOn(r.common) {
+		return // not a repo, or kempt is off for it: say nothing
 	}
 	inbox := append(recoverInterrupted(r), inboxTake(r.gitDir)...) // before an edit lands on no branch
 	defer func() { say(inbox) }()
@@ -2019,7 +2019,7 @@ func hook() {
 				if err == nil && (blobId([]byte(mineNow)) == st.Main || blobId([]byte(asGitSees(mineNow, ""))) == st.Main) {
 					continue // landed, and I have it already (CRLF line ends or not)
 				}
-				say = "already landed it on main: run weft sync to get it before you edit"
+				say = "already landed it on main: run kempt sync to get it before you edit"
 			case "committed":
 				say = "has it committed, not landed yet"
 				if st.Subj != "" {
@@ -2036,15 +2036,15 @@ func hook() {
 	if len(notes) == 0 {
 		return
 	}
-	inbox = append(inbox, "weft: another agent is changing the same part of "+rel+".\n"+strings.Join(notes, "\n")+"\n"+
-		"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (weft land).")
+	inbox = append(inbox, "kempt: another agent is changing the same part of "+rel+".\n"+strings.Join(notes, "\n")+"\n"+
+		"Different functions merge cleanly; the same lines will clash. If you can, change something else, keep it small, and land soon (kempt land).")
 }
 
 // ---------- checks: pass, or at least add no new errors ----------
-// runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = weft's.
+// runCmdEnv: "" and ok=true when the command passes; its output when it fails. env nil = kempt's.
 func runCmdEnv(check string, env []string) (string, bool) {
 	cmd := checkCmd(check, env)
-	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder weft was run from
+	cmd.Dir = repo().top // where `npm test` and `make` work, whichever folder kempt was run from
 	var o, e strings.Builder
 	cmd.Stdout, cmd.Stderr = &o, &e
 	// A check that leaves something running in the background (`server & npm test`, a watcher)
@@ -2171,7 +2171,7 @@ func rename(args []string) {
 		}
 	}
 	if len(pos) < 2 || pos[0] == "" || pos[1] == "" {
-		die("usage: weft rename <old-name> <new-name> [--in Class] [--file path] [--dry-run] [--no-check]")
+		die("usage: kempt rename <old-name> <new-name> [--in Class] [--file path] [--dry-run] [--no-check]")
 	}
 	from, to := pos[0], pos[1]
 	must(os.Chdir(repo().top)) // (read from .git directly, as the other commands do)
@@ -2224,13 +2224,13 @@ func rename(args []string) {
 		if contains(args, "--no-check") {
 			return ""
 		}
-		if c, ok := TryGit("config", "weft.check"); ok && c != "" {
+		if c, ok := TryGit("config", "kempt.check"); ok && c != "" {
 			return c
 		}
 		return renameCheck()
 	}
 	if plan.needsCheck && checkCmd() == "" {
-		out(obj("ok", false, "refused", from+` has look-alikes, so weft needs a type check to sort them out, and this project has none set (git config weft.check "npx tsc --noEmit")`))
+		out(obj("ok", false, "refused", from+` has look-alikes, so kempt needs a type check to sort them out, and this project has none set (git config kempt.check "npx tsc --noEmit")`))
 		exit(1)
 	}
 	before := map[string]string{}
@@ -2260,7 +2260,7 @@ func rename(args []string) {
 				_ = os.WriteFile(p, []byte(before[p]), 0o644)
 			}
 		}
-		return "weft: stopped before the rename finished; every file is back as it was."
+		return "kempt: stopped before the rename finished; every file is back as it was."
 	}
 	for _, p := range order {
 		if t, ok := plan.texts[p]; ok && t != before[p] {
@@ -2269,7 +2269,7 @@ func rename(args []string) {
 	}
 	check := checkCmd()
 	if check == "" {
-		summary.Set("check", `none run (set one: git config weft.check "npm test")`)
+		summary.Set("check", `none run (set one: git config kempt.check "npm test")`)
 		out(withOk("ok", true))
 		return
 	}
@@ -2328,7 +2328,7 @@ func rename(args []string) {
 	}
 	failed, guided := run(), 0
 	// Let the type checker point at what the text alone couldn't tell: an error naming the new
-	// name at a spot weft changed is undone; an error naming the old name is renamed. Then again.
+	// name at a spot kempt changed is undone; an error naming the old name is renamed. Then again.
 	errRe := regexp.MustCompile(`(?m)^([^\t\n\v\f\r (][^(\n]*)\((\d+),(\d+)\): error TS\d+: ([^\n\r]*)$`)
 	// Go's compiler, the same way: "x.go:12:7: v.new undefined (type T has no field or method new)"
 	// and Rust's: "error[E0599]: no method named `new` found …\n  --> src/x.rs:12:7"
@@ -2405,7 +2405,7 @@ func rename(args []string) {
 		summary.Set("check", "passed: "+check+later)
 	}
 	if guided > 0 {
-		summary.Set("fixedWithChecks", itoa(guided)+" spots adjusted where the type checker showed weft was wrong")
+		summary.Set("fixedWithChecks", itoa(guided)+" spots adjusted where the type checker showed kempt was wrong")
 	}
 	out(withOk("ok", true))
 }
@@ -2464,13 +2464,13 @@ func lock(file, who string) (bool, *Obj) {
 	return true, nil
 }
 
-// landingHere: one `weft land` per folder at a time, held until weft exits. A second one here
+// landingHere: one `kempt land` per folder at a time, held until kempt exits. A second one here
 // took the first's queue entry for its own (a bare "not landed"), or found the folder off its
 // branch while the first was stacking in it. false, and the other's process id, if one runs.
 var hereFd *os.File
 
 func landingHere(gitDir string) (int, bool) {
-	f := filepath.Join(gitDir, "weft-land-here.lock")
+	f := filepath.Join(gitDir, "kempt-land-here.lock")
 	fh, err := os.OpenFile(f, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return 0, true // can't tell: go on as before
@@ -2495,7 +2495,7 @@ func unlockLanding() {
 	}
 }
 
-// Landing in batches (like a merge queue, but local): every agent that runs `weft land` joins a
+// Landing in batches (like a merge queue, but local): every agent that runs `kempt land` joins a
 // queue. Whoever gets the lock lands everyone waiting at once: stack each branch on main in turn
 // (code-aware merge, breaks-together check, rename carry), run the checks once, move main once.
 // If the batch fails its checks, it falls back to one at a time so one bad change can't block
@@ -2504,7 +2504,7 @@ var qd string
 
 func qdir() string {
 	if qd == "" {
-		qd = filepath.Join(repo().common, "weft-queue")
+		qd = filepath.Join(repo().common, "kempt-queue")
 	}
 	return qd
 }
@@ -2548,7 +2548,7 @@ func qwrite(e *Obj) {
 	must(os.Rename(t, f))
 }
 
-// qsweep: drop what dead weft processes left in the queue (a killed landing can't tidy up).
+// qsweep: drop what dead kempt processes left in the queue (a killed landing can't tidy up).
 func qsweep() {
 	ents, _ := os.ReadDir(qdir())
 	for _, e := range ents {
@@ -2607,7 +2607,7 @@ func num(o *Obj, k string) float64 { f, _ := o.vals[k].(float64); return f }
 func land(args []string) {
 	traceMark("land")
 	if contains(args, "-m") && !contains(args, "--squash") { // (it was quietly ignored)
-		fmt.Fprintln(os.Stderr, "weft land -m names the one commit --squash folds your work into, so it needs --squash: weft land --squash -m \"...\". Nothing was done.")
+		fmt.Fprintln(os.Stderr, "kempt land -m names the one commit --squash folds your work into, so it needs --squash: kempt land --squash -m \"...\". Nothing was done.")
 		exit(2)
 	}
 	r := repo()
@@ -2616,7 +2616,7 @@ func land(args []string) {
 		if pid != 0 {
 			who = " (process " + itoa(pid) + ")"
 		}
-		die("weft land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run weft land again")
+		die("kempt land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run kempt land again")
 	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
@@ -2625,7 +2625,7 @@ func land(args []string) {
 	m := mainBranch(r.common)
 	h := headOf(r.gitDir, r.common)
 	if h.branch == "" {
-		die("this folder isn't on a branch (a detached HEAD), so there is nothing to land. If your work is on a branch, git checkout <that branch>, then weft land")
+		die("this folder isn't on a branch (a detached HEAD), so there is nothing to land. If your work is on a branch, git checkout <that branch>, then kempt land")
 	}
 	if h.branch == m {
 		die("land from your own branch, not " + m)
@@ -2633,7 +2633,7 @@ func land(args []string) {
 	if _, shared := TryGit("merge-base", h.sha, m); !shared {
 		die(noSharedHistory(r.common, m))
 	}
-	lockFile := filepath.Join(r.common, "weft-land.lock")
+	lockFile := filepath.Join(r.common, "kempt-land.lock")
 	qsweep()
 	busySweep(r.common)
 	var hMu sync.Mutex       // h changes after a squash, and onStop runs on the signal's goroutine
@@ -2658,7 +2658,7 @@ func land(args []string) {
 			as = s
 		}
 		if as != "" {
-			return "weft: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run weft sync"
+			return "kempt: stopped, but your work had already landed on " + m + " (" + as[:min(7, len(as))] + "). Your branch wasn't brought level with " + m + " yet: run kempt sync"
 		}
 		return ""
 	}
@@ -2667,7 +2667,7 @@ func land(args []string) {
 	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "arriving"))
 	if Git("status", "--porcelain", "--untracked-files=no") != "" {
 		_ = os.Remove(qfile(h.branch))
-		die(`you have uncommitted changes: commit them first (weft commit -m "...")`)
+		die(`you have uncommitted changes: commit them first (kempt commit -m "...")`)
 	}
 	if mt := tip(r.common, m); mt != "" {
 		if base, ok := TryGit("merge-base", "HEAD", mt); ok {
@@ -2678,7 +2678,7 @@ func land(args []string) {
 		}
 	}
 	if contains(args, "--squash") {
-		// from where the branch left the main it synced onto: after weft sync onto an origin/main
+		// from where the branch left the main it synced onto: after kempt sync onto an origin/main
 		// that was ahead, folding from this machine's main swept the other machine's commits into
 		// this agent's one
 		fold(upstream(r.common), flagValue(args, "-m"))
@@ -2687,7 +2687,7 @@ func land(args []string) {
 		if mt := tip(r.common, m); mt != "" && isAncestor(r.common, strings.TrimSpace(Git("rev-parse", "HEAD")), mt) {
 			// nothing of this branch's own to mark: amending would land main's last commit again
 			_ = os.Remove(qfile(h.branch))
-			die("not landed: this branch has no commits of its own past " + m + ", so there is nothing to mark as replacing " + rp + ". Commit your work first, then weft land --replaces " + rp)
+			die("not landed: this branch has no commits of its own past " + m + ", so there is nothing to mark as replacing " + rp + ". Commit your work first, then kempt land --replaces " + rp)
 		}
 		addReplaces(rp)
 	}
@@ -2699,7 +2699,7 @@ func land(args []string) {
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
 	// nothing can't tell slow checks from a hang. A holder that something has paused (a memory
-	// manager stopped two weft runs for hours on 3 Dec 2026, and every landing queued behind them)
+	// manager stopped two kempt runs for hours on 3 Dec 2026, and every landing queued behind them)
 	// can't finish, and its lock can't safely be taken: after 2 minutes of that, stop and say so.
 	said, pausedSince, waitStart := time.Now().Add(5*time.Second), time.Time{}, time.Now()
 	var wake *waker
@@ -2717,7 +2717,7 @@ func land(args []string) {
 		}
 		if time.Now().After(until) {
 			_ = os.Remove(qfile(h.branch))
-			die("not landed: the landing queue has been busy for over an hour. Your work is committed and safe on your branch; run weft land again later")
+			die("not landed: the landing queue has been busy for over an hour. Your work is committed and safe on your branch; run kempt land again later")
 		}
 		if time.Now().After(said) {
 			said = time.Now().Add(30 * time.Second)
@@ -2729,12 +2729,12 @@ func land(args []string) {
 				}
 				if time.Since(pausedSince) > 2*time.Minute {
 					_ = os.Remove(qfile(h.branch))
-					die("not landed: the landing queue is held by " + who + "'s landing (process " + itoa(pid) + "), and something on this machine has paused that process, so it can't finish. Your work is committed and safe on your branch. Tell the owner; once that process is resumed or stopped, run weft land again")
+					die("not landed: the landing queue is held by " + who + "'s landing (process " + itoa(pid) + "), and something on this machine has paused that process, so it can't finish. Your work is committed and safe on your branch. Tell the owner; once that process is resumed or stopped, run kempt land again")
 				}
-				fmt.Fprintf(os.Stderr, "weft land: waiting for %s's landing, which is paused (process %d)\n", who, pid)
+				fmt.Fprintf(os.Stderr, "kempt land: waiting for %s's landing, which is paused (process %d)\n", who, pid)
 			} else {
 				pausedSince = time.Time{}
-				fmt.Fprintf(os.Stderr, "weft land: waiting for %s's landing to finish\n", who)
+				fmt.Fprintf(os.Stderr, "kempt land: waiting for %s's landing to finish\n", who)
 			}
 		}
 		// Wake when my entry changes (a leader landed or refused me) or the lock is let go. Where
@@ -2814,7 +2814,7 @@ func leadLater(batch []*Obj, m, myBranch string) (ok bool) {
 			if _, quiet := x.(exitCode); !quiet {
 				fmt.Fprintln(os.Stderr, x)
 			}
-			fmt.Fprintln(os.Stderr, "weft land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
+			fmt.Fprintln(os.Stderr, "kempt land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
 			ok = false
 		}
 	}()
@@ -2866,7 +2866,7 @@ type onEntry struct {
 func leadBatch(batch []*Obj, m, myBranch string) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
-	check, _ := TryGit("config", "weft.check")                      // "": the project's own check script, read from the batch's package.json
+	check, _ := TryGit("config", "kempt.check")                      // "": the project's own check script, read from the batch's package.json
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	var gd guard
 	gd.load(g.common)
@@ -2880,7 +2880,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			// Nobody else's fault: lead nothing, so the others can land with another leader.
 			busyEnd(g.gitDir)
 			if e := qread(myBranch); e != nil && str(e, "status") == "waiting" {
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "lead the landing", "ok", false, "why", way[0]+" in this folder isn't tracked by git, the work being landed writes that path, and weft couldn't move it out of the way ("+err.Error()+")")}, "next", "nothing changed: move "+way[0]+" out of this folder, then run weft land again"))
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "lead the landing", "ok", false, "why", way[0]+" in this folder isn't tracked by git, the work being landed writes that path, and kempt couldn't move it out of the way ("+err.Error()+")")}, "next", "nothing changed: move "+way[0]+" out of this folder, then run kempt land again"))
 			}
 			return false
 		}
@@ -3068,11 +3068,11 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			}
 		}
 		if allOk && len(all) > 0 {
-			// Merges git does cleanly alone are weft's answer anyway (the driver tries git's line
+			// Merges git does cleanly alone are kempt's answer anyway (the driver tries git's line
 			// merge first), so this pass merges with git alone, one process per file instead of the
 			// driver's three. Anything git can't do stops it, and the one-at-a-time way below uses
 			// the full driver.
-			lineOnly := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
+			lineOnly := "merge.kempt.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
 			// One new commit per pick, in order: entry i's commits end at its tip. Made on objects
 			// alone where it can be (see chainPick); the folder then moves once, below.
 			revs, chained := chainPick(g, start, all, lineOnly)
@@ -3145,9 +3145,9 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			if !picked {
 				TryGit("cherry-pick", "--abort")
 				Git("reset", "-q", "--hard", save)
-				next := "run: weft sync   (it shows exactly where), then weft land"
+				next := "run: kempt sync   (it shows exactly where), then kempt land"
 				if why != "same lines changed on both sides" {
-					next = "that isn't a clash with main, and nothing changed: run weft land again, and if it stops the same way, fix what git names"
+					next = "that isn't a clash with main, and nothing changed: run kempt land again, and if it stops the same way, fix what git names"
 				}
 				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", why)}, "next", next))
 				continue
@@ -3168,12 +3168,12 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 					names = append(names, p.fix.from+" → "+p.fix.to)
 				}
 				if carryRenames(".", base, save, fixes) > 0 {
-					// --no-verify: weft's own mechanical commit (as in sync); a hook that refused it
+					// --no-verify: kempt's own mechanical commit (as in sync); a hook that refused it
 					// left the edits in the leader's folder for the next batch to pick up.
-					if _, ok := TryGit("commit", "-q", "--no-verify", "-am", "weft: carry renames into new code ("+joinJ(names)+")"); ok {
+					if _, ok := TryGit("commit", "-q", "--no-verify", "-am", "kempt: carry renames into new code ("+joinJ(names)+")"); ok {
 						carried, problems = names, nil
 					} else {
-						Git("reset", "-q", "--hard") // only weft's edits: the problems stand, as if never carried
+						Git("reset", "-q", "--hard") // only kempt's edits: the problems stand, as if never carried
 					}
 				}
 			}
@@ -3183,7 +3183,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				for _, p := range problems {
 					ps = append(ps, p.json())
 				}
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "breaks-together check", "ok", false, "problems", ps)}, "next", "fix these (run weft sync first to get main's changes), commit, and land again; or `weft land --anyway` if they are false alarms"))
+				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "breaks-together check", "ok", false, "problems", ps)}, "next", "fix these (run kempt sync first to get main's changes), commit, and land again; or `kempt land --anyway` if they are false alarms"))
 				continue
 			}
 			var replaced []clobber
@@ -3195,7 +3195,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 					why := refusal(refuse)
 					qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "keeps others' recent work", "ok", false, "why", why)}, "next", refuseNext))
 					for _, c := range refuse {
-						inboxAdd(g.common, c.rec.Top, "weft: "+str(e, "branch")+" tried to land a change that removes "+itoa(c.pct)+"% of what "+c.yours()+". weft stopped it and told them.")
+						inboxAdd(g.common, c.rec.Top, "kempt: "+str(e, "branch")+" tried to land a change that removes "+itoa(c.pct)+"% of what "+c.yours()+". kempt stopped it and told them.")
 					}
 					continue
 				}
@@ -3251,7 +3251,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		}
 		cs := obj("step", "checks", "ok", true, "ran", checks)
 		if ck.check == "" {
-			cs = obj("step", "checks", "ok", true, "note", `none set (git config weft.check "npm test")`)
+			cs = obj("step", "checks", "ok", true, "note", `none set (git config kempt.check "npm test")`)
 		}
 		var told []*Obj
 		mv := moving{Main: m, Tip: t, Recs: recs}
@@ -3277,8 +3277,8 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				// possible to fast-forward") told the agents nothing and left the note behind.
 				_ = os.Remove(movingFile(g.common))
 				for _, x := range r.on {
-					qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", m+" moved while this landing was being checked (a commit made on "+m+" directly, not through weft land), so this batch, checked against the old "+m+", can't go on top of it")},
-						"next", "nothing landed and nothing was lost: run weft land again, and it lands on the new "+m))
+					qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", m+" moved while this landing was being checked (a commit made on "+m+" directly, not through kempt land), so this batch, checked against the old "+m+", can't go on top of it")},
+						"next", "nothing landed and nothing was lost: run kempt land again, and it lands on the new "+m))
 				}
 				return
 			}
@@ -3291,7 +3291,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			}
 			for _, x := range r.on {
 				qwrite(x.e.copyWith("status", "refused", "steps", []J{obj("step", "move main", "ok", false, "why", why)},
-					"next", "nothing landed and "+m+" didn't move. Whoever works in "+dir+" needs to commit or stash those changes there; then run weft land again"))
+					"next", "nothing landed and "+m+" didn't move. Whoever works in "+dir+" needs to commit or stash those changes there; then run kempt land again"))
 			}
 			return
 		}
@@ -3299,7 +3299,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
 		for _, x := range r.on {
 			for _, c := range x.replaced {
-				inboxAdd(g.common, c.rec.Top, "weft: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
+				inboxAdd(g.common, c.rec.Top, "kempt: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
 			}
 		}
 		for _, e := range told {
@@ -3308,7 +3308,7 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		_ = os.Remove(movingFile(g.common))
 	}
 	refuseCheck := func(e *Obj, c checkResult) {
-		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run weft sync, fix, commit, land again"))
+		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run kempt sync, fix, commit, land again"))
 	}
 	defer func() {
 		gate() // if a stop is under way, it does the restore
@@ -3426,7 +3426,7 @@ func settle(e *Obj, m string, args []string) {
 	traceMark("settle")
 	defer traceMark("settled")
 	if e == nil { // my entry went missing from the queue: whatever happened, it can't be reported
-		die("not landed: weft lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run weft land again")
+		die("not landed: kempt lost track of this landing (its place in the queue was gone when it came to report). Your work is committed and safe on your branch; run kempt land again")
 	}
 	steps, _ := e.vals["steps"].([]J)
 	if steps == nil {
@@ -3455,11 +3455,11 @@ func settle(e *Obj, m string, args []string) {
 			if now != queued && !isAncestor(g.common, now, mt) {
 				// (on the first line: an agent that reads "landed" and stops there must see it)
 				if !isAncestor(g.common, queued, now) {
-					summary += ". Your branch moved while this landing waited, so it was left as it is; run weft sync, then weft land if there's more to land"
+					summary += ". Your branch moved while this landing waited, so it was left as it is; run kempt sync, then kempt land if there's more to land"
 				} else if n := strings.TrimSpace(Git("rev-list", "--count", queued+".."+now)); n == "1" {
-					summary += ". Not on " + m + " yet: the commit you made while this landing waited, left on your branch; run weft sync, then weft land"
+					summary += ". Not on " + m + " yet: the commit you made while this landing waited, left on your branch; run kempt sync, then kempt land"
 				} else {
-					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run weft sync, then weft land"
+					summary += ". Not on " + m + " yet: the " + n + " commits you made while this landing waited, left on your branch; run kempt sync, then kempt land"
 				}
 			} else if why := landedClash(g.top, queued, mt); why != "" {
 				// (another change in the same batch renamed what a file not committed yet uses)
@@ -3487,7 +3487,7 @@ func settle(e *Obj, m string, args []string) {
 				summary += ", pushed"
 			} else {
 				ge := err.(*gitErr)
-				why, fix := gitReason(ge.stderr), "run weft land --push again to push it"
+				why, fix := gitReason(ge.stderr), "run kempt land --push again to push it"
 				if regexp.MustCompile(`non-fast-forward|fetch first`).MatchString(ge.stderr) {
 					// Both mains have commits the other lacks (a pull request merged on GitHub while work
 					// landed here unpushed). Joining them is a judgement call, and the tempting way out, a
@@ -3495,9 +3495,9 @@ func settle(e *Obj, m string, args []string) {
 					why = "the remote's " + m + " has commits this machine's " + m + " doesn't, and this machine's has commits the remote doesn't"
 					fix = "the two need joining once, which is the owner's call: tell them, and never force-push to get past this"
 				} else if !netFlaky(ge) {
-					fix = "fix that, then run weft land --push again"
+					fix = "fix that, then run kempt land --push again"
 					if prePushHook() && !strings.Contains(ge.stderr, "! [") {
-						why, fix = "the repo's pre-push hook refused it; its output is below", "fix what the hook names, then run weft land --push again"
+						why, fix = "the repo's pre-push hook refused it; its output is below", "fix what the hook names, then run kempt land --push again"
 						details = append(details, strings.Split(jsTrim(jsTail(ge.stderr, 1500)), "\n")...)
 					}
 				}
@@ -3514,7 +3514,7 @@ func settle(e *Obj, m string, args []string) {
 		}
 	} else {
 		// (never a bare "not landed": a failed step below says why)
-		summary = "not landed: its turn never came (the entry says \"" + str(e, "status") + "\"). Your work is committed and safe on your branch; run weft land again"
+		summary = "not landed: its turn never came (the entry says \"" + str(e, "status") + "\"). Your work is committed and safe on your branch; run kempt land again"
 		for _, st := range steps {
 			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
 				why, more := stepWhy(o)
@@ -3584,7 +3584,7 @@ func stepWhy(o *Obj) (string, []string) {
 }
 
 // autoCheck: no check set? Use the project's own quick check if package.json has one (at the top
-// of the repo, not wherever weft was run from).
+// of the repo, not wherever kempt was run from).
 // renameCheck: the check a rename runs when the project sets none: its own, or else the
 // compiler's type check (land doesn't use this: it never adds a check the project didn't ask for).
 func renameCheck() string {
@@ -3625,35 +3625,35 @@ func autoCheck() string {
 	return ""
 }
 
-const usage = `usage: weft <command>
+const usage = `usage: kempt <command>
   install   turn on for every git repo on this Mac, plus Claude Code's warning hook and agent
-            notes (--git-only for just git). Undo: weft off
+            notes (--git-only for just git). Undo: kempt off
   off       back to plain git everywhere (and removes the Claude Code hook and notes)
-  version   which weft this is
-  rollback  go back to the weft installed before the last update (again to return)
+  version   which kempt this is
+  rollback  go back to the kempt installed before the last update (again to return)
   notes     print the agent instructions, to paste into AGENTS.md for other agents
-  report    is weft helping? merges it finished, landings and refusals in this repo, from its
+  report    is kempt helping? merges it finished, landings and refusals in this repo, from its
             own diaries (--all for every repo on this Mac, --days N, --json)
   setup     turn on for this repo only
   status    where am I, and which other agents are editing the same functions
   sync      catch up with main; if stuck, says exactly which functions clash. --squash folds your
             commits into one first, so a conflict is resolved once
-  commit    weft commit -m "msg" [files]  (also catches changes made by commit hooks)
+  commit    kempt commit -m "msg" [files]  (also catches changes made by commit hooks)
   land      put my branch on main, together with everyone else waiting, checked for 'breaks
-            together' and by the project's checks (git config weft.check "npm test"): run once
+            together' and by the project's checks (git config kempt.check "npm test"): run once
             per batch, never twice on the same code; a failing change is found with the fast
             step that failed. Refuses a change that wipes out most of what another agent landed
             in the last 6 hours (--replaces <commit> if you mean it). --push to push main after;
             --squash [-m "msg"] to land your commits as one; --json for the full report
-  rename    weft rename <old> <new>: rename a function, method, class, type or constant everywhere it's
+  rename    kempt rename <old> <new>: rename a function, method, class, type or constant everywhere it's
             used (only real code: not strings, comments or same-named fields of other objects);
             runs the checks and undoes everything if they fail. --dry-run to preview
   hook      (for Claude Code) warn an agent before it edits a function another agent is changing`
 
 // dropGitEnv: git sets GIT_DIR (and in hooks GIT_INDEX_FILE) for its hooks and for `!` aliases.
-// weft finds the repo from the folder it runs in and runs git in other folders (the leader's,
+// kempt finds the repo from the folder it runs in and runs git in other folders (the leader's,
 // main's), where an inherited GIT_DIR points every call at the wrong worktree: `git -c
-// alias.land='!weft land' land` said it landed, left main where it was and reset the branch to
+// alias.land='!kempt land' land` said it landed, left main where it was and reset the branch to
 // main, its commit only in the reflog. git starts aliases and hooks at the folder's top, so the
 // folder alone still says which repo this is. (The merge driver keeps them: git runs it mid-merge.)
 func dropGitEnv() {
@@ -3687,12 +3687,12 @@ func main() {
 		if len(args) > 0 {
 			cmd, rest = args[0], args[1:]
 		}
-		// Nothing runs on arguments weft doesn't understand: asking for help must never land work.
+		// Nothing runs on arguments kempt doesn't understand: asking for help must never land work.
 		if why := checkArgs(cmd, rest); why == "help" {
 			out(usage)
 			return
 		} else if why != "" {
-			fmt.Fprintln(os.Stderr, why+". Nothing was done. Run `weft` to see every command and its options.")
+			fmt.Fprintln(os.Stderr, why+". Nothing was done. Run `kempt` to see every command and its options.")
 			code = 2
 			return
 		}
@@ -3705,9 +3705,9 @@ func main() {
 		case "off":
 			off()
 		case "notes":
-			fmt.Println(strings.TrimSpace(regexp.MustCompile(`<!-- weft:(start|end) -->\n?`).ReplaceAllString(agentNote, "")))
+			fmt.Println(strings.TrimSpace(regexp.MustCompile(`<!-- kempt:(start|end) -->\n?`).ReplaceAllString(agentNote, "")))
 		case "version":
-			out("weft " + version)
+			out("kempt " + version)
 		case "rollback":
 			rollback()
 		case "report", "diary":

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// testRepo: a fresh repo in a temp folder with git's config isolated, and weft working in it
+// testRepo: a fresh repo in a temp folder with git's config isolated, and kempt working in it
 // (the current directory) until the test ends.
 func testRepo(t *testing.T) (dir string, git func(args ...string) string, write func(f, s string)) {
 	t.Helper()
@@ -89,7 +89,7 @@ func TestSplitAndKeepsShellState(t *testing.T) {
 	}
 }
 
-// TestChecksRunAtTop: weft land run from a subfolder finds the project's check in the top
+// TestChecksRunAtTop: kempt land run from a subfolder finds the project's check in the top
 // package.json and runs checks at the top (it used to skip them, or run them in the subfolder,
 // and remember a pass for that code).
 func TestChecksRunAtTop(t *testing.T) {
@@ -215,7 +215,7 @@ func TestMoveAside(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0], "notes.txt") {
 		t.Fatalf("notes: %q", notes)
 	}
-	if b, _ := os.ReadFile(filepath.Join(g.gitDir, "weft-kept", "notes.txt")); string(b) != "mine\n" {
+	if b, _ := os.ReadFile(filepath.Join(g.gitDir, "kempt-kept", "notes.txt")); string(b) != "mine\n" {
 		t.Errorf("notes.txt not kept: %q", b)
 	}
 	if exists(asideDir(g.gitDir)) {

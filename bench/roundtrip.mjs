@@ -1,6 +1,6 @@
 // Splitting then re-joining a file must give back the exact same bytes: through a merge, and for
 // code, through the pieces themselves (every piece's text, in order, is the file).
-import { merge, splitCode } from './weft.mjs';
+import { merge, splitCode } from './kempt.mjs';
 import { execFileSync } from 'node:child_process';
 const [repo, rev] = process.argv.slice(2);
 const KIND = new RegExp(process.env.KIND || String.raw`\.(m?[jt]sx?|md|go|py|rs)$`);

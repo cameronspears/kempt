@@ -1,5 +1,5 @@
-// Replay the real merges weft kept (<repo>/.git/weft-merges, written by the merge driver) through
-// this checkout's weft. For each: does weft still give the answer it gave then? And for the ones
+// Replay the real merges kempt kept (<repo>/.git/kempt-merges, written by the merge driver) through
+// this checkout's kempt. For each: does kempt still give the answer it gave then? And for the ones
 // it finished, does the result look right: every line either agent added is still there, and no
 // line both agents kept has gone? A "no" is a merge to read by eye, not proof it is wrong.
 // Read-only. One merge at a time, so it is light on the machine.
@@ -7,13 +7,13 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { merge } from './weft.mjs';
+import { merge } from './kempt.mjs';
 const repos = process.argv.slice(2).filter(a => !a.startsWith('--')), show = process.argv.includes('--show');
 const lines = t => t.split('\n').filter(l => l.trim());
 let n = 0, same = 0, changed = 0, finished = 0, odd = 0;
 for (const repo of repos) {
   let common; try { common = execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim(); } catch { console.log(`${repo}: not a git repo`); continue; }
-  const dir = join(common, 'weft-merges'); if (!existsSync(dir)) { console.log(`${repo.split('/').pop()}: no merges kept yet (weft keeps them from v0.2.11)`); continue; }
+  const dir = join(common, 'kempt-merges'); if (!existsSync(dir)) { console.log(`${repo.split('/').pop()}: no merges kept yet (kempt keeps them from v0.2.11)`); continue; }
   for (const f of readdirSync(dir).sort()) {
     let c; try { c = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
     n++;
@@ -31,5 +31,5 @@ for (const repo of repos) {
     }
   }
 }
-console.log(`${n} real merges replayed: ${same} same answer as then, ${changed} changed. Of ${finished} weft finished, ${odd} worth reading by eye.`);
+console.log(`${n} real merges replayed: ${same} same answer as then, ${changed} changed. Of ${finished} kempt finished, ${odd} worth reading by eye.`);
 process.exit(changed ? 1 : 0);

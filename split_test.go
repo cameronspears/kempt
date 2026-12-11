@@ -10,7 +10,7 @@ import (
 )
 
 // Half-typed JSX closers used to leave lineDepths short of a line, and cut then indexed past
-// the end: the hook and weft status crashed on a file mid-edit.
+// the end: the hook and kempt status crashed on a file mid-edit.
 func TestLineDepthsHalfTypedJsx(t *testing.T) {
 	for _, src := range []string{
 		"const a = <div></div\nfoo()\n",
@@ -60,7 +60,7 @@ func checkSplit(t *testing.T, file, text string) {
 }
 
 // TestSplitFuzz: random cuts, splices and junk in real sources (this repo's own scripts, plus
-// any folder in WEFT_FUZZ_DIR) must never crash a splitter. Deterministic, a few seconds.
+// any folder in KEMPT_FUZZ_DIR) must never crash a splitter. Deterministic, a few seconds.
 func TestSplitFuzz(t *testing.T) {
 	var corpus []string
 	add := func(p string) {
@@ -72,7 +72,7 @@ func TestSplitFuzz(t *testing.T) {
 	for _, p := range ms {
 		add(p)
 	}
-	if d := os.Getenv("WEFT_FUZZ_DIR"); d != "" {
+	if d := os.Getenv("KEMPT_FUZZ_DIR"); d != "" {
 		filepath.Walk(d, func(p string, fi os.FileInfo, err error) error {
 			if err == nil && fi.Mode().IsRegular() && splittable().MatchString(p) && !strings.Contains(p, "node_modules") {
 				add(p)
@@ -82,7 +82,7 @@ func TestSplitFuzz(t *testing.T) {
 	}
 	corpus = append(corpus, fuzzSeeds...)
 	budget := 2 * time.Second
-	if os.Getenv("WEFT_FUZZ_DIR") != "" {
+	if os.Getenv("KEMPT_FUZZ_DIR") != "" {
 		budget = 60 * time.Second
 	}
 	r := rand.New(rand.NewSource(1))

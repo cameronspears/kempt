@@ -29,7 +29,7 @@ func lineMerge(ours, base, theirs string) (mergeText, error) {
 		}
 		p = append(p, f)
 	}
-	// labelled like weft's own conflicts (without labels git would print the temp files' paths)
+	// labelled like kempt's own conflicts (without labels git would print the temp files' paths)
 	done := traced("git merge-file")
 	out, err := exec.Command(gitBin(), append([]string{"merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs"}, p...)...).Output()
 	done()

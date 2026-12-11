@@ -1,7 +1,7 @@
 package main
 
-// weft debug <what>: the merger's parts, JSON in on stdin and JSON out, for the benchmarks in
-// bench/ (they score weft on thousands of real cases without going through git each time).
+// kempt debug <what>: the merger's parts, JSON in on stdin and JSON out, for the benchmarks in
+// bench/ (they score kempt on thousands of real cases without going through git each time).
 
 import (
 	"encoding/json"
@@ -66,14 +66,14 @@ func debugCmd(args []string) {
 			a = append(a, p.json())
 		}
 		res = a
-	case "hog": // {} -> never answers: takes memory until weft's own ceiling stops it (for the safety net)
+	case "hog": // {} -> never answers: takes memory until kempt's own ceiling stops it (for the safety net)
 		var keep [][]byte
 		for {
 			keep = append(keep, make([]byte, 64<<20)) // counted at once, never touched: no real memory is used
 			time.Sleep(5 * time.Millisecond)
 		}
 	default:
-		die("usage: weft debug merge|line-merge|diff3|depths|split|breaks < input.json")
+		die("usage: kempt debug merge|line-merge|diff3|depths|split|breaks < input.json")
 	}
 	os.Stdout.WriteString(stringify(res, "") + "\n")
 }

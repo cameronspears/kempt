@@ -1,3 +1,3 @@
-module github.com/cameronspears/weft
+module github.com/cameronspears/kempt
 
 go 1.22

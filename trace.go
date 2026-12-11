@@ -1,6 +1,6 @@
 package main
 
-// WEFT_TRACE=<file>: append one line per process weft starts (and per marked step), for timing
+// KEMPT_TRACE=<file>: append one line per process kempt starts (and per marked step), for timing
 // where a command spends its time: "<pid> <start, µs since epoch> <µs taken> <what>". Off unless set.
 
 import (
@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var traceFile = os.Getenv("WEFT_TRACE")
+var traceFile = os.Getenv("KEMPT_TRACE")
 
 // traced: call at the start of something worth timing; call what it returns at the end.
 func traced(what ...string) func() {
@@ -40,7 +40,7 @@ func traceCPU() {
 	ms := func(t syscall.Timeval) string {
 		return strconv.FormatFloat(float64(t.Sec)*1e3+float64(t.Usec)/1e3, 'f', 1, 64)
 	}
-	traceMark("cpu weft " + ms(me.Utime) + " + " + ms(me.Stime) + " sys, children " + ms(kids.Utime) + " + " + ms(kids.Stime) + " sys")
+	traceMark("cpu kempt " + ms(me.Utime) + " + " + ms(me.Stime) + " sys, children " + ms(kids.Utime) + " + " + ms(kids.Stime) + " sys")
 }
 
 func traceLine(t time.Time, d time.Duration, what string) {

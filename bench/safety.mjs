@@ -1,5 +1,5 @@
 // The safety net's merge scorecard. Reads the JSON lines split.mjs and stuck.mjs print, compares
-// weft's scores per repo and scenario with bench/results/safety.json, and fails if weft got anything wrong
+// kempt's scores per repo and scenario with bench/results/safety.json, and fails if kempt got anything wrong
 // it didn't before, or got fewer right. UPDATE=1 writes the new scores as the baseline (only
 // after a real improvement: say why in the commit).
 // Usage: node bench/safety.mjs <file of JSON lines>
@@ -9,8 +9,8 @@ const now = {};
 for (const l of readFileSync(process.argv[2], 'utf8').split('\n')) {
   if (!l.startsWith('JSON ')) continue;
   const j = JSON.parse(l.slice(5));
-  if (j.score) now[`${j.repo} · split edits`] = { cases: j.cases, ...j.score.weft };
-  if (j.res) for (const [k, r] of Object.entries(j.res)) now[`${j.repo} · ${k}`] = { cases: r.cases, ...r.weft };
+  if (j.score) now[`${j.repo} · split edits`] = { cases: j.cases, ...j.score.kempt };
+  if (j.res) for (const [k, r] of Object.entries(j.res)) now[`${j.repo} · ${k}`] = { cases: r.cases, ...r.kempt };
 }
 if (!Object.keys(now).length) { console.log('no scores found: did the merge runs fail?'); process.exit(1); }
 if (process.env.UPDATE) { writeFileSync(base, JSON.stringify(now, null, 1) + '\n'); console.log('baseline written: bench/results/safety.json'); process.exit(0); }

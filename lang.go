@@ -1,6 +1,6 @@
 package main
 
-// Language profiles: what weft needs to know about a programming language to cut its files into
+// Language profiles: what kempt needs to know about a programming language to cut its files into
 // named pieces (functions, methods, types, imports, fields). JavaScript and TypeScript have their
 // own hand-tuned splitter (merge.go); every other language is one profile in the table below.
 // From a profile come the same pieces, so merging by function, clash warnings and the
@@ -43,7 +43,7 @@ type lang struct {
 	defName  *regexp.Regexp
 }
 
-// codeExts: every file extension weft splits by a profile here.
+// codeExts: every file extension kempt splits by a profile here.
 var codeExts = map[string]*lang{".go": goLang, ".py": pyLang, ".pyi": pyLang, ".rs": rustLang}
 
 // langOf: the profile for a file, or nil (JavaScript and TypeScript go through splitCode's own path).

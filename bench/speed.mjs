@@ -1,8 +1,8 @@
-// How long each weft command takes on a real project with many agents at once.
+// How long each kempt command takes on a real project with many agents at once.
 // Builds N worktrees of a copy of <repo>, each agent with its own edits to the project's
 // biggest file (half committed, half not), then times every command a few times and keeps the
-// best run. Pass several to compare (a .mjs runs under Node, e.g. an older weft from git history).
-// Usage: node bench/speed.mjs <repo> [agents=24] [weft binary=./weft] [other...]
+// best run. Pass several to compare (a .mjs runs under Node, e.g. an older kempt from git history).
+// Usage: node bench/speed.mjs <repo> [agents=24] [kempt binary=./kempt] [other...]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -12,12 +12,12 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)));
 const [src, n = '24', ...clis] = process.argv.slice(2);
 if (!src) { console.error('usage: node bench/speed.mjs <repo> [agents] [cli...]'); process.exit(1); }
-const CLIS = (clis.length ? clis : [join(HERE, 'weft')]).map(c => resolve(c));
+const CLIS = (clis.length ? clis : [join(HERE, 'kempt')]).map(c => resolve(c));
 const N = +n, T = process.env.TMPDIR || tmpdir();
 mkdirSync(T, { recursive: true });
-const W = join(realpathSync(T), 'weft-speed'); // the real path, as Claude Code passes it (macOS's /var is a link)
+const W = join(realpathSync(T), 'kempt-speed'); // the real path, as Claude Code passes it (macOS's /var is a link)
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
-// Isolate from the machine's own weft install and git config.
+// Isolate from the machine's own kempt install and git config.
 const env = { ...process.env, GIT_CONFIG_GLOBAL: join(W, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: join(W, 'xdg') };
 
 function build() {
@@ -48,7 +48,7 @@ function build() {
   return { main, big, spots };
 }
 
-// A .mjs runs under Node; anything else is a compiled weft.
+// A .mjs runs under Node; anything else is a compiled kempt.
 const launch = cli => cli.endsWith('.mjs') ? [process.execPath, cli] : [cli];
 const run = (cli, cwd, args, input) => {
   const t = process.hrtime.bigint();
@@ -63,7 +63,7 @@ if (process.env.BUILD_ONLY) { for (const cli of CLIS) run(cli, main, ['setup']);
 const me = join(W, 'a1'); // an agent with uncommitted work
 const lines = readFileSync(join(me, big), 'utf8').split('\n');
 const oldStr = lines[spots[Math.floor(1.5 * spots.length / N)] + 2]; // a line in the method agent 1 is editing
-// Merge-driver inputs: two agents adding different methods at the same spot (git stops; weft merges).
+// Merge-driver inputs: two agents adding different methods at the same spot (git stops; kempt merges).
 const md = join(W, 'merge'); mkdirSync(md, { recursive: true });
 const base = readFileSync(join(main, big), 'utf8'), bl = base.split('\n'), s = spots[spots.length >> 1];
 const side = add => { const c = [...bl]; c.splice(s, 0, add); return c.join('\n'); };
@@ -85,14 +85,14 @@ for (const cli of CLIS) {
   run(cli, main, ['setup']);
   for (const [name, cwd, args, input, prep] of cases) {
     const ms = [];
-    for (const f of ['weft-cache.json', 'weft-hook-cache.json']) rmSync(join(main, '.git', f), { force: true }); // start cold
+    for (const f of ['kempt-cache.json', 'kempt-hook-cache.json']) rmSync(join(main, '.git', f), { force: true }); // start cold
     for (let i = 0; i < R; i++) { prep?.(); const r = run(cli, cwd, args, input); if (r.code !== 0 && !(name.startsWith('merge') && r.code === 7)) { console.error(name, r.code, r.err.slice(-500)); } ms.push(r.ms); if (i === 0) (res[name] ??= []).push(r.out.trim()); }
     (res[name + ' ms'] ??= []).push(`${ms[0].toFixed(0)} / ${best(ms.slice(1)).toFixed(0)}`);
   }
 }
 // Batch landing: every agent lands at once (no check), timed until all are on main.
 for (const cli of CLIS) {
-  build(); run(cli, main, ['setup']); git(main, 'config', 'weft.check', 'true');
+  build(); run(cli, main, ['setup']); git(main, 'config', 'kempt.check', 'true');
   for (let a = 1; a < N; a += 2) { git(join(W, `a${a}`), 'add', '-A'); git(join(W, `a${a}`), 'commit', '-qm', `agent ${a}`); }
   const t = process.hrtime.bigint();
   const sh = Array.from({ length: N }, (_, a) => `(cd "${join(W, `a${a}`)}" && ${launch(cli).map(x => `"${x}"`).join(' ')} land > land.out 2>&1) &`).join('\n') + '\nwait';

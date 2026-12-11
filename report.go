@@ -1,8 +1,8 @@
 package main
 
-// weft report: is weft helping in real work, not just on benchmarks? Read from the diaries weft
-// already keeps in each repo's shared git dir: weft-merges.log (every merge git sent to weft) and
-// weft-lands.log (every `weft land`, and how it ended). Nothing leaves the machine.
+// kempt report: is kempt helping in real work, not just on benchmarks? Read from the diaries kempt
+// already keeps in each repo's shared git dir: kempt-merges.log (every merge git sent to kempt) and
+// kempt-lands.log (every `kempt land`, and how it ended). Nothing leaves the machine.
 
 import (
 	"encoding/json"
@@ -16,32 +16,32 @@ import (
 	"time"
 )
 
-// one line of weft-lands.log, written by settle when a `weft land` ends
+// one line of kempt-lands.log, written by settle when a `kempt land` ends
 type landTry struct {
 	At     int64  `json:"at"`
 	Branch string `json:"branch"`
 	Ok     bool   `json:"ok"`
 	Step   string `json:"step,omitempty"` // the step that stopped it
-	Ms     int64  `json:"ms"`             // from `weft land` to the answer
+	Ms     int64  `json:"ms"`             // from `kempt land` to the answer
 }
 
 func logLand(common string, t landTry) {
 	j, _ := json.Marshal(t)
-	if fh, err := os.OpenFile(filepath.Join(common, "weft-lands.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	if fh, err := os.OpenFile(filepath.Join(common, "kempt-lands.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		_, _ = fh.Write(append(j, '\n'))
 		fh.Close()
 	}
 }
 
-// keepMerge: every merge weft did more than pass through (finished, or handed back), with the
-// three versions it was given, in <git dir>/weft-merges. The diary says a merge happened; this
-// lets it be looked at and run again: is the answer right, and does a newer weft still give it
+// keepMerge: every merge kempt did more than pass through (finished, or handed back), with the
+// three versions it was given, in <git dir>/kempt-merges. The diary says a merge happened; this
+// lets it be looked at and run again: is the answer right, and does a newer kempt still give it
 // (node bench/replay.mjs)? Nothing leaves the machine. The newest 300 are kept; huge files aren't.
 func keepMerge(common, file, base, ours, theirs string, r mergeResult) {
 	if len(base)+len(ours)+len(theirs) > 1500000 {
 		return
 	}
-	dir := filepath.Join(common, "weft-merges")
+	dir := filepath.Join(common, "kempt-merges")
 	if os.MkdirAll(dir, 0o755) != nil {
 		return
 	}
@@ -82,10 +82,10 @@ type repoReport struct {
 	From     string            `json:"from,omitempty"`
 	To       string            `json:"to,omitempty"`
 	Stuck    int               `json:"gitStuck"`     // merges git couldn't finish alone
-	Finished int               `json:"weftFinished"` // of those, weft finished
+	Finished int               `json:"kemptFinished"` // of those, kempt finished
 	Left     int               `json:"leftToAgents"`
 	ByKind   map[string][2]int `json:"byKind"`  // kind -> [finished, stuck]
-	StopsAt  []fileCount       `json:"stopsAt"` // files weft most often handed back
+	StopsAt  []fileCount       `json:"stopsAt"` // files kempt most often handed back
 	Tried    int               `json:"landsTried"`
 	Landed   int               `json:"landed"`
 	Refused  map[string]int    `json:"notLanded"` // step -> count
@@ -112,7 +112,7 @@ func reportOf(common string, since time.Time) *repoReport {
 		}
 	}
 	stops := map[string]int{}
-	s, _ := read(filepath.Join(common, "weft-merges.log"))
+	s, _ := read(filepath.Join(common, "kempt-merges.log"))
 	for _, l := range lines(s) {
 		var m mergeRec
 		if json.Unmarshal([]byte(l), &m) != nil {
@@ -123,7 +123,7 @@ func reportOf(common string, since time.Time) *repoReport {
 			continue
 		}
 		if m.How == "line" && !m.Conflict {
-			continue // git finished it alone: weft only passed it through
+			continue // git finished it alone: kempt only passed it through
 		}
 		seen(t)
 		k := kindOf(m.File)
@@ -150,7 +150,7 @@ func reportOf(common string, since time.Time) *repoReport {
 		r.StopsAt = r.StopsAt[:3]
 	}
 	var waits []int64
-	s, _ = read(filepath.Join(common, "weft-lands.log"))
+	s, _ = read(filepath.Join(common, "kempt-lands.log"))
 	for _, l := range lines(s) {
 		var t landTry
 		if json.Unmarshal([]byte(l), &t) != nil || time.UnixMilli(t.At).Before(since) {
@@ -192,7 +192,7 @@ func kindOf(file string) string {
 	return e
 }
 
-// repos on this machine that have a weft diary: folders under home, a few levels down
+// repos on this machine that have a kempt diary: folders under home, a few levels down
 func diaryRepos() []string {
 	home, _ := os.UserHomeDir()
 	skip := map[string]bool{"Library": true, "node_modules": true, ".Trash": true, ".cache": true, ".npm": true, ".cargo": true, ".rustup": true, "go": true}
@@ -210,7 +210,7 @@ func diaryRepos() []string {
 			return fs.SkipDir
 		}
 		if n == ".git" {
-			if exists(filepath.Join(p, "weft-merges.log")) || exists(filepath.Join(p, "weft-lands.log")) {
+			if exists(filepath.Join(p, "kempt-merges.log")) || exists(filepath.Join(p, "kempt-lands.log")) {
 				set[p] = true
 			}
 			return fs.SkipDir
@@ -255,7 +255,7 @@ func report(args []string) {
 		return
 	}
 	if len(rs) == 0 {
-		out("No weft diaries found yet. They fill in as agents merge and land.")
+		out("No kempt diaries found yet. They fill in as agents merge and land.")
 		return
 	}
 	var all repoReport
@@ -271,13 +271,13 @@ func report(args []string) {
 		all.Landed += r.Landed
 	}
 	if len(rs) > 1 {
-		fmt.Printf("\nAll %d repos: weft finished %d of %d merges git couldn't (%s)", len(rs), all.Finished, all.Stuck, pct(all.Finished, all.Stuck))
+		fmt.Printf("\nAll %d repos: kempt finished %d of %d merges git couldn't (%s)", len(rs), all.Finished, all.Stuck, pct(all.Finished, all.Stuck))
 		if all.Tried > 0 {
 			fmt.Printf("; %d of %d landings went through", all.Landed, all.Tried)
 		}
 		fmt.Println(".")
 	}
-	fmt.Println("\nNot measured: whether a merge weft finished was quietly wrong. Your checks at landing are the guard for that.")
+	fmt.Println("\nNot measured: whether a merge kempt finished was quietly wrong. Your checks at landing are the guard for that.")
 }
 
 func pct(n, d int) string {
@@ -300,7 +300,7 @@ func (r *repoReport) text() string {
 	if r.Stuck == 0 {
 		b.WriteString("  Merges: git finished every one on its own.\n")
 	} else {
-		fmt.Fprintf(&b, "  Merges git couldn't finish: %d. weft finished %d (%s); %d went back to an agent.\n", r.Stuck, r.Finished, pct(r.Finished, r.Stuck), r.Left)
+		fmt.Fprintf(&b, "  Merges git couldn't finish: %d. kempt finished %d (%s); %d went back to an agent.\n", r.Stuck, r.Finished, pct(r.Finished, r.Stuck), r.Left)
 		var ks []string
 		for k := range r.ByKind {
 			ks = append(ks, k)
@@ -322,11 +322,11 @@ func (r *repoReport) text() string {
 		}
 	}
 	if r.Tried == 0 {
-		b.WriteString("  Landings: none recorded yet. weft land records each one from now on.\n")
+		b.WriteString("  Landings: none recorded yet. kempt land records each one from now on.\n")
 	} else {
 		fmt.Fprintf(&b, "  Landings: %d tried, %d landed", r.Tried, r.Landed)
 		if r.Landed > 0 {
-			fmt.Fprintf(&b, " (median %.1f s from weft land to landed)", float64(r.MedianMs)/1000)
+			fmt.Fprintf(&b, " (median %.1f s from kempt land to landed)", float64(r.MedianMs)/1000)
 		}
 		b.WriteString(".\n")
 		if n := r.Tried - r.Landed; n > 0 {

@@ -57,7 +57,7 @@ func TestFinishMoveAfterMainMovedOn(t *testing.T) {
 	}
 	defer os.Chdir(was)
 	common := filepath.Join(dir, ".git")
-	qd = filepath.Join(common, "weft-queue")
+	qd = filepath.Join(common, "kempt-queue")
 	defer func() { qd = "" }()
 	qwrite(obj("branch", "agent-b", "head", head, "pid", os.Getpid(), "status", "waiting"))
 	told := obj("branch", "agent-b", "head", head, "pid", os.Getpid(), "status", "landed", "landedAs", landedTip)

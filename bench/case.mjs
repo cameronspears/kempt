@@ -1,10 +1,10 @@
-// Replay one split-commit case and show how weft's result differs from the real commit.
+// Replay one split-commit case and show how kempt's result differs from the real commit.
 // Usage: node bench/case.mjs <repo> <commit> <file>
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { merge } from './weft.mjs';
+import { merge } from './kempt.mjs';
 const [repo, C, f] = process.argv.slice(2);
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
 const P = `${C}^`, vp = git('show', `${P}:${f}`), vc = git('show', `${C}:${f}`);

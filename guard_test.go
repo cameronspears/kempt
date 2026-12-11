@@ -13,8 +13,8 @@ import (
 func TestSoftResetDenialTrunk(t *testing.T) {
 	dir, git, write := testRepo(t)
 	git("checkout", "-q", "-b", "trunk")
-	git("config", "weft.main", "trunk")
-	git("config", "merge.weft.driver", "weft merge %O %A %B %P")
+	git("config", "kempt.main", "trunk")
+	git("config", "merge.kempt.driver", "kempt merge %O %A %B %P")
 	write("a.txt", "a\n")
 	git("add", "a.txt")
 	git("commit", "-qm", "one")
@@ -75,7 +75,7 @@ func TestSoftResets(t *testing.T) {
 		`git reset --soft HEAD~2`,
 		`git reset main`,
 		`git commit -m "a; git reset --soft main"`,
-		"git commit -m \"use `weft land` not git reset --soft main\"",
+		"git commit -m \"use `kempt land` not git reset --soft main\"",
 		`grep -r "git reset --soft main" docs`,
 		// heredoc bodies are text: Claude Code's usual way to write a commit message
 		"git commit -m \"$(cat <<'EOF'\nUndo the squash\n\ngit reset --soft main lost work\nEOF\n)\"",
@@ -105,7 +105,7 @@ func TestGuardFileNames(t *testing.T) {
 			git("commit", "-qam", "their work")
 			theirs := git("rev-parse", "HEAD")
 			j, _ := json.Marshal(landRec{Sha: theirs, Branch: "other", At: time.Now().UnixMilli()})
-			os.WriteFile(filepath.Join(dir, ".git", "weft-landed.log"), append(j, '\n'), 0o644)
+			os.WriteFile(filepath.Join(dir, ".git", "kempt-landed.log"), append(j, '\n'), 0o644)
 			// my stale copy: written from the base version
 			git("checkout", "-q", "-b", "mine", base)
 			write(name, "header line one\nmine added\n")

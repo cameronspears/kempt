@@ -1,5 +1,5 @@
 // The one place the docs' evidence comes from. Draws every chart from the committed results in
-// bench/results/ (plain SVG, light and dark, each stamped with the weft version and date it was
+// bench/results/ (plain SVG, light and dark, each stamped with the kempt version and date it was
 // measured with), and writes every number, table and chart into README.md and docs/*.md between
 // <!--n:key-->…<!--/n--> and <!--b:key-->…<!--/b--> markers, so the docs can't drift from the data.
 // Usage: node bench/charts.mjs           -> rewrites docs/charts/*.svg and the marked parts of the docs
@@ -19,14 +19,14 @@ const put = (path, text) => { // write, or in --check note that it would change
 const N = {}, alts = {}; // numbers and chart descriptions for the docs
 const measured = JSON.parse(readFileSync(R('measured.json'), 'utf8'));
 const day = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const stampOf = f => `Measured ${day(measured[f].date)} · weft ${measured[f].weft}`;
+const stampOf = f => `Measured ${day(measured[f].date)} · kempt ${measured[f].kempt}`;
 
 // Validated palette (dataviz reference): categorical slots 1-2, status, text and surfaces per mode.
 const THEMES = {
   light: { surface: '#fcfcfb', ink: '#0b0b0b', ink2: '#52514e', muted: '#898781', grid: '#e1e0d9', axis: '#c3c2b7',
-    weft: '#2a78d6', git: '#eb6834', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
+    kempt: '#2a78d6', git: '#eb6834', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
   dark: { surface: '#1a1a19', ink: '#f0efec', ink2: '#c3c2b7', muted: '#898781', grid: '#2c2c2a', axis: '#383835',
-    weft: '#3987e5', git: '#d95926', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
+    kempt: '#3987e5', git: '#d95926', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
 };
 const FONT = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif`;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -116,7 +116,7 @@ const save = (name, make) => {
 };
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 
-// Horizontal bars, one per category (a single measure): neutral bars, weft's in its colour,
+// Horizontal bars, one per category (a single measure): neutral bars, kempt's in its colour,
 // every bar labelled with its value.
 function hbars(t, { title, subtitle, rows, fmt, desc, note, stamp }) {
   const w = 720, L = 150, Rm = 160, T = 84, barH = 22, gap = 14, pw = w - L - Rm;
@@ -125,14 +125,14 @@ function hbars(t, { title, subtitle, rows, fmt, desc, note, stamp }) {
   rows.forEach((r, i) => {
     const y = T + i * (barH + gap), bw = Math.max(2, (r.value / max) * pw);
     g += `<text x="24" y="${y + barH / 2 + 4}" font-family="${FONT}" font-size="13" font-weight="${r.highlight ? 600 : 400}" fill="${t.ink}">${esc(r.label)}</text>`;
-    g += `<path d="${roundedBar(L, y, bw, barH, 0, 4)}" fill="${r.highlight ? t.weft : t.muted}"><title>${esc(r.label)}: ${esc(fmt(r.value))}</title></path>`;
+    g += `<path d="${roundedBar(L, y, bw, barH, 0, 4)}" fill="${r.highlight ? t.kempt : t.muted}"><title>${esc(r.label)}: ${esc(fmt(r.value))}</title></path>`;
     g += `<text x="${L + bw + 8}" y="${y + barH / 2 + 4}" font-family="${FONT}" font-size="12" font-weight="${r.highlight ? 600 : 400}" fill="${t.ink2}" style="font-variant-numeric: tabular-nums">${esc(fmt(r.value))}${r.extra ? ` <tspan fill="${t.muted}">${esc(r.extra)}</tspan>` : ''}</text>`;
   });
   if (note) g += `<text x="24" y="${h - 16}" font-family="${FONT}" font-size="11" fill="${t.muted}">${esc(note)}</text>`;
   return frame(t, w, h, title, subtitle, g, desc, stamp);
 }
 
-// ---- 0: how weft works (a flow diagram, not data) ----
+// ---- 0: how kempt works (a flow diagram, not data) ----
 function howItWorks(t) {
   const w = 720, h = 330;
   const box = (x, y, bw, bh, stroke, fill = t.surface, sw = 1.5) => `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
@@ -142,55 +142,55 @@ function howItWorks(t) {
   // agents
   const ay = [104, 170, 236];
   ['Agent 1', 'Agent 2', 'Agent 3'].forEach((a, i) => { g += box(24, ay[i] - 24, 128, 48, t.axis) + txt(88, ay[i] - 3, a, 13, 600, t.ink, 'middle') + txt(88, ay[i] + 14, 'its own copy', 11, 400, t.ink2, 'middle') + arrow(152, ay[i], 196, ay[i]); });
-  // weft
-  g += box(196, 80, 352, 236, t.weft, t.surface, 2) + txt(214, 104, 'weft', 15, 700, t.ink);
+  // kempt
+  g += box(196, 80, 352, 236, t.kempt, t.surface, 2) + txt(214, 104, 'kempt', 15, 700, t.ink);
   const steps = ['Warns before two agents clash', 'Renames things everywhere, safely', 'Combines changes by function, not by line', 'Checks the combined pieces still fit', 'Puts everyone’s work on main together'];
-  steps.forEach((s, i) => { const y = 132 + i * 38; g += `<circle cx="226" cy="${y - 4}" r="11" fill="${t.weft}"/>` + txt(226, y, String(i + 1), 12, 700, t.onFill, 'middle') + txt(246, y, s, 13, 400, t.ink); });
+  steps.forEach((s, i) => { const y = 132 + i * 38; g += `<circle cx="226" cy="${y - 4}" r="11" fill="${t.kempt}"/>` + txt(226, y, String(i + 1), 12, 700, t.onFill, 'middle') + txt(246, y, s, 13, 400, t.ink); });
   // main
   g += arrow(548, 198, 592, 198) + box(592, 158, 104, 80, t.good, t.surface, 2) + txt(644, 192, 'main', 15, 700, t.ink, 'middle') + txt(644, 211, 'always works', 11, 400, t.ink2, 'middle');
-  return frame(t, w, h, 'How weft works', 'Each agent works alone. weft sits between them and main, the shared copy everyone builds on.', g,
-    'Three agents, each working in its own copy, send their work through weft, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone’s work on main together. Main always works.');
+  return frame(t, w, h, 'How kempt works', 'Each agent works alone. kempt sits between them and main, the shared copy everyone builds on.', g,
+    'Three agents, each working in its own copy, send their work through kempt, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone’s work on main together. Main always works.');
 }
 save('how', howItWorks);
 
 // ---- 1, 2: live scaling (real agents) ----
 if (existsSync(R('live.jsonl')) && readFileSync(R('live.jsonl'), 'utf8').trim()) {
   const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded); // excluded rounds keep their reason in the file
-  // For each team size, use only the newest weft version with a full set (2+ rounds of both arms), so a
+  // For each team size, use only the newest kempt version with a full set (2+ rounds of both arms), so a
   // chart never averages an old version's runs with a newer one's.
   const runs = [...new Set(all.map(r => r.agents))].flatMap(n => {
-    const here = all.filter(r => r.agents === n), versions = [...new Set(here.sort((a, b) => (a.at < b.at ? 1 : -1)).map(r => r.weft))];
-    const full = k => v => ['plain', 'weft'].every(a => here.filter(r => r.weft === v && r.arm === a).length >= k);
+    const here = all.filter(r => r.agents === n), versions = [...new Set(here.sort((a, b) => (a.at < b.at ? 1 : -1)).map(r => r.kempt))];
+    const full = k => v => ['plain', 'kempt'].every(a => here.filter(r => r.kempt === v && r.arm === a).length >= k);
     const v = versions.find(full(2)) ?? versions.find(full(1));
-    return here.filter(r => r.weft === v);
+    return here.filter(r => r.kempt === v);
   });
-  const sizes = [...new Set(runs.map(r => r.agents))].filter(n => ['plain', 'weft'].every(a => runs.some(r => r.agents === n && r.arm === a))).sort((a, b) => a - b); // sizes both arms have run
+  const sizes = [...new Set(runs.map(r => r.agents))].filter(n => ['plain', 'kempt'].every(a => runs.some(r => r.agents === n && r.arm === a))).sort((a, b) => a - b); // sizes both arms have run
   if (sizes.length >= 2) {
   const used = runs.filter(r => sizes.includes(r.agents));
-  const liveStamp = `Measured ${[...new Set(used.map(r => day(r.at.slice(0, 10))))].join(', ')} · weft ${[...new Set(used.map(r => r.weft))].join(', ')}`;
+  const liveStamp = `Measured ${[...new Set(used.map(r => day(r.at.slice(0, 10))))].join(', ')} · kempt ${[...new Set(used.map(r => r.kempt))].join(', ')}`;
   const pts = (arm, f) => sizes.map(n => { const v = runs.filter(r => r.agents === n && r.arm === arm).map(f); return v.length ? { x: n, y: mean(v), lo: Math.min(...v), hi: Math.max(...v) } : null; }).filter(Boolean);
-  const lastN = sizes[sizes.length - 1], tp = pts('plain', r => r.turns), tw = pts('weft', r => r.turns), cp = pts('plain', r => r.costUsd), cw = pts('weft', r => r.costUsd);
+  const lastN = sizes[sizes.length - 1], tp = pts('plain', r => r.turns), tw = pts('kempt', r => r.turns), cp = pts('plain', r => r.costUsd), cw = pts('kempt', r => r.costUsd);
   const cut = (a, b) => Math.round(100 * (1 - b.at(-1).y / a.at(-1).y));
-  const tp2 = pts('plain', r => r.seconds), tw2 = pts('weft', r => r.seconds), sp = pts('plain', r => r.worstAgentTurns), sw = pts('weft', r => r.worstAgentTurns);
+  const tp2 = pts('plain', r => r.seconds), tw2 = pts('kempt', r => r.seconds), sp = pts('plain', r => r.worstAgentTurns), sw = pts('kempt', r => r.worstAgentTurns);
   const r0 = (a, i) => Math.round(a[i].y), pc = (a, b, i) => Math.round(100 * (1 - b[i].y / a[i].y));
-  Object.assign(N, { 'live.maxAgents': lastN, 'live.minAgents': sizes[0], 'live.sizes': sizes.join(', '), 'live.rounds': Math.min(...sizes.flatMap(n => ['plain', 'weft'].map(a => runs.filter(r => r.agents === n && r.arm === a).length))),
+  Object.assign(N, { 'live.maxAgents': lastN, 'live.minAgents': sizes[0], 'live.sizes': sizes.join(', '), 'live.rounds': Math.min(...sizes.flatMap(n => ['plain', 'kempt'].map(a => runs.filter(r => r.agents === n && r.arm === a).length))),
     'live.turnsCut': cut(tp, tw), 'live.costCut': cut(cp, cw), 'live.timeCut': cut(tp2, tw2),
-    'live.gitTurnGrowth': Math.round(tp.at(-1).y / tp[0].y), 'live.weftTurnGrowth': Math.round(tw.at(-1).y / tw[0].y), 'live.sizeGrowth': Math.round(lastN / sizes[0]),
-    'live.slowestGit': r0(sp, sp.length - 1), 'live.slowestWeft': r0(sw, sw.length - 1), 'live.stamp': liveStamp.replace('Measured ', 'measured ') });
-  N['table:live'] = '| Agents at once | Tasks landed | Turns (git → weft) | Cost (git → weft) | Time (git → weft) | Slowest agent |\n|---|---|---|---|---|---|\n' + sizes.map((n, i) =>
+    'live.gitTurnGrowth': Math.round(tp.at(-1).y / tp[0].y), 'live.kemptTurnGrowth': Math.round(tw.at(-1).y / tw[0].y), 'live.sizeGrowth': Math.round(lastN / sizes[0]),
+    'live.slowestGit': r0(sp, sp.length - 1), 'live.slowestKempt': r0(sw, sw.length - 1), 'live.stamp': liveStamp.replace('Measured ', 'measured ') });
+  N['table:live'] = '| Agents at once | Tasks landed | Turns (git → kempt) | Cost (git → kempt) | Time (git → kempt) | Slowest agent |\n|---|---|---|---|---|---|\n' + sizes.map((n, i) =>
     `| ${n} | all, both | ${r0(tp, i)} → **${r0(tw, i)}** (−${pc(tp, tw, i)}%) | $${cp[i].y.toFixed(2)} → **$${cw[i].y.toFixed(2)}** (−${pc(cp, cw, i)}%) | ${r0(tp2, i)} s → **${r0(tw2, i)} s** | ${r0(sp, i)} → **${r0(sw, i)}** turns |`).join('\n');
   save('turns', t => lineChart(t, { title: 'Agent turns to land every task', subtitle: `Real Claude Code agents, all at once, on one TypeScript project. ${cut(tp, tw)}% fewer turns at ${lastN} agents.`,
     yLabel: 'Turns per round (all agents)', xLabel: 'Agents working at the same time', xTicks: sizes, yFmt: v => Math.round(v),
-    series: [{ name: 'plain git', color: 'git', points: tp }, { name: 'weft', color: 'weft', points: tw }], stamp: liveStamp, desc: `Turns per round by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(tp[i]?.y)}, weft ${Math.round(tw[i]?.y)}`).join('; ')}` }));
+    series: [{ name: 'plain git', color: 'git', points: tp }, { name: 'kempt', color: 'kempt', points: tw }], stamp: liveStamp, desc: `Turns per round by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(tp[i]?.y)}, kempt ${Math.round(tw[i]?.y)}`).join('; ')}` }));
   save('cost', t => lineChart(t, { title: 'Cost to land every task', subtitle: `Same runs. ${cut(cp, cw)}% cheaper at ${lastN} agents. Every task landed in both.`,
     yLabel: 'US dollars per round (all agents)', xLabel: 'Agents working at the same time', xTicks: sizes, yFmt: v => `$${v.toFixed(v < 10 ? 2 : 0)}`,
-    series: [{ name: 'plain git', color: 'git', points: cp }, { name: 'weft', color: 'weft', points: cw }], stamp: liveStamp, desc: `Cost per round by agents: ${sizes.map((n, i) => `${n}: plain $${cp[i]?.y.toFixed(2)}, weft $${cw[i]?.y.toFixed(2)}`).join('; ')}` }));
+    series: [{ name: 'plain git', color: 'git', points: cp }, { name: 'kempt', color: 'kempt', points: cw }], stamp: liveStamp, desc: `Cost per round by agents: ${sizes.map((n, i) => `${n}: plain $${cp[i]?.y.toFixed(2)}, kempt $${cw[i]?.y.toFixed(2)}`).join('; ')}` }));
   save('time', t => lineChart(t, { title: 'Time until every task is on main', subtitle: `Same runs. ${cut(tp2, tw2)}% less time at ${lastN} agents (one laptop running every agent and every type check).`,
     yLabel: 'Seconds per round', xLabel: 'Agents working at the same time', xTicks: sizes, yFmt: v => `${Math.round(v)} s`,
-    series: [{ name: 'plain git', color: 'git', points: tp2 }, { name: 'weft', color: 'weft', points: tw2 }], stamp: liveStamp, desc: `Seconds per round by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(tp2[i]?.y)}, weft ${Math.round(tw2[i]?.y)}`).join('; ')}` }));
+    series: [{ name: 'plain git', color: 'git', points: tp2 }, { name: 'kempt', color: 'kempt', points: tw2 }], stamp: liveStamp, desc: `Seconds per round by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(tp2[i]?.y)}, kempt ${Math.round(tw2[i]?.y)}`).join('; ')}` }));
   save('slowest', t => lineChart(t, { title: 'The slowest agent', subtitle: 'A round is done when its slowest agent is. With plain git, someone is always stuck untangling a merge.',
     yLabel: 'Turns taken by the slowest agent', xLabel: 'Agents working at the same time', xTicks: sizes, yFmt: v => Math.round(v),
-    series: [{ name: 'plain git', color: 'git', points: sp }, { name: 'weft', color: 'weft', points: sw }], stamp: liveStamp, desc: `Slowest agent's turns by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(sp[i]?.y)}, weft ${Math.round(sw[i]?.y)}`).join('; ')}` }));
+    series: [{ name: 'plain git', color: 'git', points: sp }, { name: 'kempt', color: 'kempt', points: sw }], stamp: liveStamp, desc: `Slowest agent's turns by agents: ${sizes.map((n, i) => `${n}: plain ${Math.round(sp[i]?.y)}, kempt ${Math.round(sw[i]?.y)}`).join('; ')}` }));
   }
 }
 
@@ -198,16 +198,16 @@ if (existsSync(R('live.jsonl')) && readFileSync(R('live.jsonl'), 'utf8').trim())
 if (existsSync(R('landing.json'))) {
   const d = JSON.parse(readFileSync(R('landing.json'), 'utf8')), sizes = d.map(x => x.n), big = d.at(-1);
   Object.assign(N, { 'landing.maxAgents': big.n, 'landing.single': Math.round(big.single), 'landing.batch': big.batch, 'landing.times': Math.round(big.single / big.batch), 'landing.stamp': stampOf('landing.json').replace('Measured ', 'measured ') });
-  save('landing', t => lineChart(t, { title: 'Time for everyone to land', subtitle: `N branches run weft land at the same instant, with a 1-second project check. No AI involved.`,
+  save('landing', t => lineChart(t, { title: 'Time for everyone to land', subtitle: `N branches run kempt land at the same instant, with a 1-second project check. No AI involved.`,
     yLabel: 'Seconds until all are on main', xLabel: 'Agents landing at the same time', xTicks: sizes, yFmt: v => `${Math.round(v)} s`,
-    series: [{ name: 'one at a time', color: 'git', points: d.map(x => ({ x: x.n, y: x.single })) }, { name: 'weft batches', color: 'weft', points: d.map(x => ({ x: x.n, y: x.batch })) }],
-    stamp: stampOf('landing.json'), desc: `Seconds until all are on main: ${d.map(x => `${x.n} agents: one at a time ${x.single} s, weft batches ${x.batch} s`).join('; ')}.` }));
+    series: [{ name: 'one at a time', color: 'git', points: d.map(x => ({ x: x.n, y: x.single })) }, { name: 'kempt batches', color: 'kempt', points: d.map(x => ({ x: x.n, y: x.batch })) }],
+    stamp: stampOf('landing.json'), desc: `Seconds until all are on main: ${d.map(x => `${x.n} agents: one at a time ${x.single} s, kempt batches ${x.batch} s`).join('; ')}.` }));
 }
 
 // ---- 3b: checks run once (no AI, then real agents) ----
 if (existsSync(R('checks.json'))) {
   const d = JSON.parse(readFileSync(R('checks.json'), 'utf8'));
-  const get = (w, b) => d.find(x => x.weft === w && x.result.broken === b).result, slow = r => r.stepRuns.sim?.runs ?? 0;
+  const get = (w, b) => d.find(x => x.kempt === w && x.result.broken === b).result, slow = r => r.stepRuns.sim?.runs ?? 0;
   const [gb, gn, bb, bn] = [get('before', 0), get('now', 0), get('before', 1), get('now', 1)];
   Object.assign(N, { 'checks.n': bb.n, 'checks.sim': bb.simSeconds, 'checks.brokenBefore': Math.round(bb.seconds), 'checks.brokenNow': Math.round(bn.seconds),
     'checks.brokenTimes': (bb.seconds / bn.seconds).toFixed(1), 'checks.slowBefore': slow(bb), 'checks.slowNow': slow(bn),
@@ -230,8 +230,8 @@ if (existsSync(R('checks-live.jsonl'))) {
     'checksLive.minBefore': Math.round(sum(b, checkSecs) / 60), 'checksLive.minNow': Math.round(sum(n, checkSecs) / 60),
     'checksLive.costBefore': sum(b, r => r.costUsd).toFixed(2), 'checksLive.costNow': sum(n, r => r.costUsd).toFixed(2),
     'checksLive.landed': all.every(r => r.tasksOnMain === `${r.agents} of ${r.agents}` && r.mainCheck === 'pass') ? 'every task in every round, with the check passing' : 'not every task in every round',
-    'checksLive.stamp': `measured ${[...new Set(all.map(r => day(localDay(r))))].join(', ')} · weft ${[...new Set(all.map(r => r.weft))].join(', ')}`,
-    'table:checksLive': '| Round | weft | Last agent started | Time | Slow step runs | Checking time | Cost |\n|---|---|---|---:|---:|---:|---:|\n' +
+    'checksLive.stamp': `measured ${[...new Set(all.map(r => day(localDay(r))))].join(', ')} · kempt ${[...new Set(all.map(r => r.kempt))].join(', ')}`,
+    'table:checksLive': '| Round | kempt | Last agent started | Time | Slow step runs | Checking time | Cost |\n|---|---|---|---:|---:|---:|---:|\n' +
       all.map(r => `| ${r.round} | ${r.once ? 'now' : 'before'} | ${r.startedWithin} s after the first | ${r.seconds} s | ${slowRuns(r)} | ${Math.round(checkSecs(r) / 60)} min | $${r.costUsd.toFixed(2)} |`).join('\n') });
 }
 
@@ -239,48 +239,48 @@ if (existsSync(R('checks-live.jsonl'))) {
 if (existsSync(R('merge.json'))) {
   const d = JSON.parse(readFileSync(R('merge.json'), 'utf8'));
   const total = d.reduce((a, s) => a + s.cases, 0), [split, spot, nb, clash] = d, p1 = (n, of) => (100 * n / of).toFixed(1);
-  Object.assign(N, { 'merge.cases': total.toLocaleString('en-US'), 'merge.spotWeft': p1(spot.weft.right, spot.cases), 'merge.spotGit': p1(spot.git.right, spot.cases),
-    'merge.nbWeft': p1(nb.weft.right, nb.cases), 'merge.nbGit': p1(nb.git.right, nb.cases), 'merge.splitWeft': (100 * split.weft.right / split.cases).toFixed(2), 'merge.splitGit': p1(split.git.right, split.cases),
-    'merge.wrongWeft': d.reduce((a, s) => a + s.weft.wrong, 0), 'merge.clashWrongWeft': clash.weft.wrong, 'merge.stamp': stampOf('merge.json').replace('Measured ', 'measured ') });
+  Object.assign(N, { 'merge.cases': total.toLocaleString('en-US'), 'merge.spotKempt': p1(spot.kempt.right, spot.cases), 'merge.spotGit': p1(spot.git.right, spot.cases),
+    'merge.nbKempt': p1(nb.kempt.right, nb.cases), 'merge.nbGit': p1(nb.git.right, nb.cases), 'merge.splitKempt': (100 * split.kempt.right / split.cases).toFixed(2), 'merge.splitGit': p1(split.git.right, split.cases),
+    'merge.wrongKempt': d.reduce((a, s) => a + s.kempt.wrong, 0), 'merge.clashWrongKempt': clash.kempt.wrong, 'merge.stamp': stampOf('merge.json').replace('Measured ', 'measured ') });
   const keys = [{ key: 'right', name: 'Right', color: 'good' }, { key: 'stuck', name: 'Stopped', color: 'warning' }, { key: 'wrong', name: 'Wrong (silently)', color: 'critical' }];
   const note = v => (v.wrong ? `${v.wrong} silently wrong` : undefined);
-  const rows = d.flatMap(s => [{ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'plain git', values: s.git, note: note(s.git) }, { group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'weft', values: s.weft, note: note(s.weft) }]);
+  const rows = d.flatMap(s => [{ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'plain git', values: s.git, note: note(s.git) }, { group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: 'kempt', values: s.kempt, note: note(s.kempt) }]);
   save('merge', t => statusBars(t, { title: 'Merges scored against the right answer', subtitle: `Two "agents" each do part of a real commit; the real commit is the right answer. ${total.toLocaleString('en-US')} cases.`,
-    rows, keys, stamp: stampOf('merge.json'), desc: d.map(s => `${s.scenario}: git right ${s.git.right}, stuck ${s.git.stuck}, wrong ${s.git.wrong}; weft right ${s.weft.right}, stuck ${s.weft.stuck}, wrong ${s.weft.wrong}`).join('. ') }));
+    rows, keys, stamp: stampOf('merge.json'), desc: d.map(s => `${s.scenario}: git right ${s.git.right}, stuck ${s.git.stuck}, wrong ${s.git.wrong}; kempt right ${s.kempt.right}, stuck ${s.kempt.stuck}, wrong ${s.kempt.wrong}`).join('. ') }));
 }
 
 // ---- peers: merge benchmark with every tool ----
 if (existsSync(R('peers-merge.json'))) {
-  const d = JSON.parse(readFileSync(R('peers-merge.json'), 'utf8')), names = { git: 'plain git', weft: 'weft', mergiraf: 'Mergiraf', weave: 'Weave' };
+  const d = JSON.parse(readFileSync(R('peers-merge.json'), 'utf8')), names = { git: 'plain git', kempt: 'kempt', mergiraf: 'Mergiraf', weave: 'Weave' };
   const keys = [{ key: 'right', name: 'Right', color: 'good' }, { key: 'stuck', name: 'Stopped', color: 'warning' }, { key: 'wrong', name: 'Wrong (silently)', color: 'critical' }];
   const rows = d.flatMap(s => Object.keys(names).filter(k => s[k]).map(k => ({ group: `${s.scenario} (${s.cases.toLocaleString('en-US')} cases)`, label: names[k], values: s[k], note: s[k].wrong ? `${s[k].wrong} silently wrong` : undefined })));
   const tot = d.reduce((a, s) => a + s.cases, 0), wrong = k => d.reduce((a, s) => a + s[k].wrong, 0);
-  Object.assign(N, { 'peers.cases': tot.toLocaleString('en-US'), 'peers.wrongWeft': wrong('weft'), 'peers.wrongMergiraf': wrong('mergiraf'), 'peers.wrongWeave': wrong('weave'), 'peers.weaveSplitStuck': Math.round(100 * d[0].weave.stuck / d[0].cases), 'peers.stamp': stampOf('peers-merge.json').replace('Measured ', 'measured ') });
+  Object.assign(N, { 'peers.cases': tot.toLocaleString('en-US'), 'peers.wrongKempt': wrong('kempt'), 'peers.wrongMergiraf': wrong('mergiraf'), 'peers.wrongWeave': wrong('weave'), 'peers.weaveSplitStuck': Math.round(100 * d[0].weave.stuck / d[0].cases), 'peers.stamp': stampOf('peers-merge.json').replace('Measured ', 'measured ') });
   const cell = (s, k) => { const v = s[k], clash = s.scenario.includes('should stop'); if (clash) return v.wrong ? `${v.wrong} merged anyway` : 'always stops';
-    const pct = 100 * v.right / s.cases, txt = `${pct > 99.5 && pct < 100 ? pct.toFixed(2) : pct.toFixed(1)}% right${v.wrong ? `, ${v.wrong} wrong` : ''}`; return k === 'weft' ? `**${txt}**` : txt; };
+    const pct = 100 * v.right / s.cases, txt = `${pct > 99.5 && pct < 100 ? pct.toFixed(2) : pct.toFixed(1)}% right${v.wrong ? `, ${v.wrong} wrong` : ''}`; return k === 'kempt' ? `**${txt}**` : txt; };
   const label = { 'Edit different spots of a file': 'edit different spots of a file', 'Each add new code at the same spot': 'each add new code at the same spot', 'Change neighbouring lines': 'change neighbouring lines', 'Change the same lines differently (should stop)': 'change the same lines differently (right answer: stop)' };
-  N['table:peers-merge'] = '| Two agents… | Cases | plain git | weft | Mergiraf | Weave |\n|---|---|---|---|---|---|\n' + d.map(s => `| ${label[s.scenario] ?? s.scenario} | ${s.cases.toLocaleString('en-US')} | ${['git', 'weft', 'mergiraf', 'weave'].map(k => cell(s, k)).join(' | ')} |`).join('\n');
-  save('peers-merge', t => statusBars(t, { title: 'weft, Mergiraf and Weave on the same merges', subtitle: 'Same real cases, same right answers; each tool run the way git runs a merge driver.',
+  N['table:peers-merge'] = '| Two agents… | Cases | plain git | kempt | Mergiraf | Weave |\n|---|---|---|---|---|---|\n' + d.map(s => `| ${label[s.scenario] ?? s.scenario} | ${s.cases.toLocaleString('en-US')} | ${['git', 'kempt', 'mergiraf', 'weave'].map(k => cell(s, k)).join(' | ')} |`).join('\n');
+  save('peers-merge', t => statusBars(t, { title: 'kempt, Mergiraf and Weave on the same merges', subtitle: 'Same real cases, same right answers; each tool run the way git runs a merge driver.',
     rows, keys, stamp: stampOf('peers-merge.json'), desc: d.map(s => `${s.scenario}: ` + Object.keys(names).filter(k => s[k]).map(k => `${names[k]} right ${s[k].right}, stopped ${s[k].stuck}, wrong ${s[k].wrong}`).join('; ')).join('. ') }));
 }
 
 // ---- peers: live trial with every tool ----
 if (existsSync(R('live.jsonl'))) {
   const all = readFileSync(R('live.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => !r.excluded); // excluded rounds keep their reason in the file
-  const arms = ['plain', 'mergiraf', 'weave', 'weft'], names = { plain: 'plain git', mergiraf: 'git + Mergiraf', weave: 'Weave', weft: 'weft' };
+  const arms = ['plain', 'mergiraf', 'weave', 'kempt'], names = { plain: 'plain git', mergiraf: 'git + Mergiraf', weave: 'Weave', kempt: 'kempt' };
   const n = Math.max(0, ...all.filter(r => r.arm === 'mergiraf' || r.arm === 'weave').map(r => r.agents)); // size the peer runs used
-  const v = [...all.filter(r => r.agents === n && r.arm === 'weave')].sort((a, b) => (a.at < b.at ? 1 : -1))[0]?.weft;
-  const runs = all.filter(r => r.agents === n && r.weft === v);
+  const v = [...all.filter(r => r.agents === n && r.arm === 'weave')].sort((a, b) => (a.at < b.at ? 1 : -1))[0]?.kempt;
+  const runs = all.filter(r => r.agents === n && r.kempt === v);
   if (n && arms.every(a => runs.some(r => r.arm === a))) {
     const avg = (a, f) => mean(runs.filter(r => r.arm === a).map(f));
-    const peerStamp = `Measured ${[...new Set(runs.map(r => day(r.at.slice(0, 10))))].join(', ')} · weft ${v}`;
+    const peerStamp = `Measured ${[...new Set(runs.map(r => day(r.at.slice(0, 10))))].join(', ')} · kempt ${v}`;
     const red = (a, f) => Math.round(100 * (1 - avg(a, f) / avg('plain', f)));
-    Object.assign(N, { 'peers.agents': n, 'peers.weftTurnsCut': red('weft', r => r.turns), 'peers.weftCostCut': red('weft', r => r.costUsd), 'peers.weftTimeCut': red('weft', r => r.seconds), 'peers.weaveTurnsCut': red('weave', r => r.turns), 'peers.weaveTimeX': (avg('weave', r => r.seconds) / avg('plain', r => r.seconds)).toFixed(1), 'peers.liveStamp': peerStamp.replace('Measured ', 'measured ') });
+    Object.assign(N, { 'peers.agents': n, 'peers.kemptTurnsCut': red('kempt', r => r.turns), 'peers.kemptCostCut': red('kempt', r => r.costUsd), 'peers.kemptTimeCut': red('kempt', r => r.seconds), 'peers.weaveTurnsCut': red('weave', r => r.turns), 'peers.weaveTimeX': (avg('weave', r => r.seconds) / avg('plain', r => r.seconds)).toFixed(1), 'peers.liveStamp': peerStamp.replace('Measured ', 'measured ') });
     for (const [name, f, fmt, what] of [['peers-turns', r => r.turns, x => `${Math.round(x)}`, 'Agent turns per round'], ['peers-cost', r => r.costUsd, x => `$${x.toFixed(2)}`, 'Cost per round'], ['peers-time', r => r.seconds, x => `${Math.round(x)} s`, 'Seconds per round']]) {
-      const rows = arms.map(a => ({ label: names[a], value: avg(a, f), highlight: a === 'weft' }));
+      const rows = arms.map(a => ({ label: names[a], value: avg(a, f), highlight: a === 'kempt' }));
       const base = rows[0].value;
       rows.forEach(r => { if (r.label !== 'plain git') r.extra = `${Math.round(100 * (r.value / base - 1)) > 0 ? '+' : ''}${Math.round(100 * (r.value / base - 1))}% vs git`; });
-      save(name, t => hbars(t, { title: `${what}, ${n} agents at once`, subtitle: `Same ${n} tasks on the same project; each tool used its own way. Average of ${runs.filter(r => r.arm === 'weft').length} rounds each.`,
+      save(name, t => hbars(t, { title: `${what}, ${n} agents at once`, subtitle: `Same ${n} tasks on the same project; each tool used its own way. Average of ${runs.filter(r => r.arm === 'kempt').length} rounds each.`,
         rows, fmt, stamp: peerStamp, desc: `${what}, ${n} agents at once: ` + rows.map(r => `${r.label} ${fmt(r.value)}`).join(', ') + '.', note: `Tasks landed per round: ${arms.map(a => `${names[a]} ${runs.filter(r => r.arm === a).map(r => r.tasksOnMain.split(' ')[0]).join('/')}`).join(', ')}.` }));
     }
   }
@@ -291,7 +291,7 @@ if (existsSync(R('renames.json'))) {
   const d = JSON.parse(readFileSync(R('renames.json'), 'utf8'));
   Object.assign(N, { 'renames.tried': d.reduce((a, p) => a + p.tried, 0), 'renames.broken': d.reduce((a, p) => a + p.broken, 0), 'renames.stamp': stampOf('renames.json').replace('Measured ', 'measured ') });
   const keys = [{ key: 'renamed', name: 'Renamed, checks pass', color: 'good' }, { key: 'undone', name: 'Undone safely', color: 'warning' }, { key: 'broken', name: 'Left broken', color: 'critical' }];
-  save('renames', t => statusBars(t, { title: 'weft rename on random names', subtitle: 'Random functions, methods, classes and constants, each renamed on a clean copy and type-checked.',
+  save('renames', t => statusBars(t, { title: 'kempt rename on random names', subtitle: 'Random functions, methods, classes and constants, each renamed on a clean copy and type-checked.',
     rows: d.map(p => ({ group: p.project, label: `${p.tried} renames`, values: p, note: `${p.broken} left broken` })), keys, stamp: stampOf('renames.json'), desc: d.map(p => `${p.project}: ${p.renamed} of ${p.tried} renamed, ${p.undone} undone, ${p.broken} broken`).join('. ') }));
 }
 
@@ -302,9 +302,9 @@ if (existsSync(R('languages.json')) && existsSync(R('merge.json')) && existsSync
   const rows = [['TypeScript', { merges: ts, renames: sumR(tr), repos: null }], ...[['go', 'Go'], ['python', 'Python'], ['rust', 'Rust']].filter(([k]) => L[k]).map(([k, n]) => [n, L[k]])];
   const pc = (s, side) => `${(100 * s[side].right / s.cases).toFixed(1)}%`;
   const at = (m, i) => m[i];
-  N['table:languages'] = '| Language | Cases | Same spot (git → weft) | Neighbouring lines (git → weft) | Same lines, should stop | Silently wrong | Renames kept, checks pass |\n|---|---:|---|---|---|---:|---|\n' +
-    rows.map(([name, d]) => { const m = d.merges, cases = m.reduce((a, s) => a + s.cases, 0), wrong = m.reduce((a, s) => a + s.weft.wrong, 0), clash = at(m, 3), r = d.renames;
-      return `| ${name}${d.repos ? ` (${d.repos.length} projects)` : ''} | ${cases.toLocaleString('en-US')} | ${pc(at(m, 1), 'git')} → **${pc(at(m, 1), 'weft')}** | ${pc(at(m, 2), 'git')} → **${pc(at(m, 2), 'weft')}** | ${clash.weft.wrong ? `${clash.weft.wrong} merged anyway` : 'always stops'} | ${wrong} | ${r ? `${r.renamed} of ${r.tried}, ${r.broken} broken` : '—'} |`; }).join('\n');
+  N['table:languages'] = '| Language | Cases | Same spot (git → kempt) | Neighbouring lines (git → kempt) | Same lines, should stop | Silently wrong | Renames kept, checks pass |\n|---|---:|---|---|---|---:|---|\n' +
+    rows.map(([name, d]) => { const m = d.merges, cases = m.reduce((a, s) => a + s.cases, 0), wrong = m.reduce((a, s) => a + s.kempt.wrong, 0), clash = at(m, 3), r = d.renames;
+      return `| ${name}${d.repos ? ` (${d.repos.length} projects)` : ''} | ${cases.toLocaleString('en-US')} | ${pc(at(m, 1), 'git')} → **${pc(at(m, 1), 'kempt')}** | ${pc(at(m, 2), 'git')} → **${pc(at(m, 2), 'kempt')}** | ${clash.kempt.wrong ? `${clash.kempt.wrong} merged anyway` : 'always stops'} | ${wrong} | ${r ? `${r.renamed} of ${r.tried}, ${r.broken} broken` : '—'} |`; }).join('\n');
   N['languages.stamp'] = stampOf('languages.json').replace('Measured ', 'measured ');
   N['languages.repos'] = rows.slice(1).map(([n, d]) => `${n}: ${d.repos.join(', ')}`).join('; ');
 }
@@ -334,8 +334,8 @@ for (const doc of docs) {
 const sh = (...a) => { try { return execFileSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
 for (const [f, m] of Object.entries(measured)) {
   if (f.startsWith('_')) continue;
-  const since = sh('log', '--oneline', `${m.weft}..HEAD`, '--', ...m.code);
-  if (since) console.log(`older than its code: ${f} (measured ${m.date}, weft ${m.weft}; ${since.split('\n').length} change(s) since to ${m.code.join(' ')}). Re-run: ${m.rerun}`);
+  const since = sh('log', '--oneline', `${m.kempt}..HEAD`, '--', ...m.code);
+  if (since) console.log(`older than its code: ${f} (measured ${m.date}, kempt ${m.kempt}; ${since.split('\n').length} change(s) since to ${m.code.join(' ')}). Re-run: ${m.rerun}`);
 }
 if (CHECK && drift.length) { console.error(`out of date with bench/results (run node bench/charts.mjs): ${drift.join(', ')}`); process.exit(1); }
 if (!CHECK) console.log(`wrote ${Object.keys(alts).length} charts and the marked parts of ${docs.join(', ')}`);

@@ -3,4 +3,4 @@ MARKET.md
 bench/*.out
 node_modules/
 bench/*.json
-/weft
+/kempt

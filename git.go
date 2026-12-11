@@ -42,13 +42,13 @@ func findGit() {
 	}
 	// Only Apple's /usr/bin/git is a launcher. Any other git first on the PATH (Homebrew's) is
 	// the real thing: use it. The remembered path is only for the launcher, or a git installed
-	// later was never used (weft stayed on Apple's 2.39 after brew install git).
+	// later was never used (kempt stayed on Apple's 2.39 after brew install git).
 	if p, err := exec.LookPath("git"); err == nil && p != "/usr/bin/git" {
 		gitPath = p
 		return
 	}
 	home, _ := os.UserHomeDir()
-	memo := filepath.Join(home, "Library", "Caches", "weft-git-path")
+	memo := filepath.Join(home, "Library", "Caches", "kempt-git-path")
 	if b, err := os.ReadFile(memo); err == nil {
 		if p := strings.TrimSpace(string(b)); p != "" && exists(p) {
 			gitPath = p
@@ -71,17 +71,17 @@ type gitErr struct {
 }
 
 // Error: git's own message. When git failed without one (merge-base on two histories that share
-// nothing does), say which command failed: weft must never stop with nothing said.
+// nothing does), say which command failed: kempt must never stop with nothing said.
 func (e *gitErr) Error() string {
 	if jsTrim(e.stderr) != "" || e.what == "" {
 		return e.stderr
 	}
-	return "weft stopped: `git " + e.what + "` failed without saying why (exit " + itoa(e.code) + "). Nothing was landed."
+	return "kempt stopped: `git " + e.what + "` failed without saying why (exit " + itoa(e.code) + "). Nothing was landed."
 }
 
 // runGit runs git in dir ("" = here): raw stdout, exit code, stderr.
 // File names come back as they are: by default git writes "café.ts" as "caf\303\251.ts", which
-// weft then looked for and called deleted.
+// kempt then looked for and called deleted.
 func runGit(dir string, args []string, env []string) (string, int, string, error) {
 	cmd := exec.Command(gitBin(), append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
@@ -211,7 +211,7 @@ func gitIn(dir string, args []string, env []string) (string, error) {
 	return s, nil
 }
 
-// Git runs git here and stops weft with git's message if it fails.
+// Git runs git here and stops kempt with git's message if it fails.
 func Git(args ...string) string {
 	s, err := gitIn("", args, nil)
 	if err != nil {
@@ -532,8 +532,8 @@ func worktrees(common string) []wtree {
 	return out
 }
 
-// weftOn: is weft's merger set up for this repo? (Its section in the repo's or the user's git config.)
-func weftOn(common string) bool {
+// kemptOn: is kempt's merger set up for this repo? (Its section in the repo's or the user's git config.)
+func kemptOn(common string) bool {
 	home, _ := os.UserHomeDir()
 	xdg := os.Getenv("XDG_CONFIG_HOME")
 	if xdg == "" {
@@ -543,7 +543,7 @@ func weftOn(common string) bool {
 	if global == "" {
 		global = filepath.Join(home, ".gitconfig")
 	}
-	re := regexp.MustCompile(`(?m)^\s*\[merge\s+"weft"\]`)
+	re := regexp.MustCompile(`(?m)^\s*\[merge\s+"kempt"\]`)
 	for _, f := range []string{filepath.Join(common, "config"), global, filepath.Join(xdg, "git", "config")} {
 		if s, ok := read(f); ok && re.MatchString(s) {
 			return true
@@ -574,7 +574,7 @@ func openMemo(common string) *memoFile {
 }
 
 func readMemo(common string) *memoFile {
-	m := &memoFile{f: filepath.Join(common, "weft-cache.json"), data: map[string]json.RawMessage{}}
+	m := &memoFile{f: filepath.Join(common, "kempt-cache.json"), data: map[string]json.RawMessage{}}
 	if b, err := os.ReadFile(m.f); err == nil && !m.scan(b) {
 		m.data, m.order = map[string]json.RawMessage{}, nil // not the shape save writes: read it slowly
 		dec := json.NewDecoder(bytes.NewReader(b))
@@ -790,7 +790,7 @@ func readTexts(paths []string) (texts []string, ok []bool) {
 		if st, serr := os.Stat(paths[i]); serr != nil || st.IsDir() {
 			continue // a path through a file, a link loop, a folder with no way in, a folder
 		}
-		panic(err) // a file that is there and won't read: here, not on a reader's goroutine, so weft says it and exits as usual
+		panic(err) // a file that is there and won't read: here, not on a reader's goroutine, so kempt says it and exits as usual
 	}
 	return texts, ok
 }

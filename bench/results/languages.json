@@ -1,7 +1,7 @@
 {
  "go": {
   "repos": [
-   "weft",
+   "kempt",
    "cobra",
    "bubbletea",
    "fzf",
@@ -18,7 +18,7 @@
      "stuck": 4,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 1527,
      "stuck": 3,
      "wrong": 0
@@ -32,7 +32,7 @@
      "stuck": 921,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 892,
      "stuck": 34,
      "wrong": 0
@@ -46,7 +46,7 @@
      "stuck": 566,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 560,
      "stuck": 6,
      "wrong": 0
@@ -60,7 +60,7 @@
      "stuck": 0,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 2509,
      "stuck": 0,
      "wrong": 0
@@ -74,7 +74,7 @@
    "undone": 2,
    "broken": 0,
    "projects": [
-    "weft",
+    "kempt",
     "cobra",
     "fzf",
     "client_golang"
@@ -97,7 +97,7 @@
      "stuck": 0,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 698,
      "stuck": 0,
      "wrong": 0
@@ -111,7 +111,7 @@
      "stuck": 218,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 216,
      "stuck": 8,
      "wrong": 0
@@ -125,7 +125,7 @@
      "stuck": 583,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 578,
      "stuck": 5,
      "wrong": 0
@@ -139,7 +139,7 @@
      "stuck": 0,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 2030,
      "stuck": 0,
      "wrong": 0
@@ -173,7 +173,7 @@
      "stuck": 0,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 622,
      "stuck": 0,
      "wrong": 0
@@ -187,7 +187,7 @@
      "stuck": 291,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 316,
      "stuck": 14,
      "wrong": 0
@@ -201,7 +201,7 @@
      "stuck": 246,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 245,
      "stuck": 1,
      "wrong": 0
@@ -215,7 +215,7 @@
      "stuck": 0,
      "wrong": 0
     },
-    "weft": {
+    "kempt": {
      "right": 783,
      "stuck": 0,
      "wrong": 0

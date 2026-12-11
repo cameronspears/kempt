@@ -1,6 +1,6 @@
 // Does the in-process merge agree with `git merge-file` on real file versions?
 import { execFileSync } from 'node:child_process';
-import { diff3, lineMerge } from './weft.mjs';
+import { diff3, lineMerge } from './kempt.mjs';
 const [repo, file, N = 300] = process.argv.slice(2);
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
 const revs = git('rev-list', 'main', '--', file).trim().split('\n');
@@ -13,4 +13,4 @@ for (let i = 0; i < N; i++) {
   s = performance.now(); const g = lineMerge(vo, vb, vt); tg += performance.now() - s;
   if (j.conflict !== g.conflict) flag++; else if (!j.conflict && j.text !== g.text) text++; else same++;
 }
-console.log({ cases: N, agree: same, conflictDisagree: flag, cleanButDifferentText: text, msPerMerge: { weft: +(tj / N).toFixed(1), git: +(tg / N).toFixed(1) } });
+console.log({ cases: N, agree: same, conflictDisagree: flag, cleanButDifferentText: text, msPerMerge: { kempt: +(tj / N).toFixed(1), git: +(tg / N).toFixed(1) } });

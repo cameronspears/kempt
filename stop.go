@@ -1,13 +1,13 @@
 package main
 
 // Being stopped part-way. A landing works in the agent's own folder with HEAD off its branch, so
-// a weft that is killed there used to leave the agent stranded: in 60 landings killed at random
-// moments (bench/kill.mjs, v0.2.10), 12 left a folder on no branch and its next `weft land`
+// a kempt that is killed there used to leave the agent stranded: in 60 landings killed at random
+// moments (bench/kill.mjs, v0.2.10), 12 left a folder on no branch and its next `kempt land`
 // refused. Two halves:
 //   - a polite stop (TERM, INT, HUP: a stopped session, Ctrl-C) undoes what was in progress
-//     before weft exits;
+//     before kempt exits;
 //   - a kill that can't be caught (kill -9, a crash, power loss) leaves a note in the folder's
-//     git dir, and the next weft command there puts the folder back first.
+//     git dir, and the next kempt command there puts the folder back first.
 
 import (
 	"encoding/json"
@@ -63,7 +63,7 @@ func catchStops() {
 		for t := time.Now(); inflight.Load() > 0 && time.Since(t) < 10*time.Second; {
 			time.Sleep(5 * time.Millisecond)
 		}
-		note := "weft: stopped before it finished; what was in progress is undone. Your commits are safe on your branch."
+		note := "kempt: stopped before it finished; what was in progress is undone. Your commits are safe on your branch."
 		if onStop != nil {
 			if s := onStop(); s != "" { // what was in progress had already finished
 				note = s
@@ -74,10 +74,10 @@ func catchStops() {
 	}()
 }
 
-// memoryCeiling: weft normally uses 10 to 20 MB (measured on a 300-file TypeScript project). If its
-// own memory ever passes 2 GB that is a bug in weft, and on a 16 GB laptop shared by many agents
+// memoryCeiling: kempt normally uses 10 to 20 MB (measured on a 300-file TypeScript project). If its
+// own memory ever passes 2 GB that is a bug in kempt, and on a 16 GB laptop shared by many agents
 // a runaway freezes everyone: stop the same way a polite stop does, undoing what was in
-// progress, and say so. (It watches weft's own heap, not the checks or git it starts.)
+// progress, and say so. (It watches kempt's own heap, not the checks or git it starts.)
 const memoryLimit = 2 << 30
 
 // A timer that re-arms itself rather than a goroutine with a ticker: a command that ends within
@@ -105,7 +105,7 @@ func memoryCeiling() {
 		}
 		metrics.Read(s)
 		if s[0].Value.Kind() == metrics.KindUint64 && s[0].Value.Uint64() > memoryLimit {
-			fmt.Fprintln(os.Stderr, "weft stopped itself: it was using over 2 GB of memory, which is a bug in weft (it normally needs under 50 MB). Please report what you were doing.")
+			fmt.Fprintln(os.Stderr, "kempt stopped itself: it was using over 2 GB of memory, which is a bug in kempt (it normally needs under 50 MB). Please report what you were doing.")
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 			return
 		}
@@ -124,7 +124,7 @@ func rawGit(dir string, args ...string) (string, bool) {
 	return strings.TrimSpace(string(o)), err == nil
 }
 
-// ---------- the note weft leaves while a folder is part-way through something ----------
+// ---------- the note kempt leaves while a folder is part-way through something ----------
 // One file per folder (in its git dir), one stage at a time: `doing` says which.
 type busy struct {
 	Pid    int    `json:"pid"`
@@ -133,7 +133,7 @@ type busy struct {
 	Group  int    `json:"group,omitempty"` // process group of the long git command running now
 }
 
-func busyFile(gitDir string) string { return filepath.Join(gitDir, "weft-busy") }
+func busyFile(gitDir string) string { return filepath.Join(gitDir, "kempt-busy") }
 func busyWrite(gitDir string, b busy) {
 	j, _ := json.Marshal(b)
 	t := busyFile(gitDir) + "." + itoa(os.Getpid())
@@ -158,9 +158,9 @@ func busyDone(gitDir, common string, b busy) bool {
 	return headOf(gitDir, common).branch != "" // a landing, and the folder is already back on its branch
 }
 
-// busySweep: drop the notes dead weft processes left in any folder of this repo with nothing to
-// undo. weft killed in the instant between putting a folder back on its branch and removing its
-// note leaves one (two separate files can't change as one). The folder's own next weft command
+// busySweep: drop the notes dead kempt processes left in any folder of this repo with nothing to
+// undo. kempt killed in the instant between putting a folder back on its branch and removing its
+// note leaves one (two separate files can't change as one). The folder's own next kempt command
 // would clear it, but an agent whose work landed may never run one there.
 func busySweep(common string) {
 	dirs, _ := filepath.Glob(filepath.Join(common, "worktrees", "*"))
@@ -181,10 +181,10 @@ func busySweep(common string) {
 }
 
 // gitLong: a git command that rewrites the folder over many steps (rebase, cherry-pick). Run so
-// it cannot outlive weft: a rebase left running after weft was killed would fight the recovery.
+// it cannot outlive kempt: a rebase left running after kempt was killed would fight the recovery.
 // The note says which process group it is, so recovery can wait for it to be gone.
 func gitLong(gitDir string, args, env []string) (string, error) {
-	cmd := exec.Command("sh", append([]string{"-c", longScript, "weft-git", itoa(os.Getpid()), gitBin()}, args...)...)
+	cmd := exec.Command("sh", append([]string{"-c", longScript, "kempt-git", itoa(os.Getpid()), gitBin()}, args...)...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var o, e strings.Builder
@@ -232,7 +232,7 @@ func backOnBranch(top, gitDir, branch string) bool {
 	return ok
 }
 
-// recoverInterrupted: if weft was killed part-way through a landing or a sync in this folder, put
+// recoverInterrupted: if kempt was killed part-way through a landing or a sync in this folder, put
 // the folder back as it was before. Returns what to tell the agent (nothing if nothing to do).
 func recoverInterrupted(r *repoInfo) (notes []string) {
 	defer func() { notes = append(notes, putBack(r.gitDir)...) }() // files a landing moved aside (see aside.go)
@@ -247,10 +247,10 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 		return nil // still running
 	}
 	// Its long git command dies with it within a second (see gitLong); don't start before it has.
-	// Only if that group is still weft's: a note left long ago names a process group whose number
+	// Only if that group is still kempt's: a note left long ago names a process group whose number
 	// the system may have given to something else since, which was waited on for 3 s on every
 	// hook and then killed, its index.lock removed from under it.
-	ours := b.Group > 1 && syscall.Kill(-b.Group, 0) == nil && weftGroup(b.Group)
+	ours := b.Group > 1 && syscall.Kill(-b.Group, 0) == nil && kemptGroup(b.Group)
 	if ours {
 		for t := time.Now(); syscall.Kill(-b.Group, 0) == nil && time.Since(t) < 3*time.Second; {
 			time.Sleep(50 * time.Millisecond)
@@ -275,55 +275,55 @@ func recoverInterrupted(r *repoInfo) (notes []string) {
 		kept := ""
 		if st != "" {
 			if sha, ok := rawGit(r.top, "stash", "create"); ok && sha != "" {
-				rawGit(r.top, "update-ref", "refs/weft/rescued", sha)
+				rawGit(r.top, "update-ref", "refs/kempt/rescued", sha)
 				kept = " Uncommitted changes found here were kept as " + sha[:8] + " (git stash apply " + sha[:8] + " brings them back)."
 			}
 		}
 		if _, ok := rawGit(r.top, "rebase", "--abort"); !ok {
-			return []string{"weft: your last sync was stopped part-way and left a rebase half done, and weft couldn't undo it. Your commits are safe on " + b.Branch + ". Run: git rebase --abort   then weft sync." + kept}
+			return []string{"kempt: your last sync was stopped part-way and left a rebase half done, and kempt couldn't undo it. Your commits are safe on " + b.Branch + ". Run: git rebase --abort   then kempt sync." + kept}
 		}
 		busyEnd(r.gitDir)
-		return []string{"weft: your last sync was stopped part-way. This folder is back on " + b.Branch + " as it was before, and nothing was lost; run weft sync again." + kept}
+		return []string{"kempt: your last sync was stopped part-way. This folder is back on " + b.Branch + " as it was before, and nothing was lost; run kempt sync again." + kept}
 	}
 	// Changes made since the kill are the agent's own: never throw them away.
 	if st != "" && !picking {
 		if _, ok := rawGit(r.top, "checkout", "-q", b.Branch); ok {
 			busyEnd(r.gitDir)
-			return []string{"weft: your last landing was stopped part-way and left this folder off its branch. You are back on " + b.Branch + " with your uncommitted changes kept. Nothing was lost; run weft land again when ready."}
+			return []string{"kempt: your last landing was stopped part-way and left this folder off its branch. You are back on " + b.Branch + " with your uncommitted changes kept. Nothing was lost; run kempt land again when ready."}
 		}
-		return []string{"weft: your last landing was stopped part-way and left this folder off its branch (" + b.Branch + "), and you have uncommitted changes that are in the way. Your commits are safe on " + b.Branch + ". To get back: git stash push -m rescue && git checkout " + b.Branch + " && git stash pop"}
+		return []string{"kempt: your last landing was stopped part-way and left this folder off its branch (" + b.Branch + "), and you have uncommitted changes that are in the way. Your commits are safe on " + b.Branch + ". To get back: git stash push -m rescue && git checkout " + b.Branch + " && git stash pop"}
 	}
 	if backOnBranch(r.top, r.gitDir, b.Branch) {
-		return []string{"weft: your last landing was stopped part-way. This folder is back on " + b.Branch + " and nothing was lost; if your work isn't on main yet, run weft land again."}
+		return []string{"kempt: your last landing was stopped part-way. This folder is back on " + b.Branch + " and nothing was lost; if your work isn't on main yet, run kempt land again."}
 	}
-	return []string{"weft: your last landing was stopped part-way and weft couldn't put this folder back on " + b.Branch + ". Your commits are safe there: run git checkout " + b.Branch}
+	return []string{"kempt: your last landing was stopped part-way and kempt couldn't put this folder back on " + b.Branch + ". Your commits are safe there: run git checkout " + b.Branch}
 }
 
-// weftGroup: process group g is one weft started (a long git command or a check), not a group
-// whose number was handed out again after weft's ended.
-func weftGroup(g int) bool {
+// kemptGroup: process group g is one kempt started (a long git command or a check), not a group
+// whose number was handed out again after kempt's ended.
+func kemptGroup(g int) bool {
 	o, err := exec.Command("ps", "-A", "-o", "pgid=,command=").Output()
 	if err != nil {
 		return false
 	}
 	for _, l := range strings.Split(string(o), "\n") {
 		f := strings.Fields(l)
-		if len(f) > 1 && f[0] == itoa(g) && (strings.Contains(l, " weft-git ") || strings.Contains(l, " weft-check ")) {
+		if len(f) > 1 && f[0] == itoa(g) && (strings.Contains(l, " kempt-git ") || strings.Contains(l, " kempt-check ")) {
 			return true
 		}
 	}
 	return false
 }
 
-// ---------- checks: stopped with weft, however weft stops ----------
-// checkScript runs the check ($2) while a watcher makes sure it can't outlive weft ($1): if weft
+// ---------- checks: stopped with kempt, however kempt stops ----------
+// checkScript runs the check ($2) while a watcher makes sure it can't outlive kempt ($1): if kempt
 // is killed outright, the watcher kills the check's whole process group within a second. (A
 // landing killed mid-check used to leave the check running: a 5-minute simulation, orphaned.)
 const checkScript = `(while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -s KILL -- -$$ || kill -KILL -$$) >/dev/null 2>&1 &
 w=$!; trap 'kill "$w" 2>/dev/null' EXIT; eval "$2"`
 
 func checkCmd(check string, env []string) *exec.Cmd {
-	cmd := exec.Command("sh", "-c", checkScript, "weft-check", itoa(os.Getpid()), check)
+	cmd := exec.Command("sh", "-c", checkScript, "kempt-check", itoa(os.Getpid()), check)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own group, so all of it can be stopped
 	return cmd
@@ -361,10 +361,10 @@ func onMainHere(g *repoInfo, branch, m string) bool {
 	if _, ok := rawGit(g.top, "reset", "-q", "--hard"); !ok {
 		return false
 	}
-	if _, ok := rawGit(g.top, "update-ref", "-m", "weft land: landed on "+m, "refs/heads/"+branch, h.sha, str(e, "head")); !ok {
+	if _, ok := rawGit(g.top, "update-ref", "-m", "kempt land: landed on "+m, "refs/heads/"+branch, h.sha, str(e, "head")); !ok {
 		return false
 	}
-	if _, ok := rawGit(g.top, "symbolic-ref", "-m", "weft land: back on "+branch, "HEAD", "refs/heads/"+branch); !ok {
+	if _, ok := rawGit(g.top, "symbolic-ref", "-m", "kempt land: back on "+branch, "HEAD", "refs/heads/"+branch); !ok {
 		return false
 	}
 	busyEnd(g.gitDir)

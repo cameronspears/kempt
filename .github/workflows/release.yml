@@ -1,4 +1,4 @@
-# Tag a version (git tag v0.2.0 && git push origin v0.2.0) and this builds weft for Mac and
+# Tag a version (git tag v0.2.0 && git push origin v0.2.0) and this builds kempt for Mac and
 # Linux and attaches the programs to a GitHub release, where install.sh downloads them from.
 name: release
 on:
@@ -15,7 +15,7 @@ jobs:
         with: { go-version: stable }
       - run: |
           for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
-            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags="-s -X main.version=$GITHUB_REF_NAME" -o "weft-${t%/*}-${t#*/}" .
+            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags="-s -X main.version=$GITHUB_REF_NAME" -o "kempt-${t%/*}-${t#*/}" .
           done
-          gh release create "$GITHUB_REF_NAME" weft-* --generate-notes
+          gh release create "$GITHUB_REF_NAME" kempt-* --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }

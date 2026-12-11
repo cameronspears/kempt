@@ -1,11 +1,11 @@
 #!/bin/bash
-# The safety net, run on every push. Fails if weft
+# The safety net, run on every push. Fails if kempt
 #  - merges anything wrong it merged right before, on real commits of pinned public repos
 #    (scored against exact right answers, compared with bench/results/safety.json), or
 #  - lets a real incident happen again: the 2 Dec wipe-out (guard.sh), the 3 Dec 16-minute push
 #    hang (e2e-hang.sh), "passes alone, breaks together" (also from a new file not committed yet
 #    when main moved, 7 Dec) plus a landing rush (e2e-land.sh), and
-#    the ways weft left agents stuck or surprised (e2e-stuck.sh: --help landing work, a main with
+#    the ways kempt left agents stuck or surprised (e2e-stuck.sh: --help landing work, a main with
 #    rewritten history, a push both sides moved under, a paused process holding the queue), or
 #  - is hurt by being killed: landings and syncs interrupted at random moments and at the worst
 #    ones (kill.mjs) must never damage main, land work twice, strand an agent, leave a rebase
@@ -16,7 +16,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=${1:-$(mktemp -d)}; REPOS=${REPOS:-$W/repos}
 mkdir -p "$W" "$REPOS"; cd "$HERE"
-go build -o weft . || exit 1
+go build -o kempt . || exit 1
 fail=0; t0=$SECONDS
 step() { # step <name> <command...>: quiet when it passes, the whole log when it doesn't
   local name=$1 s=$SECONDS; shift
@@ -28,10 +28,10 @@ step "landings and syncs killed at random moments and at the worst ones" node be
 step "wipe-out replay (2 Dec)" bash bench/guard.sh "$W/guard"
 step "push-hang replay (3 Dec)" bash bench/e2e-hang.sh "$W/hang"
 step "breaks-together and landing rush" bash bench/e2e-land.sh "$W/land"
-step "Go (weft itself), Python and Rust: rename, call the old name, add at one spot, land" bash bench/e2e-lang.sh "$W/lang"
+step "Go (kempt itself), Python and Rust: rename, call the old name, add at one spot, land" bash bench/e2e-lang.sh "$W/lang"
 
 # Real commits of public repos, pinned so the cases never change. zustand found 21 quiet wrong
-# Markdown merges (a line both sides rewrote, kept twice) that weft's own benchmarks missed.
+# Markdown merges (a line both sides rewrote, kept twice) that kempt's own benchmarks missed.
 # cobra (Go), click (Python) and fd (Rust) hold the language profiles to their scores.
 # cobra and fd also found 5 quiet wrong Markdown merges (two sections added at one spot, the
 # blank line between them lost).

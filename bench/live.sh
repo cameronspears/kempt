@@ -1,19 +1,19 @@
 #!/bin/bash
 # Live trial: real Claude Code agents, six overlapping tasks, all at once, in their own
-# worktrees. Run once with plain git and once with weft; then score main.
-# Usage: bench/live.sh <workdir> <plain|weft> [model] [budget-per-agent-usd]
+# worktrees. Run once with plain git and once with kempt; then score main.
+# Usage: bench/live.sh <workdir> <plain|kempt> [model] [budget-per-agent-usd]
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; ARM=$2; MODEL=${3:-sonnet}; BUDGET=${4:-0.75}
-WEFT_CLI="$HOME/.local/share/weft/weft"
+KEMPT_CLI="$HOME/.local/share/kempt/kempt"
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
-[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
+[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = kempt ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
 case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
-# Only ever wipe a folder this script made itself (it leaves a .weft-trial tag inside).
-[ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
+# Only ever wipe a folder this script made itself (it leaves a .kempt-trial tag inside).
+[ ! -e "$W" ] || [ -e "$W/.kempt-trial" ] || { echo "refusing: $W exists and is not a kempt trial folder" >&2; exit 2; }
 set -e
-rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
-# Isolate git from any global setup (including a global weft install) in both arms
+rm -rf "$W"; mkdir -p "$W"; touch "$W/.kempt-trial"; cd "$W"
+# Isolate git from any global setup (including a global kempt install) in both arms
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/xdg"
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 if [ "$ARM" = plain ]; then export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -); fi
@@ -40,7 +40,7 @@ fs.writeFileSync('styles.css', '.card {\n  color: var(--ink);\n  padding: 16px;\
 fs.writeFileSync('package.json', JSON.stringify({ name: 'game', type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n');
 JS
 git add -A && git commit -qm "the game"
-if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "npm test --silent"; fi
+if [ "$ARM" = kempt ]; then "$KEMPT_CLI" setup >/dev/null; git config kempt.check "npm test --silent"; fi
 
 TASKS=(
   "Add a method rangeOf(u) to the Game class in game.mjs that returns u * 2. Put it directly above placeAt. Add a test for it in game.test.mjs."
@@ -50,10 +50,10 @@ TASKS=(
   "In NOTES.md, add the rule '- Agent E: keep functions short.' to the end of the 'Rules every agent follows' list. In styles.css, change the .title font-size to 21px."
   "In NOTES.md, add the rule '- Agent F: name things plainly.' to the end of the 'Rules every agent follows' list. In styles.css, change the .card color to var(--ink-muted)."
 )
-if [ "$ARM" = weft ]; then
-  LAND="When the task is done and 'npm test' passes, commit your work, then run: weft land
-If it refuses, do what it says (fix, commit) and run 'weft land' again until it says landed."
-  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
+if [ "$ARM" = kempt ]; then
+  LAND="When the task is done and 'npm test' passes, commit your work, then run: kempt land
+If it refuses, do what it says (fix, commit) and run 'kempt land' again until it says landed."
+  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$KEMPT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
   LAND="When the task is done and 'npm test' passes, commit your work, then put it on main:
 1. git rebase main   (if there are conflicts: fix them so the code and tests are right, git add the files, git rebase --continue)
@@ -72,10 +72,10 @@ for i in "${!TASKS[@]}"; do
   ( cd "../agent-$i" && claude -p "You are one of six agents working on this repo at the same time, each in its own git worktree. Your folder is this one; main is checked out in ../main.
 Your task: ${TASKS[$i]}
 ${LAND//BRANCH/agent-$i}
-Work only in this folder (and use git -C ../main only as told). There is no 'weft' tool unless the instructions above mention it. Don't ask questions; finish the task." \
+Work only in this folder (and use git -C ../main only as told). There is no 'kempt' tool unless the instructions above mention it. Don't ask questions; finish the task." \
     --model "$MODEL" --output-format json --max-budget-usd "$BUDGET" --setting-sources project,local --settings "$SETTINGS" \
     --permission-mode acceptEdits --no-session-persistence --add-dir "$W/main" \
-    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(npm *)" "Bash(npm:*)" "Bash(node *)" "Bash(node:*)" "Bash(weft *)" "Bash(weft:*)" \
+    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(npm *)" "Bash(npm:*)" "Bash(node *)" "Bash(node:*)" "Bash(kempt *)" "Bash(kempt:*)" \
     > "../result-$i.json" 2> "../stderr-$i.txt" ) &
 done
 wait

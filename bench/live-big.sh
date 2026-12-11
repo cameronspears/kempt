@@ -1,7 +1,7 @@
 #!/bin/bash
 # Bigger live trial: up to 48 real Claude Code agents (AGENTS=n for fewer) at once on a copy of a real TypeScript
-# project (one ~7,700-line file everyone touches). Plain git vs weft. Read-only on the source.
-# Usage: bench/live-big.sh <workdir> <plain|weft|mergiraf|weave> <source-repo> [model] [budget-per-agent-usd]
+# project (one ~7,700-line file everyone touches). Plain git vs kempt. Read-only on the source.
+# Usage: bench/live-big.sh <workdir> <plain|kempt|mergiraf|weave> <source-repo> [model] [budget-per-agent-usd]
 # Peer arms: mergiraf = plain git landing with Mergiraf as the merge driver; weave = Weave set up for
 # the repo, landing with `weave land --onto main --verify-cmd <check>` (Weave's own workflow).
 # The source repo must have node_modules installed and `npx tsc --noEmit` passing.
@@ -9,33 +9,33 @@
 # placeAt/danger0 methods, TENETS.md, CLAUDE.md, README.md). Rewrite T=( ) for your own repo.
 set -u
 W=$1; ARM=$2; SRC=$3; MODEL=${4:-sonnet}; BUDGET=${5:-0.8}
-WEFT_CLI="${WEFT_CLI:-$HOME/.local/share/weft/weft}"
+KEMPT_CLI="${KEMPT_CLI:-$HOME/.local/share/kempt/kempt}"
 # SIM_S=n: a slow check shaped like a real one (type check, then an n-second simulation stood in for
-# by sleep), every step logged. ONCE=1: weft agents are told land runs the check (not to run it first).
+# by sleep), every step logged. ONCE=1: kempt agents are told land runs the check (not to run it first).
 # Refuse to run with missing inputs, and stop at the first setup error: this script must never
 # run git anywhere except inside its own work folder.
-[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = weft ] || [ "$ARM" = mergiraf ] || [ "$ARM" = weave ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
+[ -n "${W:-}" ] && [ -n "${ARM:-}" ] && { [ "$ARM" = plain ] || [ "$ARM" = kempt ] || [ "$ARM" = mergiraf ] || [ "$ARM" = weave ]; } || { echo "usage: see the header of $0" >&2; exit 2; }
 case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
-# Only ever wipe a folder this script made itself (it leaves a .weft-trial tag inside).
-[ ! -e "$W" ] || [ -e "$W/.weft-trial" ] || { echo "refusing: $W exists and is not a weft trial folder" >&2; exit 2; }
+# Only ever wipe a folder this script made itself (it leaves a .kempt-trial tag inside).
+[ ! -e "$W" ] || [ -e "$W/.kempt-trial" ] || { echo "refusing: $W exists and is not a kempt trial folder" >&2; exit 2; }
 set -e
 [ -d "${SRC:-}/.git" ] || { echo "source repo not found: ${SRC:-}" >&2; exit 2; }
-rm -rf "$W"; mkdir -p "$W"; touch "$W/.weft-trial"; cd "$W"
+rm -rf "$W"; mkdir -p "$W"; touch "$W/.kempt-trial"; cd "$W"
 export GIT_CONFIG_GLOBAL="$W/gitconfig" XDG_CONFIG_HOME="$W/xdg"; mkdir -p "$W/xdg"
 printf '[user]\n\tname = agent\n\temail = agent@example.com\n' > "$GIT_CONFIG_GLOBAL"
-[ "$ARM" != weft ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
+[ "$ARM" != kempt ] && export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/.local/bin' | paste -sd: -)
 git clone -q --no-hardlinks "$SRC" main && cd main && git checkout -q -B main && git remote remove origin
-CHECK="node_modules/.bin/tsc --noEmit"; WEFT_CHECK=$CHECK; CHECK_NOTE="it must pass before you land; it takes about a second"; SLOW=""
+CHECK="node_modules/.bin/tsc --noEmit"; KEMPT_CHECK=$CHECK; CHECK_NOTE="it must pass before you land; it takes about a second"; SLOW=""
 if [ -n "${SIM_S:-}" ]; then # the step logger, and the check agents run (the same two steps)
   printf '#!/bin/bash\nn=$1; shift; s=$(date +%%s); "$@"; c=$?; echo "$n $(( $(date +%%s) - s )) $c" >> "%s/steps.log"; exit $c\n' "$W" > "$W/step"
   printf '#!/bin/bash\n"%s/step" typecheck node_modules/.bin/tsc --noEmit && "%s/step" sim sleep %s\n' "$W" "$W" "$SIM_S" > "$W/check"
   chmod +x "$W/step" "$W/check"; : > "$W/steps.log"
-  CHECK="$W/check"; WEFT_CHECK="$W/step typecheck node_modules/.bin/tsc --noEmit && $W/step sim sleep $SIM_S"
+  CHECK="$W/check"; KEMPT_CHECK="$W/step typecheck node_modules/.bin/tsc --noEmit && $W/step sim sleep $SIM_S"
   CHECK_NOTE="it must pass before you land; it takes about $((SIM_S + 2)) seconds"
   SLOW="Commands here can take several minutes: give every Bash call a timeout of 600000 ms."
 fi
 ln -s "$SRC/node_modules" node_modules; echo node_modules >> .git/info/exclude  # never commit the shared packages link
-if [ "$ARM" = weft ]; then "$WEFT_CLI" setup >/dev/null; git config weft.check "$WEFT_CHECK"; fi
+if [ "$ARM" = kempt ]; then "$KEMPT_CLI" setup >/dev/null; git config kempt.check "$KEMPT_CHECK"; fi
 if [ "$ARM" = mergiraf ]; then # per mergiraf.org/usage: driver in git config, file types in attributes
   git config merge.mergiraf.name mergiraf
   git config merge.mergiraf.driver 'mergiraf merge --git %O %A %B -s %S -x %X -y %Y -p %P -l %L'
@@ -151,14 +151,14 @@ if [ "$ARM" = weave ]; then
   LAND="When the task is done and the check passes, commit your work, then run: weave land --onto origin/main --verify-cmd '$CHECK'
 If it refuses, do what it says (fix, commit) and run it again until it accepts and publishes."
   SETTINGS='{}'
-elif [ "$ARM" = weft ]; then
-  LAND="When the task is done and the check passes, commit your work, then run: weft land
+elif [ "$ARM" = kempt ]; then
+  LAND="When the task is done and the check passes, commit your work, then run: kempt land
 "
-  [ -n "${ONCE:-}" ] && LAND="When the task is done, commit your work, then run: weft land   (it runs the check once, on everyone's work combined, and tells you exactly what failed; don't run the check yourself first)
-"; [ -n "${ONCE:-}" ] && CHECK_NOTE="weft land runs it for you"
-  LAND="${LAND}If it refuses, do what it says (fix, commit) and run 'weft land' again until it says landed.
-To rename a function, method, class or constant everywhere, use: weft rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
-  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$WEFT_CLI\\\" hook\",\"timeout\":10}]}]}}"
+  [ -n "${ONCE:-}" ] && LAND="When the task is done, commit your work, then run: kempt land   (it runs the check once, on everyone's work combined, and tells you exactly what failed; don't run the check yourself first)
+"; [ -n "${ONCE:-}" ] && CHECK_NOTE="kempt land runs it for you"
+  LAND="${LAND}If it refuses, do what it says (fix, commit) and run 'kempt land' again until it says landed.
+To rename a function, method, class or constant everywhere, use: kempt rename <old> <new>   (it changes every real use, leaves look-alikes alone, and runs the check)."
+  SETTINGS="{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Edit|Write|MultiEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$KEMPT_CLI\\\" hook\",\"timeout\":10}]}]}}"
 else
   LAND="When the task is done and the check passes, commit your work, then put it on main:
 1. git rebase main   (if there are conflicts: fix them so the code is right and the check passes, git add the files, git rebase --continue)
@@ -179,10 +179,10 @@ Your task: ${T[$i]}
 The check is: $CHECK   ($CHECK_NOTE)
 $SLOW
 ${LAND//BRANCH/agent-$i}
-Keep the change minimal. Work only in this folder (and use git -C ../main only as told). Use only the tools the instructions above mention (no 'weft' tool unless they say so). Don't ask questions; finish the task." \
+Keep the change minimal. Work only in this folder (and use git -C ../main only as told). Use only the tools the instructions above mention (no 'kempt' tool unless they say so). Don't ask questions; finish the task." \
     --model "$MODEL" --output-format json --max-budget-usd "$BUDGET" --setting-sources project,local --settings "$SETTINGS" \
     --permission-mode acceptEdits --no-session-persistence --add-dir "$W/main" \
-    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash($CHECK)" "Bash($CHECK *)" "Bash(weft *)" "Bash(weft:*)" "Bash(weave *)" "Bash(weave:*)" "Bash(mergiraf *)" "Bash(mergiraf:*)" \
+    --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(git *)" "Bash(git:*)" "Bash(node *)" "Bash(node:*)" "Bash(node_modules/.bin/tsc *)" "Bash($CHECK)" "Bash($CHECK *)" "Bash(kempt *)" "Bash(kempt:*)" "Bash(weave *)" "Bash(weave:*)" "Bash(mergiraf *)" "Bash(mergiraf:*)" \
     > "../result-$i.json" 2> "../stderr-$i.txt" ) &
 done
 wait

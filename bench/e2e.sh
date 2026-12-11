@@ -1,15 +1,15 @@
 #!/bin/bash
 # Three agents edit the same big file and the same notes file in parallel worktrees, then
-# land one by one. Run it twice to compare: plain git vs weft.
-# Usage: bench/e2e.sh <workdir> [weft]
-set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1; LAYER=${2:-}
-weft() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
-# the plain-git run must ignore a globally installed weft
+# land one by one. Run it twice to compare: plain git vs kempt.
+# Usage: bench/e2e.sh <workdir> [kempt]
+set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/kempt"; W=$1; LAYER=${2:-}
+kempt() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "${LIMIT:-300}" "$CLI" "$@"; } # killed if it runs over 5 minutes
+# the plain-git run must ignore a globally installed kempt
 [ -z "$LAYER" ] && export GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$W.noconfig"
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
 git init -q -b main main && cd main && git config user.email a@a && git config user.name a
 node "$HERE/bench/fixture.mjs" . && git add -A && git commit -qm base
-[ -n "$LAYER" ] && weft setup >/dev/null
+[ -n "$LAYER" ] && kempt setup >/dev/null
 for a in A B C; do git worktree add -q ../$a -b agent-$a; done
 edit() { python3 - "$@" <<'PY'
 import sys; f, find, new = sys.argv[1:4]; new = new.replace('\\n', '\n'); s = open(f).read(); assert find in s, (f, find); open(f, 'w').write(s.replace(find, new, 1))
@@ -28,8 +28,8 @@ cd ../C; edit game.ts 'type BuildDef' "import { clamp } from './util';\ntype Bui
 printf '\nexport const AGENT_C = 1;\n' >> game.ts
 printf -- '- Agent C: the map is readable at a glance.\n' >> NOTES.md
 for a in A B C; do (cd ../$a && git commit -qam "agent $a"); done
-if [ -n "$LAYER" ]; then echo "what agent B sees before landing (weft status):"
-  (cd ../B && weft status | python3 -c "import json,sys;[print('  ',o['file'],'vs',o['branch'],'->',o['risk'],o['sameParts']) for o in json.load(sys.stdin)['overlaps']]"); fi
+if [ -n "$LAYER" ]; then echo "what agent B sees before landing (kempt status):"
+  (cd ../B && kempt status | python3 -c "import json,sys;[print('  ',o['file'],'vs',o['branch'],'->',o['risk'],o['sameParts']) for o in json.load(sys.stdin)['overlaps']]"); fi
 for a in A B C; do cd ../$a
   if git rebase -q main >/dev/null 2>&1; then git -C ../main merge -q --ff-only agent-$a && echo "agent $a: landed"
   else echo "agent $a: STUCK in $(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git rebase --abort; fi

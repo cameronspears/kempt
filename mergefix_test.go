@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// handsBack: the merge must stop with a conflict. A wrong clean merge is the worst thing weft
+// handsBack: the merge must stop with a conflict. A wrong clean merge is the worst thing kempt
 // can do; stopping is always allowed.
 const handsBack = "\x00hands back"
 
@@ -179,7 +179,7 @@ func TestDiffBig(t *testing.T) {
 	}
 }
 
-// TestMergeKeepsNewPieceInPlace: one side changed two neighbouring pieces (so weft can't tell
+// TestMergeKeepsNewPieceInPlace: one side changed two neighbouring pieces (so kempt can't tell
 // renamed from replaced), the other added a piece between them. The new piece used to land after
 // both (configure() running after run()); now it stays put or the merge stops. Found by a bug
 // hunt, 7 Dec.

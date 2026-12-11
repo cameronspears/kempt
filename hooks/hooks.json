@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       { "matcher": "Edit|Write|MultiEdit|Bash",
-        "hooks": [ { "type": "command", "command": "weft hook", "timeout": 10 } ] }
+        "hooks": [ { "type": "command", "command": "kempt hook", "timeout": 10 } ] }
     ]
   }
 }

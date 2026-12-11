@@ -1,4 +1,4 @@
-# On every push and pull request: weft builds, its tests pass, the README, docs and charts are in step with the
+# On every push and pull request: kempt builds, its tests pass, the README, docs and charts are in step with the
 # measurements in bench/results/ (node bench/charts.mjs --check, which also lists results older
 # than the code they measure), and the safety net passes (bench/safety.sh: merges scored against
 # exact right answers on pinned public repos, plus replays of real incidents).

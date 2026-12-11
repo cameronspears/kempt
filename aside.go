@@ -26,10 +26,10 @@ import (
 type asideList struct {
 	Pid   int      `json:"pid"`
 	Top   string   `json:"top"`
-	Paths []string `json:"paths"` // Paths[i] is kept as weft-aside/<i>
+	Paths []string `json:"paths"` // Paths[i] is kept as kempt-aside/<i>
 }
 
-func asideDir(gitDir string) string { return filepath.Join(gitDir, "weft-aside") }
+func asideDir(gitDir string) string { return filepath.Join(gitDir, "kempt-aside") }
 
 // inTheWay: files in this folder that git doesn't track, at paths the batch writes: the commits
 // of every head since start, and whatever start (main) has that this folder's HEAD doesn't.
@@ -121,7 +121,7 @@ func moveAside(g *repoInfo, paths []string) error {
 
 // putBack returns what moveAside kept, where nothing is in its place now. A file whose path the
 // landing made tracked (main has its own notes.txt now) can't go back without writing over that:
-// it is kept in weft-kept and the agent is told where. Returns what to tell them.
+// it is kept in kempt-kept and the agent is told where. Returns what to tell them.
 func putBack(gitDir string) []string {
 	d := asideDir(gitDir)
 	s, ok := read(filepath.Join(d, "list"))
@@ -130,7 +130,7 @@ func putBack(gitDir string) []string {
 	}
 	var l asideList
 	if json.Unmarshal([]byte(s), &l) != nil || l.Top == "" {
-		return []string{"weft: an interrupted landing left files of this folder in " + d + ", and weft can't tell where they go: look there, put back what you need, then delete it"}
+		return []string{"kempt: an interrupted landing left files of this folder in " + d + ", and kempt can't tell where they go: look there, put back what you need, then delete it"}
 	}
 	if l.Pid != os.Getpid() && alive(l.Pid) {
 		return nil // still landing
@@ -146,15 +146,15 @@ func putBack(gitDir string) []string {
 		if _, err := os.Lstat(dst); err != nil && os.MkdirAll(filepath.Dir(dst), 0o755) == nil && os.Rename(src, dst) == nil {
 			continue
 		}
-		keep := filepath.Join(gitDir, "weft-kept", p)
+		keep := filepath.Join(gitDir, "kempt-kept", p)
 		for n := 2; exists(keep); n++ {
-			keep = filepath.Join(gitDir, "weft-kept", p+"."+itoa(n))
+			keep = filepath.Join(gitDir, "kempt-kept", p+"."+itoa(n))
 		}
 		if os.MkdirAll(filepath.Dir(keep), 0o755) != nil || os.Rename(src, keep) != nil {
-			notes = append(notes, "weft: your untracked "+p+" was in the way of a landing and can't go back (something is in its place now). It is safe at "+src+"; move it back yourself.")
+			notes = append(notes, "kempt: your untracked "+p+" was in the way of a landing and can't go back (something is in its place now). It is safe at "+src+"; move it back yourself.")
 			continue
 		}
-		notes = append(notes, "weft: your untracked "+p+" was in the way of work that landed (main has its own "+p+" now), so weft kept it out of the way: your copy is safe at "+keep)
+		notes = append(notes, "kempt: your untracked "+p+" was in the way of work that landed (main has its own "+p+" now), so kempt kept it out of the way: your copy is safe at "+keep)
 	}
 	if len(notes) == 0 || !strings.Contains(strings.Join(notes, ""), d) {
 		_ = os.RemoveAll(d)

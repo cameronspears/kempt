@@ -1,5 +1,5 @@
 # After each release: run the one-line install from the README on a fresh Mac and Linux machine
-# of each chip type, and check the weft it puts there is the version just released. (A release
+# of each chip type, and check the kempt it puts there is the version just released. (A release
 # made by the release workflow can't start this one by itself, so it follows that run.)
 name: installs
 on:
@@ -19,7 +19,7 @@ jobs:
       - run: |
           want=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh" | sh
-          got=$("$HOME/.local/bin/weft" version)
+          got=$("$HOME/.local/bin/kempt" version)
           echo "$(uname -sm): $got (latest release $want)"
-          [ "$got" = "weft $want" ]
+          [ "$got" = "kempt $want" ]
         env: { GH_TOKEN: '${{ github.token }}' }

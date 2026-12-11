@@ -1,10 +1,10 @@
 #!/bin/bash
-# GitHub goes silent mid-push (accepts the connection, never answers): does `weft land --push`
+# GitHub goes silent mid-push (accepts the connection, never answers): does `kempt land --push`
 # give up, free the queue for the next agent, and say honestly that the push failed?
 # Then a push that fails for another reason (a pre-push hook that prints noise and refuses).
-# Exits 1 if weft hangs, blocks the next agent, or reports a failed push as a success.
-# Usage: bench/e2e-hang.sh <workdir> [weft binary]
-set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/weft}
+# Exits 1 if kempt hangs, blocks the next agent, or reports a failed push as a success.
+# Usage: bench/e2e-hang.sh <workdir> [kempt binary]
+set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); W=$1; CLI=${2:-$HERE/kempt}
 cap() { perl -e '$t = shift; $p = fork // die; exec @ARGV or exit 127 unless $p; $SIG{ALRM} = sub { kill 9, $p }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"; }
 now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
 rm -rf "$W"; mkdir -p "$W"; cd "$W"

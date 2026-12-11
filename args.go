@@ -1,6 +1,6 @@
 package main
 
-// What each command accepts, checked before anything runs. An agent that typed `weft land --help`
+// What each command accepts, checked before anything runs. An agent that typed `kempt land --help`
 // to read about landing once had its work landed instead (5 times in real sessions, 1-3 Dec 2026):
 // commands only looked for the flags they knew and ignored the rest.
 
@@ -29,7 +29,7 @@ var argSpecs = map[string]argSpec{
 }
 
 // checkArgs: "" if cmd can run with these arguments; "help" if help was asked for; otherwise what
-// is wrong, in words. Commands weft runs itself (hook, merge-driver, debug) aren't listed.
+// is wrong, in words. Commands kempt runs itself (hook, merge-driver, debug) aren't listed.
 func checkArgs(cmd string, args []string) string {
 	spec, ok := argSpecs[cmd]
 	if !ok {
@@ -39,8 +39,8 @@ func checkArgs(cmd string, args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		// A plain `help` asks for help only on its own: `weft rename help showHelp` renames a
-		// function called help, and `weft commit -m x help` commits a file called help.
+		// A plain `help` asks for help only on its own: `kempt rename help showHelp` renames a
+		// function called help, and `kempt commit -m x help` commits a file called help.
 		case a == "--help" || a == "-h" || a == "help" && len(args) == 1:
 			return "help"
 		case contains(spec.values, a):
@@ -54,16 +54,16 @@ func checkArgs(cmd string, args []string) string {
 			i++
 		case contains(spec.flags, a):
 		case strings.HasPrefix(a, "-") && a != "-" && a != "--":
-			return "weft " + cmd + " has no " + a + " option"
+			return "kempt " + cmd + " has no " + a + " option"
 		default:
 			words++
 		}
 	}
 	if spec.words == 0 && words > 0 {
-		return "weft " + cmd + " takes no names or files, only options"
+		return "kempt " + cmd + " takes no names or files, only options"
 	}
 	if spec.words > 0 && words > spec.words {
-		return "weft " + cmd + " takes " + itoa(spec.words) + " names; it got " + itoa(words)
+		return "kempt " + cmd + " takes " + itoa(spec.words) + " names; it got " + itoa(words)
 	}
 	return ""
 }

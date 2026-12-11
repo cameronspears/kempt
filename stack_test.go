@@ -73,7 +73,7 @@ func TestChainPickMatchesCherryPick(t *testing.T) {
 	}
 	defer os.Chdir(wd)
 	g := &repoInfo{top: dir, gitDir: filepath.Join(dir, ".git"), common: filepath.Join(dir, ".git")}
-	driver := "merge.weft.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
+	driver := "merge.kempt.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
 	commits := []string{plain, signed, formfeed, edit, clash}
 	revs, ok := chainPick(g, start, commits, driver)
 	if !ok && !gitAtLeast(t, 2, 42) {

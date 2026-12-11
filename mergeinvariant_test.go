@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestMergeInvariants: random structured edits on both sides of small files. Whatever weft
+// TestMergeInvariants: random structured edits on both sides of small files. Whatever kempt
 // merges must hold every line each side added, no line more often than the sides' edits allow,
 // and the file's final newline and line endings; otherwise it must hand the merge back.
 func TestMergeInvariants(t *testing.T) {
@@ -112,7 +112,7 @@ func TestMergeInvariants(t *testing.T) {
 		file := "a." + kind
 		b := render(ps, crlf, noEOL)
 		o, th := render(edit(kind, ps, "o"), crlf, noEOL), render(edit(kind, ps, "t"), crlf, noEOL)
-		// git first, as the merge driver runs: what git merges alone, weft never sees
+		// git first, as the merge driver runs: what git merges alone, kempt never sees
 		res, err := merge(file, b, o, th)
 		if err != nil {
 			t.Fatal(err)

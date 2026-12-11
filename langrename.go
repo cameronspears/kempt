@@ -1,15 +1,15 @@
 package main
 
-// weft rename for the languages with a profile (Go, Python, Rust). Every use of the name in code
+// kempt rename for the languages with a profile (Go, Python, Rust). Every use of the name in code
 // is renamed (never in strings or comments), from the one place it is defined. What decides
 // safety:
-//   - one definition: the name must be defined once (or once on the type --in names), or weft
+//   - one definition: the name must be defined once (or once on the type --in names), or kempt
 //     can't tell whose uses are whose, and asks.
 //   - the new name must be free: defined nowhere, used nowhere in the files that change.
 //   - x.name where x is another package (Go) is someone else's name: left alone.
 //   - Python has no compiler to catch a wrong guess, so a method or field is renamed only when
 //     every .name in the project goes through self, cls or its own class.
-// Go and Rust renames are then checked by the compiler (weft.check, or go vet / cargo check).
+// Go and Rust renames are then checked by the compiler (kempt.check, or go vet / cargo check).
 
 import (
 	"path"
@@ -114,11 +114,11 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 		if defs[0].cls != "" {
 			hint = "--in " + defs[0].cls
 		}
-		return renamePlan{refused: from + " is defined in more than one place (" + describeDefs(defs) + "), and weft can't tell whose uses are whose. Say which, e.g.: weft rename " + from + " " + to + " " + hint}, true
+		return renamePlan{refused: from + " is defined in more than one place (" + describeDefs(defs) + "), and kempt can't tell whose uses are whose. Say which, e.g.: kempt rename " + from + " " + to + " " + hint}, true
 	}
 	d := defs[0]
 	if d.kind == "mod" {
-		return renamePlan{refused: from + " is a module: renaming it means renaming its file too, which weft rename doesn't do"}, true
+		return renamePlan{refused: from + " is a module: renaming it means renaming its file too, which kempt rename doesn't do"}, true
 	}
 	if len(clash) > 0 {
 		return renamePlan{refused: "can't rename to " + to + ": it is already defined (" + describeDefs(clash) + ")"}, true
@@ -151,7 +151,7 @@ func planRenameLang(files []srcFile, from, to, cls, onlyFile string) (pl renameP
 	}
 	if lg == pyLang {
 		if why := pyUnsafe(files, from, defPkg, member); why != "" {
-			return renamePlan{refused: why + ", which weft can't rename safely without a type check; rename it by hand"}, true
+			return renamePlan{refused: why + ", which kempt can't rename safely without a type check; rename it by hand"}, true
 		}
 	}
 	out, byFile := map[string]string{}, NewObj()

@@ -20,7 +20,7 @@ import (
 
 const recentMs = 6 * 3600e3 // how far back "landed recently" reaches
 
-// ---------- what weft landed, and for whom (weft-landed.log: one JSON line per commit) ----------
+// ---------- what kempt landed, and for whom (kempt-landed.log: one JSON line per commit) ----------
 type landRec struct {
 	Sha    string `json:"sha"`
 	Branch string `json:"branch"`
@@ -31,7 +31,7 @@ type landRec struct {
 	Orig []string `json:"orig,omitempty"`
 }
 
-// landedOrig: every branch commit weft has already put on main (as far back as the log goes).
+// landedOrig: every branch commit kempt has already put on main (as far back as the log goes).
 func landedOrig(common string) map[string]bool {
 	done := map[string]bool{}
 	for _, r := range readLandLog(common, 0) {
@@ -43,7 +43,7 @@ func landedOrig(common string) map[string]bool {
 }
 
 // ---------- moving main, crash-safe ----------
-// Main moving and the batch being told are two steps, and weft can be killed between them: the
+// Main moving and the batch being told are two steps, and kempt can be killed between them: the
 // agents still waiting then landed their work a second time (2 of 60 landings killed at random
 // moments, bench/kill.mjs). So the plan is written down first (write-ahead, as databases do),
 // and whoever holds the landing lock next finishes it.
@@ -54,7 +54,7 @@ type moving struct {
 	Told []string  `json:"told"` // each landed agent's queue entry, as it will be written
 }
 
-func movingFile(common string) string { return filepath.Join(common, "weft-moving") }
+func movingFile(common string) string { return filepath.Join(common, "kempt-moving") }
 
 func movingStart(common string, mv moving) {
 	j, _ := json.Marshal(mv)
@@ -120,7 +120,7 @@ func finishMove(common string) {
 	_ = os.Remove(movingFile(common))
 }
 
-func landLogPath(common string) string { return filepath.Join(common, "weft-landed.log") }
+func landLogPath(common string) string { return filepath.Join(common, "kempt-landed.log") }
 
 func readLandLog(common string, sinceMs int64) []landRec {
 	s, _ := read(landLogPath(common))
@@ -150,14 +150,14 @@ func writeLandLog(common string, add []landRec) {
 	}
 }
 
-// ---------- notes for another agent, shown by its next `weft` hook or sync ----------
+// ---------- notes for another agent, shown by its next `kempt` hook or sync ----------
 func inboxAdd(common, top, msg string) {
 	if top == "" {
 		return
 	}
 	for _, w := range worktrees(common) {
 		if w.top == top {
-			f, err := os.OpenFile(filepath.Join(w.gitDir, "weft-inbox"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			f, err := os.OpenFile(filepath.Join(w.gitDir, "kempt-inbox"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 			if err == nil {
 				_, _ = f.WriteString(msg + "\n")
 				f.Close()
@@ -167,7 +167,7 @@ func inboxAdd(common, top, msg string) {
 	}
 }
 func inboxTake(gitDir string) []string {
-	f := filepath.Join(gitDir, "weft-inbox")
+	f := filepath.Join(gitDir, "kempt-inbox")
 	s, ok := read(f)
 	if !ok {
 		return nil
@@ -301,7 +301,7 @@ func (g *guard) load(common string) {
 func (g *guard) on() bool { return len(g.bySha) > 0 }
 
 var revertRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`This reverts commit ([0-9a-f]{7,40})`) })
-var replacesRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?mi)^Weft-Replaces:\s*(.+)$`) })
+var replacesRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?mi)^Kempt-Replaces:\s*(.+)$`) })
 
 // check: for an entry stacked from `save` to `head` (its own commits as patches), the recent
 // landings by other branches it would mostly wipe out (refuse), and those it replaces on purpose
@@ -419,7 +419,7 @@ func refusal(cs []clobber) string {
 		what = append(what, itoa(c.pct)+"% of what "+c.describe())
 		shas = append(shas, c.short())
 	}
-	return "this removes " + strings.Join(what, ", and ") + ". If that's intended, land with `weft land --replaces " + strings.Join(shas, ",") + "`."
+	return "this removes " + strings.Join(what, ", and ") + ". If that's intended, land with `kempt land --replaces " + strings.Join(shas, ",") + "`."
 }
 
 const refuseNext = "if it's not intended, you are probably working from an old copy: run `git diff main` to see what you would remove, put their work back, commit, and land again"
@@ -440,13 +440,13 @@ func fold(m, msg string) {
 	Git("commit", "-q", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-m", msg)
 }
 
-// addReplaces: put a Weft-Replaces trailer on the last commit.
+// addReplaces: put a Kempt-Replaces trailer on the last commit.
 func addReplaces(shas string) {
 	msg := Git("log", "-1", "--format=%B")
 	if replacesRe().MatchString(msg) {
 		return
 	}
-	msg = strings.TrimRight(msg, "\n") + "\n\nWeft-Replaces: " + shas + "\n"
+	msg = strings.TrimRight(msg, "\n") + "\n\nKempt-Replaces: " + shas + "\n"
 	Git("commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-m", msg)
 }
 
@@ -663,7 +663,7 @@ func softResetDenial(cmd, cwd string) string {
 			dir = resolvePath(dir, gitDir)
 		}
 		r := repoOf(dir)
-		if r == nil || !weftOn(r.common) {
+		if r == nil || !kemptOn(r.common) {
 			continue
 		}
 		names := map[string]bool{"main": true, "master": true}
@@ -677,8 +677,8 @@ func softResetDenial(cmd, cwd string) string {
 		if _, err := gitIn(dir, []string{"merge-base", "--is-ancestor", target, "HEAD"}, nil); err == nil {
 			continue // already contains main: the reset can't undo anyone's work
 		}
-		return "weft: " + target + " has moved on since your branch left it, so `git reset --soft " + target + "` would make your next commit quietly undo the work other agents just landed. " +
-			"To fold your commits into one, use `weft land --squash -m \"...\"` (or `weft sync --squash` to catch up first); it squashes from where your branch left main, so nothing is lost."
+		return "kempt: " + target + " has moved on since your branch left it, so `git reset --soft " + target + "` would make your next commit quietly undo the work other agents just landed. " +
+			"To fold your commits into one, use `kempt land --squash -m \"...\"` (or `kempt sync --squash` to catch up first); it squashes from where your branch left main, so nothing is lost."
 	}
 	return ""
 }
@@ -688,7 +688,7 @@ func softResetDenial(cmd, cwd string) string {
 // the other agents' commits since my last sync that changed the same functions I did.
 func landNews(e *Obj, m string) (string, []string) {
 	as, onto := str(e, "landedAs"), str(e, "onTopOf")
-	if as == "" || onto == "" { // landed by an older weft
+	if as == "" || onto == "" { // landed by an older kempt
 		return "landed on " + m, nil
 	}
 	sh := func(s string) string { return s[:min(7, len(s))] }
@@ -710,7 +710,7 @@ func landNews(e *Obj, m string) (string, []string) {
 	rs := gitAll("", [][]string{{"log", "--no-merges", "--format=%H%x02%s", base + ".." + onto}, {"diff", "--name-only", base, mine}})
 	var details []string
 	if n := int(num(e, "commits")); n > 1 {
-		details = append(details, "tip: your branch had "+itoa(n)+" commits; `weft land --squash -m \"...\"` puts them on main as one")
+		details = append(details, "tip: your branch had "+itoa(n)+" commits; `kempt land --squash -m \"...\"` puts them on main as one")
 	}
 	theirs := lines(rs[0].out)
 	if len(theirs) == 0 {

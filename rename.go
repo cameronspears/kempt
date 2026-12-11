@@ -1,6 +1,6 @@
 package main
 
-// weft rename: rename a function, method, class, type or constant everywhere it's used, and
+// kempt rename: rename a function, method, class, type or constant everywhere it's used, and
 // nothing else. Only real code changes (never strings, comments or JSX text), found by the
 // same scanner the merger uses; when it can't be sure, it refuses and says why.
 
@@ -345,7 +345,7 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 	what, needsCheck, skippedNote := "", false, ""
 	topWanted := onlyFile != "" && hasTopIn(topDefs, onlyFile)
 	if len(memberDefs) > 0 && len(topDefs) > 0 && cls == "" && !topWanted {
-		return renamePlan{refused: from + " is both a top-level name (in " + topDefs[0].file + ") and a member of " + memberDefs[0].cls + ". Say which, e.g.: weft rename " + from + " " + to + " --file " + topDefs[0].file + "  or  --in " + memberDefs[0].cls}
+		return renamePlan{refused: from + " is both a top-level name (in " + topDefs[0].file + ") and a member of " + memberDefs[0].cls + ". Say which, e.g.: kempt rename " + from + " " + to + " --file " + topDefs[0].file + "  or  --in " + memberDefs[0].cls}
 	}
 	if len(memberDefs) > 0 && !topWanted {
 		var classes []string
@@ -356,7 +356,7 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 				classes = append(classes, d.cls)
 			}
 		}
-		ask := "weft rename " + from + " " + to + " --in " + classes[0]
+		ask := "kempt rename " + from + " " + to + " --in " + classes[0]
 		guess := false
 		if cls != "" && !seen[cls] {
 			return renamePlan{refused: "no class " + cls + " has a member " + from + " (found: " + strings.Join(classes, ", ") + ")"}
@@ -411,7 +411,7 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 		}
 		what = target.cls + "." + from + " (" + kind + ")"
 		if others > 0 && !target.isMethod && cls == "" {
-			return renamePlan{refused: from + " is a field of " + target.cls + ", and other objects also have a " + from + ". Say which, e.g.: weft rename " + from + " " + to + " --in " + target.cls + "  (needs a type check, which sorts out whose uses are whose)"}
+			return renamePlan{refused: from + " is a field of " + target.cls + ", and other objects also have a " + from + ". Say which, e.g.: kempt rename " + from + " " + to + " --in " + target.cls + "  (needs a type check, which sorts out whose uses are whose)"}
 		}
 		if others > 0 && cls != "" {
 			guess = true
@@ -607,7 +607,7 @@ func planRename(files []srcFile, from, to, cls, onlyFile string) renamePlan {
 		for _, d := range topDefs {
 			fs = append(fs, d.file)
 		}
-		return renamePlan{refused: from + " is defined in more than one file (" + strings.Join(fs, ", ") + "). Say which, e.g.: weft rename " + from + " " + to + " --file " + topDefs[0].file}
+		return renamePlan{refused: from + " is defined in more than one file (" + strings.Join(fs, ", ") + "). Say which, e.g.: kempt rename " + from + " " + to + " --file " + topDefs[0].file}
 	} else {
 		return renamePlan{refused: "couldn't find where " + from + " is defined"}
 	}

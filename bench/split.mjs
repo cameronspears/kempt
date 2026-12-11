@@ -6,7 +6,7 @@
 // Usage: node bench/split.mjs <repo> [maxCommits] [--show-wrong]
 import { execFileSync } from 'node:child_process';
 import { mergeWith, available } from './tools.mjs';
-const TOOLS = (process.env.TOOLS || 'git,weft').split(',').filter(t => available[t]); // which merge tools to score
+const TOOLS = (process.env.TOOLS || 'git,kempt').split(',').filter(t => available[t]); // which merge tools to score
 const [repo, max = 400] = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const showWrong = process.argv.includes('--show-wrong');
 const git = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -47,7 +47,7 @@ for (const C of commits) {
     for (const [who, r] of TOOLS.map(t => [t, mergeWith(t, f, vp, x, y)])) {
       const v = r.conflict ? 'stuck' : r.text === vc ? 'right' : 'wrong';
       score[who][v]++; k[who][v]++;
-      if (who === 'weft' && v === 'wrong') wrongs.push({ commit: C.slice(0, 9), f, how: r.how });
+      if (who === 'kempt' && v === 'wrong') wrongs.push({ commit: C.slice(0, 9), f, how: r.how });
     }
   }
 }

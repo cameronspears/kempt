@@ -188,7 +188,7 @@ func chainPick(g *repoInfo, start string, commits []string, driver string) (revs
 		}
 		parents[i] = p
 	}
-	tmp, err := os.MkdirTemp("", "weft-pick-")
+	tmp, err := os.MkdirTemp("", "kempt-pick-")
 	if err != nil {
 		return nil, false
 	}

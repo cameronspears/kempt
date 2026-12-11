@@ -1,13 +1,13 @@
 #!/bin/bash
-# The whole loop in Go (on a copy of weft itself), Python and Rust: agents in worktrees rename a
+# The whole loop in Go (on a copy of kempt itself), Python and Rust: agents in worktrees rename a
 # function, call the old name, add functions at the same spot, add imports and fields to the same
 # block, edit a function another agent is changing, and land at the same moment. Exits 1 if any
 # outcome is wrong (the safety net runs it).
 # Usage: bench/e2e-lang.sh <workdir> [go py rs]
-set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/weft"; W=$1; shift
+set -u; HERE=$(cd "$(dirname "$0")/.." && pwd); CLI="$HERE/kempt"; W=$1; shift
 LANGS=${*:-go py rs}
 case "$W" in /*) ;; *) W="$PWD/$W" ;; esac
-weft() { "$CLI" "$@"; }
+kempt() { "$CLI" "$@"; }
 rm -rf "$W"; mkdir -p "$W"; bad=0
 want() { if eval "$2"; then echo "ok    $1"; else echo "WRONG $1"; bad=1; fi; }
 # edit <file> <python expression on s>: an agent's edit
@@ -15,10 +15,10 @@ edit() { python3 -c "import sys; p=sys.argv[1]; s=open(p).read(); s=$2; open(p,'
 # repo <name> <check>: main checked out in <name>/main with the project, agents A..H in worktrees
 repo() {
   cd "$W/$1"; git init -q -b main main 2>/dev/null; cd main; git config user.email a@a; git config user.name a
-  git add -A; git commit -qm base; weft setup >/dev/null; git config weft.check "$2"; git checkout -q --detach
+  git add -A; git commit -qm base; kempt setup >/dev/null; git config kempt.check "$2"; git checkout -q --detach
   for a in A B C D E F; do git worktree add -q ../$a -b agent-$a main; done
 }
-land() { for a in "$@"; do (cd "$W/$L/$a" && weft land --json > ../$a.json 2>&1) & done; wait; }
+land() { for a in "$@"; do (cd "$W/$L/$a" && kempt land --json > ../$a.json 2>&1) & done; wait; }
 landed() { python3 -c "import json,sys; sys.exit(not json.load(open('$W/$L/$1.json'))['ok'])" 2>/dev/null; }
 
 for L in $LANGS; do
@@ -99,11 +99,11 @@ EOF
         cd ../$a; edit "$F" "s.replace('use std::fmt;\n', 'use std::fmt;\n$i\n', 1).replace('\nmod other;', '\n$u\n\nmod other;', 1)"; git commit -qam "$a imports"; done ;;
   esac
   cd ../main
-  cd "$W/$L/main"; n=0; for p in agent-C:agent-D agent-E:agent-F; do git -c merge.weft.driver='git merge-file %A %O %B' merge-tree --write-tree ${p%:*} ${p#*:} >/dev/null 2>&1 || n=$((n+1)); done
+  cd "$W/$L/main"; n=0; for p in agent-C:agent-D agent-E:agent-F; do git -c merge.kempt.driver='git merge-file %A %O %B' merge-tree --write-tree ${p%:*} ${p#*:} >/dev/null 2>&1 || n=$((n+1)); done
   echo "plain git: $n of 2 same-spot pairs conflict"
   # The clash warning: C is about to edit a function A's rename changed: C hears about it first
   hookjson=$(python3 -c "import json,sys; print(json.dumps({'tool_name':'Edit','tool_input':{'file_path':sys.argv[1],'old_string':sys.argv[2],'new_string':'x'},'cwd':sys.argv[3]}))" "$W/$L/C/$F" "$HOOK" "$W/$L/C")
-  warn=$(cd "$W/$L/C" && echo "$hookjson" | weft hook 2>&1)
+  warn=$(cd "$W/$L/C" && echo "$hookjson" | kempt hook 2>&1)
   want "$L: about to edit a function A is changing, C is warned" "grep -q 'agent-A' <<<\"\$warn\""
   land A; land B C D E F
   m() { git -C "$W/$L/main" show main:"$1"; }

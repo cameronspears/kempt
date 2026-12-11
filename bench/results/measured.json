@@ -1,17 +1,17 @@
 {
- "_about": "Which weft (a commit) each results file was measured with, and when. The script that writes a file updates its entry; node bench/charts.mjs stamps the charts with it and warns when the code it measures has changed since.",
+ "_about": "Which kempt (a commit) each results file was measured with, and when. The script that writes a file updates its entry; node bench/charts.mjs stamps the charts with it and warns when the code it measures has changed since.",
  "landing.json": {
-  "weft": "c2a6590",
+  "kempt": "c2a6590",
   "date": "2026-12-04",
   "code": [
    "main.go",
    "git.go"
   ],
   "rerun": "bench/landing.sh",
-  "note": "one at a time: weft 481da35 (the last one-at-a-time version), measured in the same run, on a 4-vCPU Linux VM"
+  "note": "one at a time: kempt 481da35 (the last one-at-a-time version), measured in the same run, on a 4-vCPU Linux VM"
  },
  "merge.json": {
-  "weft": "a019f2b",
+  "kempt": "a019f2b",
   "date": "2026-12-02",
   "code": [
    "merge.go",
@@ -21,17 +21,17 @@
   "rerun": "bench/split.mjs + bench/stuck.mjs on three repos, totalled by bench/peers-merge.mjs"
  },
  "peers-merge.json": {
-  "weft": "7d684d0",
+  "kempt": "7d684d0",
   "date": "2026-12-01",
   "code": [
    "merge.go",
    "diff3.go",
    "jsutil.go"
   ],
-  "rerun": "TOOLS=git,weft,mergiraf,weave bench/split.mjs + bench/stuck.mjs, then bench/peers-merge.mjs"
+  "rerun": "TOOLS=git,kempt,mergiraf,weave bench/split.mjs + bench/stuck.mjs, then bench/peers-merge.mjs"
  },
  "renames.json": {
-  "weft": "d1b7aca",
+  "kempt": "d1b7aca",
   "date": "2026-12-01",
   "code": [
    "rename.go"
@@ -39,7 +39,7 @@
   "rerun": "bench/renames.mjs"
  },
  "speed.json": {
-  "weft": "c2a6590",
+  "kempt": "c2a6590",
   "date": "2026-12-04",
   "code": [
    "*.go"
@@ -47,17 +47,17 @@
   "rerun": "bench/speed.mjs"
  },
  "checks.json": {
-  "weft": "4a1bb52",
+  "kempt": "4a1bb52",
   "date": "2026-12-02",
   "code": [
    "main.go",
    "check.go"
   ],
   "rerun": "bench/checks.sh ~/Projects/ground-rules 12 175",
-  "note": "before: weft b254067"
+  "note": "before: kempt b254067"
  },
  "languages.json": {
-  "weft": "9a3a3b7",
+  "kempt": "9a3a3b7",
   "date": "2026-12-04",
   "code": [
    "lang.go",

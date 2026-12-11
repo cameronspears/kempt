@@ -17,7 +17,7 @@ func TestHelpWord(t *testing.T) {
 		{"rename", []string{"a", "b", "-h"}, "help"},
 	} {
 		if got := checkArgs(c.cmd, c.args); got != c.want {
-			t.Errorf("weft %s %v: got %q, want %q", c.cmd, c.args, got, c.want)
+			t.Errorf("kempt %s %v: got %q, want %q", c.cmd, c.args, got, c.want)
 		}
 	}
 }

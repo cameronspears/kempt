@@ -13,8 +13,8 @@ import (
 
 // ---------- checks, run once: in steps, remembered, and the culprit found cheaply ----------
 // A project's check (`tsc && node sim.mjs`, or `npm run check` that says the same) is split into
-// its steps. weft remembers every step that passed on an exact tree, so the same code is never
-// checked twice (main's own tree is the usual repeat). When a batch fails, weft hunts the bad
+// its steps. kempt remembers every step that passed on an exact tree, so the same code is never
+// checked twice (main's own tree is the usual repeat). When a batch fails, kempt hunts the bad
 // change using only the step that failed (often a seconds-long type check), and runs the slow
 // steps once more only for the batch that will land. Borrowed from merge queues (bors, Trunk:
 // split a failed batch in half, cache results) and Bazel (a result is keyed by its exact inputs).
@@ -43,7 +43,7 @@ func checkSteps(check string) []checkStep {
 }
 
 // splitAnd: "a && b" → [a b]; anything with other shell control (; | & ( ) ` or a newline)
-// outside quotes stays one piece, so weft never changes what the check means. So does a chain
+// outside quotes stays one piece, so kempt never changes what the check means. So does a chain
 // with a part that changes the shell for the parts after it (see changesShell).
 func splitAnd(s string) []string {
 	parts := splitAndRaw(s)
@@ -173,14 +173,14 @@ func (s checkStep) run() (string, bool) {
 	return runCmdEnv(s.cmd, env)
 }
 
-// The passes weft remembers: "<tree> <step key>" per line, shared by every worktree of the repo.
+// The passes kempt remembers: "<tree> <step key>" per line, shared by every worktree of the repo.
 type passBook struct {
 	file string
 	seen map[string]bool
 }
 
 func openPasses() *passBook {
-	b := &passBook{file: filepath.Join(repo().common, "weft-checks"), seen: map[string]bool{}}
+	b := &passBook{file: filepath.Join(repo().common, "kempt-checks"), seen: map[string]bool{}}
 	if s, ok := read(b.file); ok {
 		for _, l := range lines(s) {
 			b.seen[l] = true
@@ -221,7 +221,7 @@ type checker struct {
 	baselines map[string]string // "<main commit> <step key>" → that step's output there ("" = passed)
 	head      func() string
 	ran       bool // a step has run in this folder, and may have changed files in it
-	auto      bool // no weft.check: the check is package.json's, read from the code being checked
+	auto      bool // no kempt.check: the check is package.json's, read from the code being checked
 }
 
 // discard: a checkout made with -f once a step has run, dropping what the checks changed.
