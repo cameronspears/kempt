@@ -21,14 +21,14 @@ const measured = JSON.parse(readFileSync(R('measured.json'), 'utf8'));
 const day = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const stampOf = f => `Measured ${day(measured[f].date)} · kempt ${measured[f].kempt}`;
 
-// Validated palette (dataviz reference): categorical slots 1-2, status, text and surfaces per mode.
+// Spears System palette (Glacier × Paul Tol — colorblind-safe, WCAG 2.2 + APCA).
 const THEMES = {
-  light: { surface: '#fcfcfb', ink: '#0b0b0b', ink2: '#52514e', muted: '#898781', grid: '#e1e0d9', axis: '#c3c2b7',
-    kempt: '#2a78d6', git: '#eb6834', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
-  dark: { surface: '#1a1a19', ink: '#f0efec', ink2: '#c3c2b7', muted: '#898781', grid: '#2c2c2a', axis: '#383835',
-    kempt: '#3987e5', git: '#d95926', good: '#0ca30c', warning: '#fab219', critical: '#d03b3b', onFill: '#ffffff', onWarning: '#0b0b0b' },
+  light: { surface: '#F1F3F2', ink: '#141B1F', ink2: '#4B575E', muted: '#4B575E', grid: '#CDD5D4', axis: '#667274',
+    kempt: '#1B658A', git: '#A33A5A', good: '#1D6E5C', warning: '#8F5A0E', critical: '#A33A5A', onFill: '#FAFBF9', onWarning: '#FAFBF9' },
+  dark: { surface: '#13171A', ink: '#E6ECEF', ink2: '#ACB9C2', muted: '#ACB9C2', grid: '#2D363D', axis: '#74838E',
+    kempt: '#7AC4E6', git: '#F5A6BC', good: '#6CD4BF', warning: '#E5BD67', critical: '#F5A6BC', onFill: '#13171A', onWarning: '#13171A' },
 };
-const FONT = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif`;
+const FONT = `'Spears Sans', 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif`;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const textW = (s, size) => String(s).length * size * 0.56; // close enough for layout decisions
 
@@ -36,7 +36,7 @@ function frame(t, w, h0, title, subtitle, body, desc, stamp) {
   const h = stamp ? h0 + 20 : h0; // the stamp gets its own line at the foot
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-labelledby="t d">
 <title id="t">${esc(title)}</title><desc id="d">${esc(desc)}</desc>
-<rect width="${w}" height="${h}" rx="12" fill="${t.surface}"/>
+<rect width="${w}" height="${h}" rx="14" fill="${t.surface}"/>
 <text x="24" y="36" font-family="${FONT}" font-size="18" font-weight="600" fill="${t.ink}">${esc(title)}</text>
 <text x="24" y="58" font-family="${FONT}" font-size="13" fill="${t.ink2}">${esc(subtitle)}</text>
 ${stamp ? `<text x="${w - 24}" y="${h - 12}" text-anchor="end" font-family="${FONT}" font-size="11" fill="${t.muted}">${esc(stamp)}</text>` : ''}
