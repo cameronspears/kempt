@@ -116,7 +116,7 @@ const save = (name, make) => {
 };
 const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 
-// Horizontal bars, one per category (a single measure): neutral bars, kempt's in its colour,
+// Horizontal bars, one per category (a single measure): neutral bars, kempt's in its color,
 // every bar labelled with its value.
 function hbars(t, { title, subtitle, rows, fmt, desc, note, stamp }) {
   const w = 720, L = 150, Rm = 160, T = 84, barH = 22, gap = 14, pw = w - L - Rm;
@@ -132,26 +132,58 @@ function hbars(t, { title, subtitle, rows, fmt, desc, note, stamp }) {
   return frame(t, w, h, title, subtitle, g, desc, stamp);
 }
 
-// ---- 0: how kempt works (a flow diagram, not data) ----
+// A schematic, so the direction of each dependency matters, not its duration.
 function howItWorks(t) {
-  const w = 720, h = 330;
-  const box = (x, y, bw, bh, stroke, fill = t.surface, sw = 1.5) => `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
-  const txt = (x, y, s, size = 13, weight = 400, color = t.ink, anchor = 'start') => `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="${weight}" fill="${color}" text-anchor="${anchor}">${esc(s)}</text>`;
-  const arrow = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2 - 6}" y2="${y2}" stroke="${t.muted}" stroke-width="1.5"/><path d="M${x2},${y2} l-8,-4.5 v9 z" fill="${t.muted}"/>`;
-  let g = '';
-  // agents
-  const ay = [104, 170, 236];
-  ['Agent 1', 'Agent 2', 'Agent 3'].forEach((a, i) => { g += box(24, ay[i] - 24, 128, 48, t.axis) + txt(88, ay[i] - 3, a, 13, 600, t.ink, 'middle') + txt(88, ay[i] + 14, 'its own copy', 11, 400, t.ink2, 'middle') + arrow(152, ay[i], 196, ay[i]); });
-  // kempt
-  g += box(196, 80, 352, 236, t.kempt, t.surface, 2) + txt(214, 104, 'kempt', 15, 700, t.ink);
-  const steps = ['Warns before two agents clash', 'Renames things everywhere, safely', 'Combines changes by function, not by line', 'Checks the combined pieces still fit', 'Puts everyone’s work on main together'];
-  steps.forEach((s, i) => { const y = 132 + i * 38; g += `<circle cx="226" cy="${y - 4}" r="11" fill="${t.kempt}"/>` + txt(226, y, String(i + 1), 12, 700, t.onFill, 'middle') + txt(246, y, s, 13, 400, t.ink); });
-  // main
-  g += arrow(548, 198, 592, 198) + box(592, 158, 104, 80, t.good, t.surface, 2) + txt(644, 192, 'main', 15, 700, t.ink, 'middle') + txt(644, 211, 'always works', 11, 400, t.ink2, 'middle');
-  return frame(t, w, h, 'How kempt works', 'Each agent works alone. kempt sits between them and main, the shared copy everyone builds on.', g,
-    'Three agents, each working in its own copy, send their work through kempt, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone’s work on main together. Main always works.');
+  const text = (x, y, label, color = t.ink, size = 19, weight = 500) =>
+    `<text x="${x}" y="${y}" fill="${color}" font-family="${FONT}" font-size="${size}" font-weight="${weight}">${esc(label)}</text>`;
+  const bar = (x, y, width, label, color) =>
+    `<rect x="${x}" y="${y}" width="${width}" height="48" rx="8" fill="${color}"/>` + text(x + 16, y + 31, label, t.onFill, 18, 600);
+  const body = text(24, 117, 'Pricing') + text(24, 185, 'Docs') + text(24, 253, 'Checkout') +
+    bar(160, 86, 262, 'Change the tax rule', t.kempt) + bar(160, 154, 192, 'Fix a typo', t.muted) +
+    text(166, 253, 'Wait for pricing', t.ink2, 17) +
+    `<path d="M436 110 H455 V246 H476" fill="none" stroke="${t.kempt}" stroke-width="3"/><path d="M476 239 L488 246 L476 253Z" fill="${t.kempt}"/>` +
+    bar(494, 222, 202, 'Use the new rule', t.good);
+  return frame(t, 720, 298, 'Only checkout needs to wait', 'An example with three tasks. Time runs from left to right.', body,
+    'Pricing and docs start together. Checkout starts after the tax rule lands.');
 }
 save('how', howItWorks);
+
+// Each row is one distinct case. Repeating a case does not increase coverage.
+{
+  const data = JSON.parse(readFileSync(R('release-cases.json'), 'utf8'));
+  const cases = [...new Set(data[0].runs.map(r => r.case))];
+  const decisions = data.map(({ runs }) => cases.map(name => {
+    const trials = runs.filter(r => r.case === name);
+    if (trials.length !== 7 || trials.some(r => r.outcome !== trials[0].outcome)) throw Error('Check repeated runs for ' + name);
+    return trials[0].outcome;
+  }));
+  const labels = { merged: 'Kept both', refused: 'Stopped', 'wrong merge': 'Missed clash', 'unnecessary stop': 'False alarm' };
+  const correct = r => r === 'merged' || r === 'refused';
+  const scores = decisions.map(row => row.filter(correct).length);
+  const versions = data.map(d => d.version.split(' ').at(-1));
+  const medians = data.map(d => {
+    const ms = d.runs.filter(r => ['Two commands', 'Two import names'].includes(r.case)).map(r => r.ms).sort((a,b) => a-b);
+    return (ms[6] + ms[7]) / 2;
+  });
+  Object.assign(N, { 'cases.old': scores[0], 'cases.new': scores[1], 'cases.count': cases.length, 'cases.oldMs': medians[0], 'cases.newMs': medians[1] });
+  save('decisions', t => {
+    const label = (x,y,s,color=t.ink,w=500) => `<text x="${x}" y="${y}" font-size="19" font-weight="${w}" font-family="${FONT}" fill="${color}">${esc(s)}</text>`;
+    let g = label(24,104,'Edits to combine',t.ink2,600);
+    versions.forEach((v,j) => { g += label(298+j*208,104,`${v}   ${scores[j]}/${cases.length}`,j ? t.kempt : t.ink,700); });
+    cases.forEach((name,i) => {
+      const y = 148 + 43*i;
+      g += label(24,y,name);
+      decisions.forEach((row,j) => {
+        const x = 298+j*208, ok = correct(row[i]), color = ok ? t.good : t.critical;
+        const mark = ok ? 'M0 0 l5 5 10 -11' : 'M1 -6 l12 12 M13 -6 l-12 12';
+        g += `<path transform="translate(${x},${y-7})" d="${mark}" stroke="${color}" fill="none" stroke-width="3" stroke-linecap="round"/>` +
+          label(x+26,y,labels[row[i]],color,600);
+      });
+    });
+    return frame(t,720,394,'Which edits should land together?', 'Seven runs per case. A check mark means Kempt made the right call.',g,
+      cases.map((name,i) => name + ' (' + versions.join(' / ') + ') ' + decisions.map(row => labels[row[i]]).join(' / ')).join('. '), stampOf('release-cases.json'));
+  });
+}
 
 // ---- 1, 2: live scaling (real agents) ----
 if (existsSync(R('live.jsonl')) && readFileSync(R('live.jsonl'), 'utf8').trim()) {

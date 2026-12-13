@@ -1,8 +1,72 @@
-# kempt
+# Kempt
 
-**Git for many AI agents working on one repo at once.**
+Kempt coordinates coding agents in one [Git](https://git-scm.com/) repository. It gives each agent a place to work, figures out which tasks need to wait, and checks the combined changes before they reach `main`.
 
-Run a dozen coding agents on one codebase and git becomes the bottleneck. It stops on changes that don't really conflict, lets through changes that break each other, and every untangle costs the agents turns and you money. kempt is one small program that sits on top of git and handles that part. You keep using git exactly as before.
+Say one agent changes how you calculate tax. Another updates checkout to use the new rule. A third fixes a typo. You want the typo fixed now, and you want checkout tested against the **new** tax rule.
+
+<!--b:chart:how-->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/how-dark.svg">
+  <img alt="Pricing and docs start together. Checkout starts after the tax rule lands." src="docs/charts/how.svg" width="720">
+</picture>
+<!--/b-->
+
+## Try it
+
+On macOS or Linux with Git installed, run the [installer](install.sh).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cameronspears/kempt/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+kempt version
+```
+
+This turns on Kempt for **all Git repositories you use with this account**. It also adds an edit warning and instructions for [Claude Code](https://code.claude.com/docs/en/overview). Prefer one repo? Download the [binary](https://github.com/cameronspears/kempt/releases/latest) for your machine, put it on your path as `kempt`, and run `kempt setup` there.
+
+### See what would wait
+
+Try this in a fresh copy of Kempt. The preview reads committed code. It won't start agents or change any files.
+
+```sh
+git clone https://github.com/cameronspears/kempt.git
+cd kempt
+kempt plan --draft --calls 'Update teamArgs()' 'Update checkArgs()' 'Update TestOptionAsValue()'
+```
+
+Look for two `--after` entries on the test. The two functions call each other. Both edits can start now, but the test needs both. We caught Kempt starting the test too early when one of those edits took 12 seconds longer than the other.
+
+## Pick how much to hand over
+
+| If you already have… | Start here |
+| --- | --- |
+| An agent in each [worktree](https://git-scm.com/docs/git-worktree) | Run `kempt status` to see overlapping edits. Use `kempt sync` to catch up with main. |
+| Two agents about to edit the same function | Reserve it with `kempt plan "Fix tax rounding" tax.go#Round`. Other agents that use the planner can take another task. |
+| A finished branch | Commit your edits, then run `kempt land` to check and combine them locally. Add `--push` to publish. |
+| Several finished branches | Run `kempt batch pricing checkout docs`. |
+| A list of tasks and a program that can do them | Run `kempt team --jobs 1 -- ./worker < tasks.json`. [Try a working example](docs/how-it-works.md#run-a-team-without-an-api-key). |
+
+You supply the worker. It can be a script or a program that calls your coding agent. Parallel team runs need `headroom` on your path. A single worker can still pause a task, finish its prerequisite, and come back.
+
+**Set your project checks first.** For this repo, run `git config kempt.check 'go test -json ./...'` with [Go](https://go.dev/) installed. Kempt requires checks for team runs. Ordinary landings can proceed without a configured test suite.
+
+## What changed in v0.4
+
+Two branches can each add a command called `clean-label` in a different part of the same Python dictionary. Git merges the lines. Python keeps the last value. One agent's command disappears.
+
+Kempt now catches that collision before landing. It also notices two imports that give the same name different meanings, and it can combine edits to separate fields in a one-line JSON file.
+
+<!--b:chart:decisions-->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/decisions-dark.svg">
+  <img alt="Same command (v0.3.0 / v0.4.0) Missed clash / Stopped. Two commands (v0.3.0 / v0.4.0) Kept both / Kept both. Same import name (v0.3.0 / v0.4.0) Missed clash / Stopped. Two import names (v0.3.0 / v0.4.0) Kept both / Kept both. Two JSON fields (v0.3.0 / v0.4.0) False alarm / Kept both. Same JSON field (v0.3.0 / v0.4.0) Stopped / Stopped" src="docs/charts/decisions.svg" width="720">
+</picture>
+<!--/b-->
+
+We picked these cases to test known problems. They don't tell you how often conflicts happen in your repo. On the two routine cases both versions merged correctly, median landing time rose from <!--n:cases.oldMs-->155<!--/n--> ms to <!--n:cases.newMs-->165.5<!--/n--> ms. [See the inputs and rerun the comparison](docs/proof.md#six-release-cases).
+
+## Does it save work?
+
+In an earlier trial with <!--n:live.maxAgents-->48<!--/n--> Claude Code agents on one TypeScript project, both groups finished every task. The agents using Kempt took <!--n:live.turnsCut-->76<!--/n-->% fewer turns. That trial predates the team command.
 
 <!--b:chart:turns-->
 <picture>
@@ -11,77 +75,27 @@ Run a dozen coding agents on one codebase and git becomes the bottleneck. It sto
 </picture>
 <!--/b-->
 
-With <!--n:live.maxAgents-->48<!--/n--> Claude Code agents working at once on a real TypeScript project, kempt cut the agents' turns by **<!--n:live.turnsCut-->76<!--/n-->%** and the cost by **<!--n:live.costCut-->50<!--/n-->%**. Every task landed either way.
+[Read the benchmark methods and limitations](docs/proof.md) or measure your own work.
 
-## What it does
-
-- **Merges by function, not by line.** When two agents add different functions at the same spot, git stops and kempt keeps both: <!--n:merge.spotKempt-->97.7<!--/n-->% right in real cases, against git's <!--n:merge.spotGit-->1.2<!--/n-->%. Genuine disagreements still stop. <!--n:merge.wrongKempt-->1<!--/n--> quiet wrong merge in <!--n:merge.cases-->19,903<!--/n--> cases.
-- **Catches "passes alone, breaks together".** One agent renames a function while another adds a call to the old name: git merges both and main breaks. kempt spots it before main moves, carries a plain rename over itself, and refuses the rest with a plain note.
-- **Renames safely in one step.** `kempt rename old new` changes every real use and nothing else, runs your checks, and puts everything back if they fail. <!--n:renames.tried-->220<!--/n--> random renames, <!--n:renames.broken-->0<!--/n--> left a project broken.
-- **Lands everyone together.** `kempt land` is a merge queue on your own machine. Agents that finish together land in one batch with one run of your checks: <!--n:landing.maxAgents-->96<!--/n--> agents in <!--n:landing.batch-->3.1<!--/n--> seconds instead of <!--n:landing.single-->116<!--/n--> one at a time.
-- **Runs slow checks once.** Agents don't run your checks themselves: `land` runs them once per batch, never twice on the same code, and finds a broken change using just the fast step that failed. With <!--n:checksLive.agents-->20<!--/n--> real agents and a slow check, the slow step ran <!--n:checksLive.slowNow-->27<!--/n--> times instead of <!--n:checksLive.slowBefore-->56<!--/n--> over <!--n:checksLive.rounds-->2<!--/n--> rounds; one broken change among <!--n:checks.n-->12<!--/n--> costs <!--n:checks.brokenNow-->444<!--/n--> seconds instead of <!--n:checks.brokenBefore-->1272<!--/n-->.
-- **Won't let one agent wipe out another's work.** Before main moves, kempt checks what the landing does to the lines other agents landed in the last 6 hours. If it would remove most of one of their commits (a squash with `git reset --soft main` onto a stale tree, a file rewritten from an old copy), it refuses, names the commit, and tells its owner. Real reverts and moved code go through; `--replaces <commit>` says you mean it.
-- **Warns before a clash.** Before an agent edits, a Claude Code hook tells it if another agent is changing the same function. It never blocks the edit.
-
-## Install
-
-Needs git. On a Mac or Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/cameronspears/kempt/main/install.sh | sh
+```sh
+kempt report --days 7
+kempt report --all --days 30 --json
 ```
 
-This puts kempt in `~/.local/bin`, turns it on for every git repo on your machine, adds the warning hook to Claude Code, and tells your agents how to use it (a marked section of `~/.claude/CLAUDE.md`). With Go installed, `go install github.com/cameronspears/kempt@latest && kempt install` does the same. `kempt off` takes it all out again.
+Reports stay on your machine. Kempt keeps local records of merges and landings, including code samples for replay. [See what it stores](docs/how-it-works.md#what-stays-on-your-machine).
 
-## Use
+## Where it can miss
 
-You start agents as usual, each in its own git worktree. They use three commands, and kempt does the rest:
+- Kempt can map calls between named Go functions. It can miss calls that depend on runtime choices. Check the plan and add missing prerequisites.
+- The Claude Code hook warns about overlapping edits. It won't stop someone from editing a file directly.
+- A clean merge can still be wrong. Give Kempt tests for behavior you care about.
 
-```bash
-kempt sync              # catch up with what the other agents have landed
-kempt rename old new    # rename a function, method, class or constant everywhere
-kempt land              # put my finished work on main (--squash -m "..." to land it as one commit)
-```
+## Roll back or turn it off
 
-For agents other than Claude Code (Cursor, Codex, Aider), `kempt notes >> AGENTS.md` adds the same instructions to your repo.
+After an installer upgrade, run `kempt rollback` to switch to the previous binary. Run it again to switch back. Use `kempt off` to remove the global integration. [Check the details before switching](docs/how-it-works.md#switch-versions).
 
-To see whether kempt is helping in your own work, not just on benchmarks, run `kempt report` (or `kempt report --all` for every repo on your machine). It reads the diaries kempt keeps in each repo: how many merges git couldn't finish, how many of those kempt finished, which files it handed back most, and how your landings went. Nothing leaves your machine.
+## Contribute
 
-## How it works
+Run `go test -count=1 .` and `node bench/charts.mjs --check`. See [the safety tests](bench/safety.sh) for the bugs we replay on every push.
 
-<!--b:chart:how-->
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/how-dark.svg">
-  <img alt="Three agents, each working in its own copy, send their work through kempt, which warns before clashes, renames safely, combines changes by function, checks the combined pieces fit, and puts everyone’s work on main together. Main always works." src="docs/charts/how.svg" width="720">
-</picture>
-<!--/b-->
-
-kempt is a git merge driver, so every `merge`, `rebase`, `pull` and `cherry-pick` goes through it. Git's own merge always runs first, and kempt only steps in where git stops. Before main moves, kempt checks the combined code for broken names and runs your own checks once for the whole batch, skipping any step that already passed on the exact same code.
-
-- **It never guesses.** When two agents genuinely disagree, it stops and says where.
-- **It never second-guesses git.** If git can combine a file on its own, kempt leaves git's result alone.
-- **It never puts unchecked work on main.**
-- **It never acts on what it didn't understand, and never stops without saying why.** An option it doesn't know is refused, not ignored; when it can't go on, it changes nothing and says what happened and who needs to act.
-- **It can be stopped at any moment.** Kill a landing or a sync part-way, even with `kill -9`, and main is whole, no work lands twice, its check stops with it, and the agent's next `kempt land` or `kempt sync` just works.
-- **It never locks you in.** It's plain git underneath, and `kempt off` removes it.
-
-[How it works in detail](docs/how-it-works.md) covers every command and each step.
-
-## How it compares
-
-[Mergiraf](https://mergiraf.org) and [Weave](https://github.com/Ataraxy-Labs/weave) also merge code by structure. In the same trial with <!--n:peers.agents-->24<!--/n--> real agents, kempt cut turns by <!--n:peers.kemptTurnsCut-->70<!--/n-->% against plain git, Weave by <!--n:peers.weaveTurnsCut-->40<!--/n-->%, and Mergiraf made no difference. On the same <!--n:peers.cases-->14,864<!--/n--> merges, kempt made <!--n:peers.wrongKempt-->1<!--/n--> quiet wrong merge, Mergiraf <!--n:peers.wrongMergiraf-->74<!--/n-->, Weave <!--n:peers.wrongWeave-->265<!--/n-->. Both cover far more languages than kempt. [The full comparison](docs/proof.md#against-mergiraf-and-weave).
-
-## Limitations
-
-- **Languages:** code-aware merging and renaming cover JavaScript and TypeScript (including JSX), Go, Python and Rust, plus CSS, Markdown, JSON and HTML pages for merging ([each language measured](docs/proof.md#go-python-and-rust)). In a page, each inline script and style is merged as its own language, and two elements added at the same spot are both kept. Everything else uses git's normal merge.
-- **The breaks-together check reads names, not meaning.** It catches the common shapes, which is why `land` also runs your checks.
-- **The warning hook is Claude Code only.** Every command works with any agent or person.
-- **Early software (v0.2)**, measured on one laptop and a few real projects.
-
-## The proof
-
-Every number on this page is written from the measurements in [`bench/results/`](bench/results) by [`bench/charts.mjs`](bench/charts.mjs), and every chart says when it was measured and with which version. On every push, [`bench/safety.sh`](bench/safety.sh) scores kempt's merges against exact right answers on real commits of pinned public repos, and replays every real incident so far. It fails if anything got worse. [The proof](docs/proof.md) has all of it: the trials, the method, and how to repeat each one.
-
-## License
-
-[MIT](LICENSE)
+[MIT license](LICENSE)

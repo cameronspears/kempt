@@ -1,5 +1,11 @@
 {
  "_about": "Which kempt (a commit) each results file was measured with, and when. The script that writes a file updates its entry; node bench/charts.mjs stamps the charts with it and warns when the code it measures has changed since.",
+ "release-cases.json": {
+  "kempt": "458b08d",
+  "date": "2026-12-13",
+  "code": ["main.go", "merge.go", "guard.go", "lang.go", "semantic.go", "jsutil.go", "report.go", "bench/release_cases.py"],
+  "rerun": "python3 bench/release_cases.py /path/to/v0.3.0 /path/to/v0.4.0"
+ },
  "landing.json": {
   "kempt": "c2a6590",
   "date": "2026-12-04",
