@@ -18,16 +18,22 @@ import (
 
 // one line of kempt-lands.log, written by settle when a `kempt land` ends
 type landTry struct {
-	At     int64  `json:"at"`
-	Branch string `json:"branch"`
-	Ok     bool   `json:"ok"`
-	Step   string `json:"step,omitempty"` // the step that stopped it
-	Ms     int64  `json:"ms"`             // from `kempt land` to the answer
+	Version string `json:"version,omitempty"`
+	At      int64  `json:"at"`
+	Branch  string `json:"branch"`
+	Ok      bool   `json:"ok"`
+	Step    string `json:"step,omitempty"` // the step that stopped it
+	Ms      int64  `json:"ms"`             // from `kempt land` to the answer
 }
 
 func logLand(common string, t landTry) {
-	j, _ := json.Marshal(t)
-	if fh, err := os.OpenFile(filepath.Join(common, "kempt-lands.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	t.Version = version
+	appendDiary(common, "kempt-lands.log", t)
+}
+
+func appendDiary(common, name string, entry any) {
+	j, _ := json.Marshal(entry)
+	if fh, err := os.OpenFile(filepath.Join(common, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_, _ = fh.Write(append(j, '\n'))
 		fh.Close()
 	}
@@ -59,7 +65,7 @@ func keepMerge(common, file, base, ours, theirs string, r mergeResult) {
 		j = jsonStr(j, kv[1])
 	}
 	j = append(j, '}')
-	name := fmt.Sprintf("%013d-%d.json", time.Now().UnixMilli(), os.Getpid())
+	name := fmt.Sprintf("%013d-%d-%09d.json", time.Now().UnixMilli(), os.Getpid(), time.Now().Nanosecond())
 	if os.WriteFile(filepath.Join(dir, name), j, 0o644) != nil {
 		return
 	}
@@ -77,11 +83,33 @@ type mergeRec struct {
 	Conflict bool   `json:"conflict"`
 }
 
+// Team runs count invocations, never unique tasks. A repeated queue can
+// verify earlier work without starting a single worker.
+type teamRun struct {
+	At      int64  `json:"at"`
+	Version string `json:"version"`
+	OK      bool   `json:"ok"`
+	Slots   int    `json:"slots"`
+	Ms      int64  `json:"ms"`
+}
+
+type versionStats struct {
+	Tried    int   `json:"landsTried"`
+	Landed   int   `json:"landed"`
+	P95Ms    int64 `json:"p95LandMs"`
+	Teams    int   `json:"teamRuns"`
+	Passed   int   `json:"teamPassed"`
+	Rechecks int   `json:"verifiedWithoutWorkers"`
+	TeamMs   int64 `json:"totalTeamMs"`
+}
+
 type repoReport struct {
+	Versions map[string]*versionStats `json:"versions,omitempty"`
+
 	Repo     string            `json:"repo"`
 	From     string            `json:"from,omitempty"`
 	To       string            `json:"to,omitempty"`
-	Stuck    int               `json:"gitStuck"`     // merges git couldn't finish alone
+	Stuck    int               `json:"gitStuck"`      // merges git couldn't finish alone
 	Finished int               `json:"kemptFinished"` // of those, kempt finished
 	Left     int               `json:"leftToAgents"`
 	ByKind   map[string][2]int `json:"byKind"`  // kind -> [finished, stuck]
@@ -149,6 +177,36 @@ func reportOf(common string, since time.Time) *repoReport {
 	if len(r.StopsAt) > 3 {
 		r.StopsAt = r.StopsAt[:3]
 	}
+	stats := func(v string) *versionStats {
+		if v == "" {
+			v = "unversioned"
+		}
+		if r.Versions == nil {
+			r.Versions = make(map[string]*versionStats)
+		}
+		if r.Versions[v] == nil {
+			r.Versions[v] = &versionStats{}
+		}
+		return r.Versions[v]
+	}
+	s, _ = read(filepath.Join(common, "kempt-teams.log"))
+	for _, l := range lines(s) {
+		var run teamRun
+		if json.Unmarshal([]byte(l), &run) != nil || run.At <= 0 || time.UnixMilli(run.At).Before(since) {
+			continue
+		}
+		seen(time.UnixMilli(run.At))
+		v := stats(run.Version)
+		v.Teams++
+		v.TeamMs += run.Ms
+		if run.OK {
+			v.Passed++
+			if run.Slots == 0 {
+				v.Rechecks++
+			}
+		}
+	}
+	latency := map[*versionStats][]int64{}
 	var waits []int64
 	s, _ = read(filepath.Join(common, "kempt-lands.log"))
 	for _, l := range lines(s) {
@@ -158,12 +216,20 @@ func reportOf(common string, since time.Time) *repoReport {
 		}
 		seen(time.UnixMilli(t.At))
 		r.Tried++
+		v := stats(t.Version)
+		v.Tried++
 		if t.Ok {
+			v.Landed++
+			latency[v] = append(latency[v], t.Ms)
 			r.Landed++
 			waits = append(waits, t.Ms)
 		} else {
 			r.Refused[t.Step]++
 		}
+	}
+	for v, samples := range latency {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		v.P95Ms = samples[len(samples)-1-len(samples)/20]
 	}
 	if len(waits) > 0 {
 		sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
@@ -210,7 +276,7 @@ func diaryRepos() []string {
 			return fs.SkipDir
 		}
 		if n == ".git" {
-			if exists(filepath.Join(p, "kempt-merges.log")) || exists(filepath.Join(p, "kempt-lands.log")) {
+			if exists(filepath.Join(p, "kempt-teams.log")) || exists(filepath.Join(p, "kempt-merges.log")) || exists(filepath.Join(p, "kempt-lands.log")) {
 				set[p] = true
 			}
 			return fs.SkipDir
@@ -245,7 +311,7 @@ func report(args []string) {
 	}
 	var rs []*repoReport
 	for _, c := range commons {
-		if r := reportOf(c, since); r.Stuck+r.Tried > 0 || !contains(args, "--all") {
+		if r := reportOf(c, since); r.Stuck+len(r.Versions) > 0 || !contains(args, "--all") {
 			rs = append(rs, r)
 		}
 	}
@@ -343,6 +409,22 @@ func (r *repoReport) text() string {
 			}
 			fmt.Fprintf(&b, "    not landed, by the step that stopped it: %s\n", strings.Join(parts, " · "))
 		}
+	}
+	var versions []string
+	for name := range r.Versions {
+		versions = append(versions, name)
+	}
+	sort.Strings(versions)
+	for _, name := range versions {
+		v := r.Versions[name]
+		fmt.Fprintf(&b, "  %s · %d/%d landed", name, v.Landed, v.Tried)
+		if v.Landed > 0 {
+			fmt.Fprintf(&b, ", p95 %d ms", v.P95Ms)
+		}
+		if v.Teams > 0 {
+			fmt.Fprintf(&b, " · %d/%d team runs passed, %d verified without workers, %.1f s total", v.Passed, v.Teams, v.Rechecks, float64(v.TeamMs)/1000)
+		}
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

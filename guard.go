@@ -8,6 +8,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,20 +28,63 @@ type landRec struct {
 	Branch string `json:"branch"`
 	Top    string `json:"top"`
 	At     int64  `json:"at"`
-	// Orig: on the first record of a landing, the branch's own commits that this landing put on
-	// main (they get new ids there). A branch that comes back with them is not landed twice.
+	// Older logs grouped the branch's originals on its first landed commit.
 	Orig []string `json:"orig,omitempty"`
+	// For the submitted tip, preserve the start of its whole range.
+	// A merge or mechanical rename can finish after the original pick.
+	Onto string `json:"onto,omitempty"`
+	As   string `json:"as,omitempty"`
 }
 
-// landedOrig: every branch commit kempt has already put on main (as far back as the log goes).
-func landedOrig(common string) map[string]bool {
-	done := map[string]bool{}
-	for _, r := range readLandLog(common, 0) {
+func (r *landRec) replay(e *Obj, common, target string) *Obj {
+	as := r.Sha
+	if r.As != "" && isAncestor(common, r.As, target) {
+		as = r.As
+	}
+	return e.Set("landedAs", as).Set("onTopOf", r.Onto).Set("replayed", true)
+}
+
+// A receipt on a different main is not evidence that this target has the
+// change. Only ask Git for original commits an agent actually resubmits.
+func landedOrig(common string) func(string, string) *landRec {
+	records, err := readLandLog(common, 0)
+	must(err)
+	done := make(map[string][]*landRec)
+	for i, r := range records {
 		for _, o := range r.Orig {
-			done[o] = true
+			done[o] = append(done[o], &records[i])
 		}
 	}
-	return done
+	// A retried batch often has many receipts on the same target.
+	// Prove recent hits in one walk. Older receipts still need Git's
+	// full ancestry check, as do misses on a different line of work.
+	var tip string
+	var recent map[string]bool
+	return func(original, target string) *landRec {
+		var failed error
+		for _, rec := range done[original] {
+			if target != tip {
+				tip, recent = target, nil
+				if len(done) > 1 {
+					if ids, ok := TryGit("rev-list", "--max-count=1024", target); ok {
+						recent = setOf(lines(ids))
+					}
+				}
+			}
+			if recent[rec.Sha] {
+				return rec
+			}
+			ok, err := ancestorResult(common, rec.Sha, target)
+			if ok {
+				return rec
+			}
+			if err != nil {
+				failed = err
+			}
+		}
+		must(failed)
+		return nil
+	}
 }
 
 // ---------- moving main, crash-safe ----------
@@ -51,7 +96,7 @@ type moving struct {
 	Main string    `json:"main"`
 	Tip  string    `json:"tip"`  // where main is going
 	Recs []landRec `json:"recs"` // what the log will say
-	Told []string  `json:"told"` // each landed agent's queue entry, as it will be written
+	Told []string  `json:"told"` // results that depend on this move
 }
 
 func movingFile(common string) string { return filepath.Join(common, "kempt-moving") }
@@ -65,19 +110,25 @@ func movingStart(common string, mv moving) {
 
 // movedOn: the move written down, and whether main made it. Main may have moved on since (an
 // outside commit on top), which still counts: the batch's work is on it.
-func movedOn(common string) (mv moving, ok bool) {
-	s, there := read(movingFile(common))
-	if !there || json.Unmarshal([]byte(s), &mv) != nil || mv.Tip == "" {
-		return mv, false
+func movedOn(common string) (mv moving, moved bool, err error) {
+	data, err := os.ReadFile(movingFile(common))
+	if os.IsNotExist(err) {
+		return mv, false, nil
 	}
-	t := tip(common, mv.Main)
-	return mv, t == mv.Tip || (t != "" && isAncestor(common, mv.Tip, t))
+	if err != nil {
+		return mv, false, err
+	}
+	if err := json.Unmarshal(data, &mv); err != nil || mv.Main == "" || mv.Tip == "" {
+		return mv, false, fmt.Errorf("cannot read the landing plan in %s", movingFile(common))
+	}
+	moved, err = ancestorResult(common, mv.Tip, tip(common, mv.Main))
+	return mv, moved, err
 }
 
 // movedWith: where a leader landed this branch's head, if main has moved with it but the leader
 // hasn't told it yet ("" if not).
-func movedWith(common, branch, head string) string {
-	if mv, ok := movedOn(common); ok {
+func movedWith(common, branch, head, target string) string {
+	if mv, ok, _ := movedOn(common); ok && mv.Main == target {
 		for _, t := range mv.Told {
 			if e := qparse(t, true); e != nil && str(e, "branch") == branch && str(e, "head") == head {
 				return str(e, "landedAs")
@@ -88,66 +139,133 @@ func movedWith(common, branch, head string) string {
 }
 
 // finishMove: complete a move a killed leader left half-told. Called with the landing lock held.
-func finishMove(common string) {
-	if _, there := read(movingFile(common)); !there {
-		return
+func finishMove(common string) error {
+	mv, moved, err := movedOn(common)
+	if err != nil || mv.Tip == "" {
+		return err
 	}
-	if mv, ok := movedOn(common); ok { // main did move
-		have := map[string]bool{}
-		for _, r := range readLandLog(common, 0) {
-			have[r.Sha] = true
-		}
-		var add []landRec
-		for _, r := range mv.Recs {
-			if !have[r.Sha] {
-				add = append(add, r)
-			}
-		}
-		if len(add) > 0 {
-			writeLandLog(common, add)
-		}
+	if moved {
+		err = writeLandLog(common, mv.Tip, mv.Recs)
+		var landed []*Obj
 		for _, t := range mv.Told {
 			e := qparse(t, true)
 			if e == nil {
 				continue
 			}
+			if str(e, "status") == "landed" {
+				landed = append(landed, e)
+			}
 			// only an agent still waiting with the same work; one that died comes back through the log
-			if cur := qread(str(e, "branch")); cur != nil && str(cur, "status") == "waiting" && str(cur, "head") == str(e, "head") {
+			if cur := qread(str(e, "branch")); waitingFor(cur, mv.Main) && str(cur, "head") == str(e, "head") {
+				// A later attempt at the same commit may have different options.
+				if str(e, "status") == "refused" && (num(cur, "pid") != num(e, "pid") || num(cur, "at") != num(e, "at")) {
+					continue
+				}
 				qwrite(e.copyWith("pid", cur.vals["pid"]))
 			}
 		}
+		err = errors.Join(err, releaseLandedPlans(common, landed))
 	}
-	_ = os.Remove(movingFile(common))
+	if err != nil {
+		return err
+	}
+	return os.Remove(movingFile(common))
 }
 
 func landLogPath(common string) string { return filepath.Join(common, "kempt-landed.log") }
 
-func readLandLog(common string, sinceMs int64) []landRec {
-	s, _ := read(landLogPath(common))
+func readLandLog(common string, sinceMs int64) ([]landRec, error) {
+	data, err := os.ReadFile(landLogPath(common))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var recs []landRec
-	for _, l := range lines(s) {
+	for _, l := range lines(string(data)) {
 		var r landRec
-		if json.Unmarshal([]byte(l), &r) == nil && r.At >= sinceMs {
+		if json.Unmarshal([]byte(l), &r) != nil || r.Sha == "" {
+			return nil, fmt.Errorf("cannot read landing history in %s", landLogPath(common))
+		}
+		if r.At >= sinceMs {
 			recs = append(recs, r)
 		}
 	}
-	return recs
+	// Expand older records before pruning so each original stays paired
+	// with the right commit even if a destination contains only a prefix.
+	for i, r := range recs {
+		if len(r.Orig) <= 1 {
+			continue
+		}
+		for j := 1; j < len(r.Orig); j++ {
+			if i+j >= len(recs) || recs[i+j].Branch != r.Branch || recs[i+j].At != r.At || len(recs[i+j].Orig) > 0 {
+				return nil, fmt.Errorf("incomplete landing history in %s", landLogPath(common))
+			}
+			recs[i+j].Orig = r.Orig[j : j+1]
+		}
+		recs[i].Orig = r.Orig[:1]
+	}
+	return recs, nil
 }
 
-// writeLandLog adds records and drops ones over a week old. Called with the landing lock held.
-func writeLandLog(common string, add []landRec) {
-	now := time.Now().UnixMilli()
+// A retry can see the log replacement already done but the queue only
+// partly notified. Preserve existing records and add each commit once.
+func writeLandLog(common, mainTip string, add []landRec) error {
+	if len(add) == 0 {
+		return nil
+	}
+	recs, err := readLandLog(common, 0)
+	if err != nil {
+		return err
+	}
+	// Retire names and paths after a week. An offline branch may still
+	// carry the original commits. Keep their IDs until no local branch
+	// can submit them again. Revisit IDs only when another record expires.
+	cutoff := time.Now().UnixMilli() - 7*864e5
+	var pending map[string]bool
+	for _, r := range recs {
+		if r.At > 0 && r.At < cutoff {
+			const limit = 50000
+			out, ok := TryGit("rev-list", "--max-count="+itoa(limit), "--branches", "^"+mainTip)
+			if ids := lines(out); ok && len(ids) < limit {
+				pending = make(map[string]bool, len(ids))
+				for _, id := range ids {
+					pending[id] = true
+				}
+			}
+			break // An incomplete walk cannot prove an ID is safe to forget.
+		}
+	}
+	seen := make(map[string]bool, len(recs))
 	var b strings.Builder
-	for _, r := range append(readLandLog(common, now-7*864e5), add...) {
+	for _, r := range append(recs, add...) {
+		if r.At < cutoff {
+			ids := r.Orig[:0]
+			for _, id := range r.Orig {
+				if pending == nil || pending[id] {
+					ids = append(ids, id)
+				}
+			}
+			if len(ids) == 0 {
+				continue
+			}
+			r = landRec{Sha: r.Sha, Orig: ids, Onto: r.Onto, As: r.As}
+		}
+		if seen[r.Sha] {
+			continue
+		}
+		seen[r.Sha] = true
 		j, _ := json.Marshal(r)
 		b.Write(j)
 		b.WriteByte('\n')
 	}
 	p := landLogPath(common)
 	t := p + "." + itoa(os.Getpid())
-	if os.WriteFile(t, []byte(b.String()), 0o644) == nil {
-		_ = os.Rename(t, p)
+	if err := os.WriteFile(t, []byte(b.String()), 0o644); err != nil {
+		return err
 	}
+	return os.Rename(t, p)
 }
 
 // ---------- notes for another agent, shown by its next `kempt` hook or sync ----------
@@ -276,19 +394,22 @@ func ago(ms int64) string {
 }
 
 type guard struct {
-	recent []landRec
-	bySha  map[string]*patch // what each still-findable one added
+	recent    []landRec
+	bySha     map[string]*patch // what each still-findable one added
+	readTrees bool              // a verdict in this batch depended on the stack order
 }
 
 // load reads the recent landings, once per batch. on() is false when there are none: then the
 // guard costs nothing.
 func (g *guard) load(common string) {
-	g.recent = readLandLog(common, time.Now().UnixMilli()-int64(recentMs))
+	var err error
+	g.recent, err = readLandLog(common, time.Now().UnixMilli()-int64(recentMs))
+	must(err)
 	if len(g.recent) == 0 {
 		return
 	}
 	g.bySha = map[string]*patch{}
-	args := append([]string{"show"}, patchFlags...)
+	args := append([]string{"show", "--diff-merges=first-parent"}, patchFlags...)
 	for _, r := range g.recent {
 		args = append(args, r.Sha)
 	}
@@ -365,6 +486,7 @@ func (g *guard) check(branch, save, head string, mine []*patch) (refuse, replace
 		if hits < 3 {
 			continue
 		}
+		g.readTrees = true
 		var need []string // file versions not read yet
 		for f := range c.add {
 			if afterOf[f] == nil {
@@ -684,6 +806,44 @@ func softResetDenial(cmd, cwd string) string {
 }
 
 // ---------- what a landing did, in plain words ----------
+// A shared export list can look like one function. Only skip the overlap
+// notice for simple, distinct additions that preserve every original line.
+func separateExports(base, mine, onto string) bool {
+	if !strings.HasPrefix(base, "module.exports = {") {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(base), "\n")
+	if len(lines) < 2 || lines[0] != "module.exports = {" || lines[len(lines)-1] != "};" {
+		return false
+	}
+	field := jsre(`^\s*([a-zA-Z_$][\w$]*):\s*(?:require\((?:'[./\w-]+'|"[./\w-]+")\)|[\w$]+(?:\s*=>\s*[\w$]+)?)(?:\.[\w$]+)*,\s*$`)
+	added := map[string]bool{}
+	for _, side := range []string{mine, onto} {
+		rows := strings.Split(strings.TrimSpace(side), "\n")
+		if len(rows) < len(lines) || rows[0] != lines[0] || rows[len(rows)-1] != "};" {
+			return false
+		}
+		i := 1
+		seen := map[string]bool{}
+		for _, row := range rows[1 : len(rows)-1] {
+			m := field.FindStringSubmatch(row)
+			if m == nil || seen[m[1]] || added[m[1]] || m[1] == "__proto__" {
+				return false
+			}
+			seen[m[1]] = true
+			if row == lines[i] {
+				i++
+			} else {
+				added[m[1]] = true
+			}
+		}
+		if i != len(lines)-1 {
+			return false
+		}
+	}
+	return true
+}
+
 // landNews: "landed abc on main on top of 78af7e3 (rebased over: 2906a9a buildings, …)", and
 // the other agents' commits since my last sync that changed the same functions I did.
 func landNews(e *Obj, m string) (string, []string) {
@@ -692,6 +852,9 @@ func landNews(e *Obj, m string) (string, []string) {
 		return "landed on " + m, nil
 	}
 	sh := func(s string) string { return s[:min(7, len(s))] }
+	if e.vals["replayed"] == true {
+		return "already landed as " + sh(as) + " on " + m, nil
+	}
 	if as == onto {
 		return "nothing new to land: " + m + " is at " + sh(as), nil
 	}
@@ -746,6 +909,9 @@ func landNews(e *Obj, m string) (string, []string) {
 		if !on.ok || on.out == b.out {
 			continue // they didn't touch it
 		}
+		if separateExports(b.out, me.out, on.out) {
+			continue
+		}
 		was := namedPieces(f, b.out, b.ok)
 		if was == nil {
 			continue
@@ -763,7 +929,8 @@ func landNews(e *Obj, m string) (string, []string) {
 		return summary, details
 	}
 	who := map[string]string{}
-	for _, r := range readLandLog(g.common, 0) {
+	records, _ := readLandLog(g.common, 0) // optional names for the summary
+	for _, r := range records {
 		who[r.Sha] = r.Branch
 	}
 	ps := parsePatches(Git(append(append(append([]string{"log", "--no-merges"}, patchFlags...), base+".."+onto, "--"), bothFiles...)...))

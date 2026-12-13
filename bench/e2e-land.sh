@@ -105,11 +105,17 @@ shop() {
   cd ../B; printf 'import { total } from "./cart";\n\nexport function withTip(prices: number[]): number {\n  return total(prices) * 1.2;\n}\n' > tip.ts
   cd ../A; if [ "$2" = kempt ]; then kempt rename total sum >/dev/null; else sed -i.bak 's/total/sum/g' cart.ts checkout.ts && rm *.bak; fi
   git commit -qam "rename total to sum"; kempt land >/dev/null
-  cd ../B; kempt "$3" > ../early.out 2>&1; echo $? > ../early.code
+  cd ../B
+  if [ "$3" = batch ]; then
+    kempt batch agent-B > ../early.out 2>&1
+  else
+    kempt "$3" > ../early.out 2>&1
+  fi
+  echo $? > ../early.code
   git add tip.ts; git commit -qm "add tip.ts"; kempt land > ../B.out 2>&1; echo $? > ../B.code
   git -C ../main reset -q --hard
 }
-for v in "sed land" "sed sync" "kempt land"; do
+for v in "sed land" "sed sync" "kempt land" "kempt batch"; do
   set -- $v; shop "shop-$1-$2" "$1" "$2"
   want "A renames with $1, B runs kempt $2 with tip.ts not committed: refused, naming the file and the rename" "[ \"\$(cat ../early.code)\" != 0 ] && grep -q 'tip.ts' ../early.out && grep -q 'renamed .total. to .sum.' ../early.out"
   want "  then B commits and lands: the rename is carried into tip.ts, import line included" "[ \"\$(cat ../B.code)\" = 0 ] && grep -q 'import { sum }' ../main/tip.ts && grep -q 'return sum(prices)' ../main/tip.ts && ! git -C ../main grep -q total -- '*.ts'"
@@ -139,8 +145,8 @@ done
 plain alias A; cd ../A; echo A >> a.txt; git commit -qam "A work"
 git -c alias.land="!$CLI land" land > ../A.out 2>&1
 want "land run from a git alias lands, and the branch keeps its commit" "[ \"\$(git -C ../main log --format=%s main | head -1)\" = 'A work' ] && [ \"\$(git log --format=%s -1)\" = 'A work' ]"
-# A file the agent forgot to git add: its own check passed when it led the batch, and main
-# broke (7 Dec). The leader's untracked files are set aside while the checks run.
+# On 7 Dec a check passed only because the leader had an untracked file.
+# Set untracked files aside during checks.
 plain forgot A; git config kempt.check "sh check.sh"; cd ../A
 echo 'test -f new.txt' > check.sh; git add check.sh; git commit -qm "A needs new.txt"; echo hi > new.txt
 kempt land > ../A.out 2>&1; echo $? > ../A.code
@@ -153,4 +159,176 @@ cd ../A; echo x > x; git add x; git commit -qm "A adds x"
 cd ../B; echo '{"scripts":{"check":"test ! -f x"}}' > package.json; git commit -qam "B: no x allowed"; kempt land > ../B.out 2>&1
 cd ../A; kempt land > ../A.out 2>&1; echo $? > ../A.code
 want "a check script changed on main is the one the batch is checked with" "! landed script A && ! git -C ../main ls-files --error-unmatch x >/dev/null 2>&1"
+
+# Edits made during a merge belong to neither parent.
+plain resolved A B
+cd ../A
+echo first >> a.txt
+git commit -qam first
+cd ../B
+echo second >> b.txt
+git commit -qam second
+git merge -q --no-ff --no-commit agent-A
+echo combined > resolution.txt
+git add resolution.txt
+git commit -qm resolved
+resolved=$(git rev-parse HEAD)
+git config kempt.check 'test ! -f resolution.txt'
+kempt land > ../blocked.out 2>&1
+want "checks see the file added during the merge" 'grep -q "checks fail" ../blocked.out && [ "$(git rev-list --count main)" = 1 ]'
+git config kempt.check 'test -f resolution.txt'
+kempt land > ../accepted.out 2>&1
+want "main keeps the merge and its resolution" '[ "$(git rev-parse main)" = "$resolved" ] && grep -q combined ../main/resolution.txt'
+# A retry can leave just one branch to apply.
+plain bounds
+bounds() { printf 'package limits\nfunc ok(x int) bool { return x %s 0 && x %s 9 }\n' "$1" "$2" > "$3/limits.go"; }
+bounds '<' '>' .
+git add limits.go && git commit -qm bounds
+git worktree add -q ../A -b agent-A main
+git worktree add -q ../B -b agent-B main
+bounds '>=' '>' ../A
+bounds '<' '<=' ../B
+git -C ../A commit -qam lower
+git -C ../B commit -qam upper
+git config kempt.mergeGoComparisons true
+kempt batch agent-A > ../lower.out
+kempt batch agent-B > ../blocked.out 2>&1
+want "without a project check the second edit waits" 'grep -Fq "x >= 0 && x > 9" limits.go'
+git config kempt.check 'grep -Fq "x >= 0 && x <= 9" limits.go'
+kempt batch agent-B > ../upper.out
+want "a single retry keeps both bounds" 'grep -Fq "x >= 0 && x <= 9" limits.go && [ "$(git rev-list --count main)" = 4 ]'
+# A worker retries a failed change without the branch that supplied its test.
+plain retrytest
+printf 'module example.com/limits\n\ngo 1.22\n' > go.mod
+printf 'package limits\nconst limit = 3\n' > limit.go
+git add go.mod limit.go && git commit -qm limits
+git worktree add -q ../A -b agent-A main
+git worktree add -q ../B -b agent-B main
+printf 'package limits\nconst limit = 5\n' > ../A/limit.go
+git -C ../A commit -qam wrong
+printf 'package limits\nimport "testing"\nfunc TestLimit(t *testing.T) { if limit != 4 {t.Fatal(limit)} }\n' > ../B/limit_test.go
+git -C ../B add limit_test.go && git -C ../B commit -qm test
+git config kempt.check 'go test -json -count=1 .'
+kempt batch agent-A agent-B > ../failed.out 2>&1
+want "hold both branches when their test fails" '[ "$(git rev-list --count main)" = 2 ] && grep -q TestLimit ../failed.out'
+git -C ../A commit --amend -qm reworded
+(cd ../A && kempt land > ../alone.out 2>&1)
+want "a new message cannot hide a failed test" '[ "$(git rev-list --count main)" = 2 ] && grep -q TestLimit ../alone.out'
+# Land another edit to the same file, then retry the failed edit on the new base.
+git worktree add -q ../C -b agent-C main
+printf '\nconst other = 9\n' >> ../C/limit.go
+git -C ../C commit -qam independent
+kempt batch agent-C > ../independent.out 2>&1
+want "release the independent declaration" 'grep -q "other = 9" limit.go'
+git worktree add -q ../D -b agent-D main
+printf 'package limits\nconst limit= /*retry*/ 5\n\nconst other = 9\n' > ../D/limit.go
+git -C ../D commit -qam retry
+kempt batch agent-D > ../retry.out 2>&1
+want "changing the base and formatting cannot drop the test" 'grep -q "limit = 3" limit.go && grep -q TestLimit ../retry.out'
+printf 'package limits\nconst limit = 6\n\nconst other = 9\n' > ../D/limit.go
+git -C ../D commit --amend -qam replacement
+kempt batch agent-D > ../replacement.out 2>&1
+want "the new value still needs the test" 'grep -q "limit = 3" limit.go && grep -q TestLimit ../replacement.out'
+printf 'package limits\nconst limit = 4\n\nconst other = 9\n' > ../D/limit.go
+git -C ../D commit -qam fixed
+kempt batch agent-D agent-B > ../fixed.out 2>&1
+want "land the corrected change with its test" 'grep -q "limit = 4" limit.go && grep -q "other = 9" limit.go && test -f limit_test.go'
+# Two Node tests share a title, and two rates share an export file.
+plain nodecheck
+prices() { printf 'export const rate = %s;\n\nexport const fee = %s;\n' "$@"; }
+prices 1 10 > rate.mjs
+printf 'export {rate as price} from "./rate.mjs";\nexport {fee} from "./rate.mjs";\n' > index.mjs
+printf 'import test from "node:test"; test("price", () => {});\n' > other.test.mjs
+git add . && git commit -qm prices
+git worktree add -q ../A -b agent-A main
+git worktree add -q ../B -b agent-B main
+git worktree add -q ../C -b agent-C main
+prices 7 10 > ../A/rate.mjs
+git -C ../A commit -qam wrong
+prices 1 20 > ../C/rate.mjs
+git -C ../C commit -qam independent
+cat > ../B/rate.test.mjs <<'JS'
+import test from "node:test";
+import assert from "node:assert/strict";
+import {price as cost} from "./index.mjs";
+test("price", () => assert.equal(cost, 5));
+JS
+git -C ../B add rate.test.mjs && git -C ../B commit -qm test
+git config kempt.check 'node --test --test-reporter=tap *.test.mjs'
+git worktree add -q ../R -b agent-R main
+prices 8 10 > ../R/rate.mjs
+cp other.test.mjs ../R/rate.test.mjs
+git -C ../R add . && git -C ../R commit -qm substitute
+git worktree add -q ../W -b agent-W main
+echo ready > ../W/ready.txt
+git -C ../W add ready.txt && git -C ../W commit -qm ready
+kempt batch agent-W > ../ready.out
+kempt batch agent-R agent-A agent-B agent-C --json > ../failed.json
+rate_report() {
+  node -e '
+    const test = require("../failed.json").find(r => r.branch === "agent-B")
+    const changes = test.steps.at(-1).related[0].changes
+    const source = changes.find(c => c.branch === "agent-A")
+    require("node:assert/strict").deepEqual(source.exports, [{file:"rate.mjs", name:"rate"}])
+  '
+}
+want "the failed test points to the rate in the shared file" rate_report
+want "only the independent fee lands" 'grep -q "fee = 20" rate.mjs && grep -q "rate = 1" rate.mjs && ! test -e rate.test.mjs'
+kempt batch agent-R > ../substitute.out 2>&1
+want "a competing price cannot replace the test on retry" 'grep -q "rate = 1" rate.mjs && ! test -e rate.test.mjs'
+git worktree add -q ../D -b agent-D main
+prices 1 30 > ../D/rate.mjs
+git -C ../D commit -qam fee
+kempt batch agent-D > ../fee.out 2>&1
+want "a later fee change can land while the rate waits" 'grep -q "fee = 30" rate.mjs'
+sed 's/^test(/test.skip(/' ../B/rate.test.mjs > ../skipped
+cp ../skipped ../B/rate.test.mjs
+git -C ../B commit -qam skipped
+kempt batch agent-A agent-B > ../skip.out 2>&1
+want "another file cannot pass the skipped test" 'grep -q "rate = 1" rate.mjs && ! test -e rate.test.mjs'
+prices 5 10 > ../A/rate.mjs
+git -C ../A commit -qam fix
+sed 's/^test.skip(/test(/' ../skipped > ../B/rate.test.mjs
+git -C ../B commit -qam restore
+kempt batch agent-A agent-B > ../fixed.out 2>&1
+want "the corrected rate and its test land together" 'grep -q "rate = 5" rate.mjs && grep -q "fee = 30" rate.mjs && test -f rate.test.mjs'
+git worktree add -q ../X -b agent-X main
+git worktree add -q ../Y -b agent-Y main
+prices 5 70 > ../X/rate.mjs
+prices 5 40 > ../Y/rate.mjs
+cp other.test.mjs ../X/fee.test.mjs
+sed 's/price/fee/g; s/cost, 5/cost, 40/' rate.test.mjs > ../Y/fee.test.mjs
+git -C ../X add . && git -C ../X commit -qm unchecked
+git -C ../Y add . && git -C ../Y commit -qm checked
+kempt batch agent-X agent-Y > ../competing.out 2>&1
+want "the chosen fee passes both versions of the test" 'grep -q "fee = 40" rate.mjs && grep -q "cost, 40" fee.test.mjs'
+credit() {
+  printf 'export const credit = %s;\n' "$2" > "$1/credit.mjs"
+  cat > "$1/credit.test.mjs" <<JS
+import test from "node:test";
+import assert from "node:assert/strict";
+import {credit} from "./credit.mjs";
+test("credit", () => assert.equal(credit, $2));
+JS
+}
+for value in 50 60; do
+  git worktree add -q "../offer$value" -b "offer$value" main
+  credit "../offer$value" "$value"
+  git -C "../offer$value" add credit.mjs credit.test.mjs
+  git -C "../offer$value" commit -qm "credit $value"
+done
+kempt batch offer50 offer60 > ../dispute.out 2>&1
+echo unrelated > ../offer50/notes
+git -C ../offer50 add notes && git -C ../offer50 commit -qm notes
+kempt batch offer50 > ../again.out 2>&1
+want "unrelated edits cannot settle contradictory tests" '! test -e credit.mjs && grep -q "competing tests" ../again.out'
+git worktree add -q ../bare -b bare main
+cp ../offer50/credit.mjs ../bare/
+git -C ../bare add credit.mjs && git -C ../bare commit -qm implementation
+kempt batch bare > ../bare.out 2>&1
+want "the disputed credit cannot land without its test" '! test -e credit.mjs && grep -q "still needs a passing" ../bare.out'
+credit ../offer50 55
+git -C ../offer50 commit -qam revised
+kempt batch offer60 offer50 > ../revised.out 2>&1
+want "a revised credit can land beside an unchanged retry" 'grep -q "credit = 55" credit.mjs && grep -q "credit, 55" credit.test.mjs'
 exit $bad

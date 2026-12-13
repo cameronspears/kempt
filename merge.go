@@ -6,12 +6,17 @@ package main
 // by name; only two edits to the *same* piece fall back to a line merge.
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Plain git line merge.
@@ -111,12 +116,12 @@ const regexAfter = "(,=:[!&|?{};+-*%<>~^" // a '/' after one of these starts a r
 // literals, comments and regexes, and notes the bracket depth at the start of every line.
 // onIdent(start, end, jsxSlot), if given, is called for every identifier in code.
 func lineDepths(text string, jsx bool, onIdent func(a, b int, jsxSlot bool)) []depthLine {
-	return scanCode(text, jsx, onIdent, nil)
+	return scanCode(text, jsx, onIdent, nil, nil)
 }
 
 // scanCode: lineDepths, and onBracket(i), if given, is called for every bracket in code (the
 // ${ and } of a template's slots included).
-func scanCode(text string, jsx bool, onIdent func(a, b int, jsxSlot bool), onBracket func(i int)) []depthLine {
+func scanCode(text string, jsx bool, onIdent func(a, b int, jsxSlot bool), onBracket, onMember func(i int)) []depthLine {
 	bracket := func(i int) {
 		if onBracket != nil {
 			onBracket(i)
@@ -349,7 +354,7 @@ func scanCode(text string, jsx bool, onIdent func(a, b int, jsxSlot bool), onBra
 	}
 	kwBefore := jsre(`\b(return|typeof|case|do|else|in|of|void|yield|await)$`)
 	for ; i < n; i++ {
-		if onIdent == nil && onBracket == nil {
+		if onIdent == nil && onBracket == nil && onMember == nil {
 			// Fast path for ordinary characters, with the position in a local so it stays in a
 			// register (the helpers above share i, which keeps it in memory). Anything that
 			// needs them (quotes, comments, regexes, JSX, template closers, !) falls through.
@@ -387,6 +392,11 @@ func scanCode(text string, jsx bool, onIdent func(a, b int, jsxSlot bool), onBra
 		}
 		if c == ' ' || c == '\t' || c == '\r' {
 			continue
+		}
+		// Comments leave prev intact, so a key after a comment still
+		// starts a member. Ignore the comment opener itself.
+		if onMember != nil && (prev == '{' || prev == ',') && c != '/' {
+			onMember(i)
 		}
 		if isStartB(c) && !wordAt(text, i-1) { // most of a file: names
 			ident(false)
@@ -811,22 +821,21 @@ func setOf(ks []string) map[string]bool {
 	}
 	return m
 }
-func sameOrder(x, y []*piece) bool {
-	ys, xs := setOf(keysOfList(y)), setOf(keysOfList(x))
-	var a, b []string
-	for _, p := range x {
-		if ys[p.key] {
-			a = append(a, p.key)
-		}
+func sameOrder(x, y []string) bool {
+	if len(x) < 2 || len(y) < 2 {
+		return true
 	}
-	for _, p := range y {
-		if xs[p.key] {
-			b = append(b, p.key)
-		}
+	pos := make(map[string]int, len(x))
+	for i, k := range x {
+		pos[k] = i
 	}
-	for i, k := range a {
-		if i >= len(b) || k != b[i] {
-			return false
+	prev := -1
+	for _, k := range y {
+		if i, ok := pos[k]; ok {
+			if i < prev {
+				return false
+			}
+			prev = i
 		}
 	}
 	return true
@@ -842,52 +851,56 @@ func indexOf(ks []string, k string) int {
 
 // order: follow the side that moved things (if only one did); slot the other side's new pieces
 // in after their nearest earlier neighbour.
-func order(b, o, t []*piece) []string {
+func order(b, o, t []string) []string {
 	if sameOrder(b, o) && !sameOrder(b, t) {
 		o, t = t, o
 	}
-	inB, inT := setOf(keysOfList(b)), setOf(keysOfList(t))
-	newIn := func(side []*piece, key string) bool {
-		if inB[key] || inT[key] {
-			return false
-		}
-		for _, p := range side {
-			if p.key == key {
-				return true
-			}
-		}
-		return false
+	// Collect each run of additions in its final gap. Inserting one key
+	// at a time repeatedly searched and copied the same suffix.
+	pos := make(map[string]int, len(o))
+	for i, k := range o {
+		pos[k] = i
 	}
-	res := keysOfList(o)
-	have := setOf(res)
-	for i, p := range t {
-		if have[p.key] {
+	inB, inT := setOf(b), setOf(t)
+	gaps := map[int][]string{}
+	for start := 0; start < len(t); {
+		if _, ok := pos[t[start]]; ok {
+			start++
 			continue
 		}
-		pos := -1
-		for j := i - 1; j >= 0 && pos < 0; j-- {
-			if ix := indexOf(res, t[j].key); ix >= 0 {
-				pos = ix + 1
+		end := start + 1
+		for end < len(t) {
+			if _, ok := pos[t[end]]; ok {
+				break
 			}
+			end++
 		}
-		for j := i + 1; j < len(t) && pos < 0; j++ {
-			if ix := indexOf(res, t[j].key); ix >= 0 {
-				pos = ix
-			}
+		at := len(o)
+		if start > 0 {
+			at = pos[t[start-1]] + 1
+		} else if end < len(t) {
+			at = pos[t[end]]
 		}
-		if pos < 0 {
-			pos = len(res)
+		for at < len(o) && !inB[o[at]] && !inT[o[at]] {
+			at++
 		}
-		for pos < len(res) && newIn(o, res[pos]) {
-			pos++
+		if at == len(o) && at > 0 && o[at-1] == "<end>" {
+			at--
 		}
-		if pos == len(res) && len(res) > 0 && res[len(res)-1] == "<end>" {
-			pos--
-		}
-		res = append(res[:pos], append([]string{p.key}, res[pos:]...)...)
-		have[p.key] = true
+		// A move can put two runs in the same gap. The later run
+		// follows its anchor immediately, ahead of the earlier run.
+		gaps[at] = append(t[start:end:end], gaps[at]...)
+		start = end
 	}
-	return res
+	if len(gaps) == 0 {
+		return o
+	}
+	res := make([]string, 0, len(o)+len(t))
+	for i, k := range o {
+		res = append(res, gaps[i]...)
+		res = append(res, k)
+	}
+	return append(res, gaps[len(o)]...)
 }
 
 // remapRenames: a piece that vanished from one side while a new one appeared in exactly its
@@ -1001,7 +1014,7 @@ func mergePieces(B, O, T []*piece, prose bool) ([]*piece, int) {
 			}
 		}
 	}
-	for _, key := range order(B, O, T) {
+	for _, key := range order(keysOfList(B), keysOfList(O), keysOfList(T)) {
 		pb, po, pt := b[key], o[key], t[key]
 		rb, hb := rend(pb)
 		ro, ho := rend(po)
@@ -1194,48 +1207,62 @@ type mergeResult struct {
 	how      string
 }
 
-// JSON (package.json, tsconfig, settings): merge setting by setting. The result is written
-// out afresh, so only files that writing out afresh gives back byte for byte take this way
-// (numbers like 1.0, escapes, one-line or CRLF files, repeated keys go to the line merge).
+// Merge independent JSON settings. Only rebuild values whose original
+// formatting the writer can reproduce exactly.
 func mergeJson(base, ours, theirs string) *mergeResult {
-	texts := []string{ours, theirs}
 	if base == "" {
 		base = "{}"
-	} else {
-		texts = append(texts, base)
 	}
-	indent := ""
-	for _, x := range texts {
+	texts := [3]string{base, ours, theirs}
+	var vals [3]J
+	indent, eol := "", ""
+	for ix, x := range texts {
+		if !utf8.ValidString(x) {
+			return nil
+		}
+		v, ok := (&jp{s: x, keep: true, unique: true}).all()
+		if !ok {
+			return nil
+		}
+		vals[ix] = v
+		if i := strings.IndexByte(x, '\n'); i >= 0 {
+			ending := "\n"
+			if i > 0 && x[i-1] == '\r' {
+				ending = "\r\n"
+			}
+			if eol != "" && eol != ending {
+				return nil
+			}
+			eol = ending
+		}
 		if i := jsonIndent(x); indent == "" {
 			indent = i
 		} else if i != "" && i != indent {
 			return nil // re-indented: not this merge's job
 		}
 	}
-	if indent == "" {
-		indent = "  "
+	render := func(v J) string {
+		t := stringify(v, indent)
+		if eol == "\r\n" {
+			return strings.ReplaceAll(t, "\n", eol)
+		}
+		return t
 	}
-	vals := []J{NewObj()} // (the base of two new files: {})
-	for _, x := range texts {
-		v, ok := parseJSON(x)
-		if !ok || stringify(v, indent)+trailingNewline(x) != x {
+	b, o, t := vals[0], vals[1], vals[2]
+	nl := trailingNewline(ours)
+	if nl != trailingNewline(theirs) && nl == trailingNewline(base) {
+		nl = trailingNewline(theirs)
+	}
+	if joined, ok := joinJSONAdds(base, ours, theirs, b, o, t); ok {
+		return &mergeResult{joined + nl, false, "json"}
+	}
+	for i, x := range texts {
+		if render(vals[i])+trailingNewline(x) != x {
 			return nil
 		}
-		vals = append(vals, v)
-	}
-	o, t, b := vals[1], vals[2], vals[len(vals)-1]
-	if len(vals) == 3 {
-		b = vals[0]
 	}
 	conflict := false
 	same := func(x, y J) bool { return jsonOrUndef(x) == jsonOrUndef(y) }
-	keyed := func(o *Obj) []*piece {
-		var ps []*piece
-		for _, k := range o.Keys() {
-			ps = append(ps, &piece{key: k})
-		}
-		return ps
-	}
 	var m func(b, o, t J) J
 	m = func(b, o, t J) J {
 		if same(o, t) {
@@ -1252,11 +1279,17 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 		if okO && okT {
 			bb, okB := b.(*Obj)
 			if !okB {
+				// Only new keys have an implicit empty object. Two different
+				// replacements for an existing value need a decision.
+				if _, missing := b.(undef); !missing {
+					conflict = true
+					return o
+				}
 				bb = NewObj()
 			}
 			// keys in the order of the side that moved some (both moving them differently is a
 			// conflict), each side's new keys after their neighbours
-			kb, ko, kt := keyed(bb), keyed(oo), keyed(to)
+			kb, ko, kt := bb.keys, oo.keys, to.keys
 			if !sameOrder(kb, ko) && !sameOrder(kb, kt) && !sameOrder(ko, kt) {
 				conflict = true
 				return o
@@ -1277,11 +1310,44 @@ func mergeJson(base, ours, theirs string) *mergeResult {
 	if conflict {
 		return nil
 	}
-	nl := trailingNewline(ours)
-	if nl != trailingNewline(theirs) && nl == trailingNewline(base) {
-		nl = trailingNewline(theirs)
+	return &mergeResult{render(r) + nl, false, "json"}
+}
+
+// If both writers only appended distinct members, keep their original
+// bytes, including any inline arrays, escapes and number spellings.
+// All three objects have already been checked for duplicate keys.
+func joinJSONAdds(base, ours, theirs string, b, o, t J) (string, bool) {
+	bb, bok := b.(*Obj)
+	oo, ook := o.(*Obj)
+	tt, tok := t.(*Obj)
+	if !bok || !ook || !tok || len(oo.keys) <= len(bb.keys) || len(tt.keys) <= len(bb.keys) {
+		return "", false
 	}
-	return &mergeResult{stringify(r, indent) + nl, false, "json"}
+	body := func(s string) string {
+		s = strings.TrimSuffix(s, trailingNewline(s))
+		if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
+			return ""
+		}
+		return strings.TrimRight(s[:len(s)-1], " \r\n\t")
+	}
+	prefix := body(base)
+	left, right := body(ours), body(theirs)
+	if prefix == "" || !strings.HasPrefix(left, prefix) || !strings.HasPrefix(right, prefix) {
+		return "", false
+	}
+	rest := right[len(prefix):]
+	if len(bb.keys) > 0 {
+		if !strings.HasPrefix(left[len(prefix):], ",") || !strings.HasPrefix(rest, ",") {
+			return "", false
+		}
+		rest = rest[1:]
+	}
+	for _, k := range tt.keys[len(bb.keys):] {
+		if _, exists := oo.Get(k); exists {
+			return "", false
+		}
+	}
+	return left + "," + rest + strings.TrimSuffix(theirs, trailingNewline(theirs))[len(right):], true
 }
 
 // jsonIndent: the indent of a JSON file's first indented line ("" if none is).
@@ -1293,6 +1359,9 @@ func jsonIndent(t string) string {
 }
 
 func trailingNewline(t string) string {
+	if strings.HasSuffix(t, "\r\n") {
+		return "\r\n"
+	}
 	if strings.HasSuffix(t, "\n") {
 		return "\n"
 	}
@@ -1906,9 +1975,176 @@ func merge(file, base, ours, theirs string) (mergeResult, error) {
 	return mergeAfter(file, base, ours, theirs, false)
 }
 
+// Only a checked landing can opt in. All three files must match byte
+// for byte outside comparison operators. Comments and strings count.
+func combineGoComparisons(base, ours, theirs string) (string, bool) {
+	type comparison struct {
+		start, pos, end int
+		op              string
+	}
+	parse := func(src string) []comparison {
+		fs := token.NewFileSet()
+		f, err := parser.ParseFile(fs, "", src, parser.SkipObjectResolution)
+		if err != nil {
+			return nil
+		}
+		offset := func(p token.Pos) int { return fs.PositionFor(p, false).Offset }
+		var ops []comparison
+		ast.Inspect(f, func(n ast.Node) bool {
+			if e, ok := n.(*ast.BinaryExpr); ok && e.Op.Precedence() == token.EQL.Precedence() {
+				ops = append(ops, comparison{offset(e.Pos()), offset(e.OpPos), offset(e.End()), e.Op.String()})
+			}
+			return true
+		})
+		slices.SortFunc(ops, func(a, b comparison) int { return a.pos - b.pos })
+		return ops
+	}
+	b, o, t := parse(base), parse(ours), parse(theirs)
+	if len(b) < 2 || len(o) != len(b) || len(t) != len(b) {
+		return "", false
+	}
+	var out strings.Builder
+	bi, oi, ti, end := 0, 0, 0, 0
+	for i, c := range b {
+		keep := base[bi:c.pos]
+		if ours[oi:o[i].pos] != keep || theirs[ti:t[i].pos] != keep {
+			return "", false
+		}
+		op := c.op
+		if o[i].op != c.op || t[i].op != c.op {
+			// Reject nested edits and changes that disagree on one comparison.
+			if c.start < end || o[i].op != c.op && t[i].op != c.op && o[i].op != t[i].op {
+				return "", false
+			}
+			end = c.end
+			op = o[i].op
+			if op == c.op {
+				op = t[i].op
+			}
+		}
+		out.WriteString(keep)
+		out.WriteString(op)
+		bi, oi, ti = c.pos+len(c.op), o[i].pos+len(o[i].op), t[i].pos+len(t[i].op)
+	}
+	if base[bi:] != ours[oi:] || base[bi:] != theirs[ti:] {
+		return "", false
+	}
+	out.WriteString(base[bi:])
+	return out.String(), true
+}
+
+func checkedMerge(file, base, ours, theirs string, gitStuck, comparisons bool) (mergeResult, error) {
+	r, err := mergeAfter(file, base, ours, theirs, gitStuck)
+	if err == nil && r.conflict && comparisons && strings.HasSuffix(file, ".go") {
+		if text, ok := combineGoComparisons(base, ours, theirs); ok {
+			return mergeResult{text, false, "comparisons"}, nil
+		}
+	}
+	return r, err
+}
+
+// One side only extends a Set of space-separated names. Keep the other
+// file intact, inserting those names at their original gap. Set iteration
+// observes order, so two additions at the same gap still conflict.
+func extendNameSet(file, base, ours, theirs string) string {
+	if !strings.Contains(base, "new Set(") {
+		return ""
+	}
+	decl := jsre(`(?m)^((?:export )?const \w+ = new Set\(\(?)'((?:\w+(?: \w+)* ' \+\r?\n[ \t]*')*\w+(?: \w+)*)'\)?\.split\(' '\)\);`)
+	top := func(src string, at int) bool {
+		line := strings.Count(src[:at], "\n")
+		return lineDepths(src, jsxFile(file), nil)[line] == (depthLine{})
+	}
+	for _, m := range decl.FindAllStringSubmatchIndex(base, -1) {
+		start, end := m[4], m[5]
+		if !strings.HasPrefix(ours, base[:start]) || !strings.HasSuffix(ours, base[end:]) || len(ours) <= len(base) {
+			continue
+		}
+		prefix := base[m[2]:m[3]]
+		if strings.Count(base, prefix) != 1 || strings.Count(theirs, prefix) != 1 {
+			return ""
+		}
+		at := strings.Index(theirs, prefix)
+		n := decl.FindStringSubmatchIndex(theirs[at:])
+		if n == nil || n[0] != 0 || (at > 0 && theirs[at-1] != '\n') || !top(base, m[0]) || !top(theirs, at) {
+			return ""
+		}
+		left, right := at+n[4], at+n[5]
+		if base[end:m[1]] != theirs[right:at+n[1]] || strings.HasSuffix(prefix, "((") != strings.HasPrefix(base[end:], "')") {
+			return ""
+		}
+		extra := len(ours) - len(base)
+		if !decl.MatchString(ours[m[0] : m[1]+extra]) {
+			return ""
+		}
+		b := strings.Split(base[start:end], " ")
+		o := strings.Split(ours[start:end+extra], " ")
+		t := strings.Split(theirs[left:right], " ")
+		p, q := sharedEnds(b, o)
+		u, v := sharedEnds(b, t)
+		if p+q != len(b) || u+v != len(b) || u == p || len(t) <= len(b) {
+			return ""
+		}
+		add := o[p : len(o)-q]
+		if u < p {
+			p += len(t) - len(b)
+		}
+
+		words := jsre(`\w+`).FindAllString(theirs[left:right], -1)
+		seen := setOf(words)
+		if len(seen) != len(words) {
+			return ""
+		}
+		for _, name := range add {
+			if seen[name] || !jsre(`^\w+$`).MatchString(name) {
+				return ""
+			}
+			seen[name] = true
+		}
+		return theirs[:left] + strings.Join(slices.Insert(t, p, add...), " ") + theirs[right:]
+	}
+	return ""
+}
+
+// Static imports and re-exports run in source order. Compare
+// the first evaluation of each module, ignoring comments and type imports.
+func importOrder(text string, jsx bool) string {
+	const gap = `(?:\s|//[^\n]*\n|/\*(?s:.*?)\*/)*`
+	spec := jsre("^" + gap + `['"]([^'"\r\n]+)['"]`)
+	typeOnly := jsre("^" + gap + `type\b` + gap + `(?:\{|\*|[\w$]+\s+from\b)`)
+	reexport := jsre("^" + gap + `[\{*]`)
+	dynamic := jsre("^" + gap + `[.(]`)
+	var order strings.Builder
+	seen := map[string]bool{}
+	pending := false
+	lineDepths(text, jsx, func(a, b int, _ bool) {
+		switch text[a:b] {
+		case "import":
+			pending = !typeOnly.MatchString(text[b:]) && !dynamic.MatchString(text[b:])
+		case "export":
+			pending = reexport.MatchString(text[b:])
+			return
+		case "from":
+		default:
+			return
+		}
+		if !pending {
+			return
+		}
+		if m := spec.FindStringSubmatch(text[b:]); m != nil {
+			pending = false
+			if !seen[m[1]] {
+				order.WriteString(m[1] + "\n")
+				seen[m[1]] = true
+			}
+		}
+	})
+	return order.String()
+}
+
 // mergeAfter: merge, when gitStuck says git's line merge of these exact versions already found
 // conflicts (the merge driver tries git first): it runs again only if its result is the answer.
-func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, error) {
+func mergeAfter(file, base, ours, theirs string, gitStuck bool) (result mergeResult, err error) {
 	var line *mergeText
 	stuck := func() (mergeResult, error) { // git's own line merge
 		if line == nil {
@@ -1957,6 +2193,40 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 	if base == "" && ours != "" && theirs != "" {
 		return stuck()
 	}
+	hasModules := func(s string) bool { return strings.Contains(s, "import") || strings.Contains(s, "export") }
+	if kind == "code" && langOf(file) == nil && hasModules(ours) && hasModules(theirs) {
+		jsx := jsxFile(file)
+		a, b := importOrder(ours, jsx), importOrder(theirs, jsx)
+		if a != b {
+			// If one addition already contains the other, its order is
+			// explicit. Check that the source merge actually kept it.
+			want := diff3(a, importOrder(base, jsx), b, defaultLabels, func(x, old, y []string) []string {
+				p, q := sharedEnds(x, y)
+				if len(old) != 0 || p+q < min(len(x), len(y)) {
+					return nil
+				}
+				if len(x) > len(y) {
+					return x
+				}
+				return y
+			})
+			if want.conflict {
+				return stuck()
+			}
+			defer func() {
+				if err == nil && !result.conflict && importOrder(result.text, jsx) != want.text {
+					result, err = stuck()
+				}
+			}()
+		}
+	}
+	if kind == "code" && langOf(file) == nil && strings.Contains(base, ".split(' ')") {
+		for _, sides := range [][2]string{{ours, theirs}, {theirs, ours}} {
+			if text := extendNameSet(file, base, sides[0], sides[1]); text != "" && codeSplits(text, file) {
+				return mergeResult{text, false, "set-additions"}, nil
+			}
+		}
+	}
 	split := func(t string) []*piece {
 		switch kind {
 		case "code":
@@ -1965,6 +2235,9 @@ func mergeAfter(file, base, ours, theirs string, gitStuck bool) (mergeResult, er
 			return splitCss(t)
 		}
 		return splitMarkdown(t)
+	}
+	if langOf(file) == pyLang && pythonImportClash(base, ours, theirs) != "" {
+		return stuck()
 	}
 	both := keepBothAdds(ours, base, theirs, kind, file)
 	if both != nil && !nameAddedTwice(base, ours, theirs, kind, file) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -128,5 +129,32 @@ func TestDiffSameAsBefore(t *testing.T) {
 				t.Fatalf("differ on %v %v:\n%v\n%v", a, b, x, y)
 			}
 		}
+	}
+}
+
+// Both sides exceed the Myers limit. Repeated separators must stay
+// between edits, and a disagreement in the middle must still stop.
+func TestLargeInterleavedEdits(t *testing.T) {
+	var base, ours, theirs, want strings.Builder
+	for i := 0; i < 4000; i++ {
+		line := itoa(i) + "\n}\n"
+		changed := "new " + line
+		base.WriteString(line)
+		want.WriteString(changed)
+		if i%2 == 0 {
+			ours.WriteString(changed)
+			theirs.WriteString(line)
+		} else {
+			ours.WriteString(line)
+			theirs.WriteString(changed)
+		}
+	}
+	a, b, c := ours.String(), base.String(), theirs.String()
+	if r := diff3(a, b, c, defaultLabels, nil); r.conflict || r.text != want.String() {
+		t.Fatal("lost independent edits")
+	}
+	c = strings.Replace(c, "\n2000\n", "\nother 2000\n", 1)
+	if !diff3(a, b, c, defaultLabels, nil).conflict {
+		t.Fatal("merged competing edits")
 	}
 }
