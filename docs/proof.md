@@ -1,10 +1,31 @@
-# The proof
+# What we measured
 
-[← Back to the README](../README.md)
+[Back to the README](../README.md)
 
-Every measurement behind kempt's claims, how it was made, and how to repeat it.
+## Six release cases
 
-**How these numbers stay honest.** Every number, table and chart on these pages is written from the committed results in [`bench/results/`](../bench/results) by [`bench/charts.mjs`](../bench/charts.mjs); none is typed by hand. Each chart is stamped with the date and the kempt version it was measured with. `node bench/charts.mjs --check` runs on every push: it fails if the pages and the data disagree, and it lists every result older than the code it measures, with the command that re-runs it.
+We ran [six small examples](../bench/release_cases.py) against v0.3.0 and the v0.4.0 release candidate. Each example starts with two branches. We put the first change on main and ask Kempt to land the second. The project check always passes, so only Kempt can catch a bad combination.
+
+<!--b:chart:decisions-->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/decisions-dark.svg">
+  <img alt="Same command (v0.3.0 / v0.4.0) Missed clash / Stopped. Two commands (v0.3.0 / v0.4.0) Kept both / Kept both. Same import name (v0.3.0 / v0.4.0) Missed clash / Stopped. Two import names (v0.3.0 / v0.4.0) Kept both / Kept both. Two JSON fields (v0.3.0 / v0.4.0) False alarm / Kept both. Same JSON field (v0.3.0 / v0.4.0) Stopped / Stopped" src="charts/decisions.svg" width="720">
+</picture>
+<!--/b-->
+
+Kempt v0.3.0 let two Python changes hide earlier work and stopped a safe JSON merge. The v0.4.0 build stopped both Python conflicts and merged the separate JSON edits. Both builds also kept two independent commands, kept two independent imports, and refused competing edits to one JSON field.
+
+We repeated each case seven times on one Mac and alternated which binary went first. We checked the resulting file for a merge and checked that main stayed put for a refusal. The chart counts each distinct case once. These examples target known problems and can't predict a success rate for a new project.
+
+For the two safe Python cases, median time from starting the land command to its exit went from <!--n:cases.oldMs-->155<!--/n--> ms to <!--n:cases.newMs-->165.5<!--/n--> ms. The [raw results](../bench/results/release-cases.json) include all attempts. To repeat the run with [release binaries](https://github.com/cameronspears/kempt/releases), run this from the project root.
+
+```sh
+python3 bench/release_cases.py /path/to/v0.3.0 /path/to/v0.4.0
+```
+
+## Earlier benchmarks
+
+The results below cover earlier builds. The agent trials predate `kempt team`. Read each chart's date and commit before comparing results. [The chart generator](../bench/charts.mjs) reads [committed measurements](../bench/results) and flags stale results. Run `node bench/charts.mjs --check` to check the generated sections.
 
 - [Real agents working at once](#real-agents-working-at-once)
 - [Landing many agents at the same instant](#landing-many-agents-at-the-same-instant)
@@ -211,7 +232,7 @@ Python renames are the most careful: with no compiler, a method is renamed only 
 
 ### Merges, every tool on the same cases
 
-The same right-answer benchmark, with each tool run exactly as git runs a merge driver (on real file contents, with the real file name so each tool picks its parser). Replaying a sample inside real `git merge` runs gave the same behaviour. <!--n:peers.cases-->14,864<!--/n--> cases, <!--n:peers.stamp-->measured 1 December 2026 · kempt 7d684d0<!--/n-->. "Wrong" means the tool finished the merge quietly and the result is not the right answer: the dangerous outcome, because nobody is told.
+The same right-answer benchmark, with each tool run exactly as git runs a merge driver (on real file contents, with the real file name so each tool picks its parser). Replaying a sample inside real `git merge` runs gave the same behavior. <!--n:peers.cases-->14,864<!--/n--> cases, <!--n:peers.stamp-->measured 1 December 2026 · kempt 7d684d0<!--/n-->. "Wrong" means the tool finished the merge quietly and the result is not the right answer: the dangerous outcome, because nobody is told.
 
 <!--b:chart:peers-merge-->
 <picture>
@@ -238,10 +259,10 @@ The same right-answer benchmark, with each tool run exactly as git runs a merge 
 
 | | Merge that understands code | Warns before a clash | Catches "breaks together" | Safe rename | Landing |
 |---|---|---|---|---|---|
-| **kempt** | ✓ JS/TS/JSX, Go, Python, Rust, CSS, Markdown, JSON, HTML; git first | ✓ function level, before every edit | ✓ across files + your checks | ✓ checked, all or nothing | ✓ batches everyone waiting, on your machine |
-| [Weave](https://github.com/Ataraxy-Labs/weave) | ✓ 38 languages; replaces git's merge | advisory claims (experimental, off by default) | per-file gate (lost changes, duplicates, syntax), `weave check` for names left dangling in other files, + your verify command | – | ✓ one at a time, retries, publishes to a remote (a queue is experimental) |
-| [Mergiraf](https://mergiraf.org) | ✓ 30 languages + 11 file formats | – | – | – | – |
-| Merge queues (GitHub, Mergify, Graphite) | – | – | ✓ by running CI | – | server-side, per pull request |
+| **kempt** | JS/TS/JSX, Go, Python, Rust, CSS, Markdown, JSON, HTML; git first | function level, before every edit | across files + your checks | checked, all or nothing | batches everyone waiting, on your machine |
+| [Weave](https://github.com/Ataraxy-Labs/weave) | 38 languages; replaces git's merge | advisory claims (experimental, off by default) | per-file gate (lost changes, duplicates, syntax), `weave check` for names left dangling in other files, + your verify command | – | one at a time, retries, publishes to a remote (a queue is experimental) |
+| [Mergiraf](https://mergiraf.org) | 30 languages + 11 file formats | – | – | – | – |
+| Merge queues (GitHub, Mergify, Graphite) | – | – | by running CI | – | server-side, per pull request |
 | Worktree managers (Conductor, Vibe Kanban) | – | – | – | – | – (each agent gets a copy; merging is plain git) |
 
 If you only need better merging across many languages, Mergiraf and Weave cover far more of them. kempt is for the whole loop when many agents share one repo in JavaScript, TypeScript, Go, Python or Rust.
