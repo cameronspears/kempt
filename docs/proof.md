@@ -17,7 +17,7 @@ Kempt v0.3.0 let two Python changes hide earlier work and stopped a safe JSON me
 
 We repeated each case seven times on one Mac and alternated which binary went first. We checked the resulting file for a merge and checked that main stayed put for a refusal. The chart counts each distinct case once. These examples target known problems and can't predict a success rate for a new project.
 
-For the two safe Python cases, median time from starting the land command to its exit went from <!--n:cases.oldMs-->155<!--/n--> ms to <!--n:cases.newMs-->165.5<!--/n--> ms. The [raw results](../bench/results/release-cases.json) include all attempts. To repeat the run with [release binaries](https://github.com/cameronspears/kempt/releases), run this from the project root.
+For the two safe Python cases, median time from starting the land command to its exit went from <!--n:cases.oldMs-->180.5<!--/n--> ms to <!--n:cases.newMs-->193.5<!--/n--> ms. The [raw results](../bench/results/release-cases.json) include all attempts. To repeat the run with [release binaries](https://github.com/cameronspears/kempt/releases), run this from the project root.
 
 ```sh
 python3 bench/release_cases.py /path/to/v0.3.0 /path/to/v0.4.0

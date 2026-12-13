@@ -62,7 +62,7 @@ Kempt now catches that collision before landing. It also notices two imports tha
 </picture>
 <!--/b-->
 
-We picked these cases to test known problems. They don't tell you how often conflicts happen in your repo. On the two routine cases both versions merged correctly, median landing time rose from <!--n:cases.oldMs-->155<!--/n--> ms to <!--n:cases.newMs-->165.5<!--/n--> ms. [See the inputs and rerun the comparison](docs/proof.md#six-release-cases).
+We picked these cases to test known problems. They don't tell you how often conflicts happen in your repo. On the two routine cases both versions merged correctly, median landing time rose from <!--n:cases.oldMs-->180.5<!--/n--> ms to <!--n:cases.newMs-->193.5<!--/n--> ms. [See the inputs and rerun the comparison](docs/proof.md#six-release-cases).
 
 ## Does it save work?
 
