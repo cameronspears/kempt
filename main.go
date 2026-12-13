@@ -2867,11 +2867,24 @@ func queueLanding(r *repoInfo, h head, m string, anyway, canWait bool) *Obj {
 	}
 	gather(r, h, m)
 	traceMark("gathered")
-	// A preserved merge may go first in its own batch. As soon as
-	// my result is ready, let the remaining callers take the lock.
-	for waitingFor(qread(h.branch), m) {
+	// A caller that joined during checks may be paused and unable to
+	// take the lock. Finish queued work before settling our own folder.
+	// Limit extra batches so a busy queue can't hold us indefinitely.
+	until := time.Now().Add(time.Minute)
+	for {
+		mine := waitingFor(qread(h.branch), m)
+		if !mine && time.Now().After(until) {
+			break
+		}
 		batch := waitingExcept(nil, m)
-		if len(batch) == 0 || !leadBatch(batch, m, h.branch, nil) {
+		if len(batch) == 0 {
+			break
+		}
+		if mine {
+			if !leadBatch(batch, m, h.branch, nil) {
+				break
+			}
+		} else if !leadLater(batch, m, h.branch) {
 			break
 		}
 		// Never overwrite the only record of a completed move.
@@ -2881,6 +2894,20 @@ func queueLanding(r *repoInfo, h head, m string, anyway, canWait bool) *Obj {
 	}
 	unlock()
 	return qread(h.branch)
+}
+
+// A later batch's error must not replace the verdict already on disk.
+func leadLater(batch []*Obj, m, branch string) (ok bool) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, quiet := x.(exitCode); !quiet {
+				fmt.Fprintln(os.Stderr, x)
+			}
+			fmt.Fprintln(os.Stderr, "Kempt stopped processing a later batch. Your result is unchanged. The other agents can retry.")
+			ok = false
+		}
+	}()
+	return leadBatch(batch, m, branch, nil)
 }
 
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
