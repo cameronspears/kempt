@@ -10,6 +10,7 @@ package main
 import (
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -189,6 +190,7 @@ var rustLang = &lang{
 // ---------- reading a file: brackets, strings and comments ----------
 
 type scanOpts struct {
+	literal   func(a, b int)
 	line      string // line comment
 	block     bool   // /* */ comments
 	nested    bool   // block comments nest (Rust)
@@ -223,6 +225,9 @@ func scanLang(text string, o *scanOpts, onIdent func(a, b int), onBracket func(i
 				continue
 			}
 			if c == q[0] && strings.HasPrefix(text[j:], q) {
+				if o.literal != nil && len(q) == 1 {
+					o.literal(i, j+1)
+				}
 				return j + len(q) - 1
 			}
 		}
@@ -541,4 +546,149 @@ func rewriteBoth(base, ours, theirs string) bool {
 		}
 	}
 	return false
+}
+
+// Python binds imports by local name. Two different modules may export
+// the same name, and an alias can hide the collision.
+func pythonBindings(text string) map[string]string {
+	out := map[string]string{}
+	lines := splitLines(text)
+	depths := pyLang.depths(text)
+	top := keyBy(pyLang.top)
+	for i, line := range lines {
+		if depths[i].inside || depths[i].depth != 0 || indentOf(line) != 0 {
+			continue
+		}
+		key, ok := top(line)
+		if !ok {
+			continue
+		}
+		kind, name, _ := strings.Cut(key, ":")
+		if kind != "import" {
+			out[name] = kind
+			continue
+		}
+		var parts []string
+		for j := i; j < len(lines); j++ {
+			part, _, _ := strings.Cut(lines[j], "#")
+			parts = append(parts, strings.TrimRight(part, " \t\r\n\\"))
+			if j+1 >= len(depths) || (!depths[j+1].inside && depths[j+1].depth == 0) {
+				break
+			}
+		}
+		from := ""
+		list := strings.Join(parts, " ")
+		if strings.HasPrefix(line, "from") {
+			from = name
+			list = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(list[4:]), name))
+		}
+		list = strings.TrimPrefix(list, "import")
+		for _, item := range strings.Split(strings.Trim(list, " ()\t"), ",") {
+			fields := strings.Fields(item)
+			if len(fields) == 0 {
+				continue
+			}
+			symbol := fields[0]
+			local := symbol
+			if len(fields) == 3 && fields[1] == "as" {
+				local = fields[2]
+			} else if from == "" {
+				// import a.b and import a.c both bind the same package a.
+				local, _, _ = strings.Cut(symbol, ".")
+				symbol = local
+			}
+			out[local] = "import:" + from + ":" + symbol
+		}
+	}
+	return out
+}
+
+func pythonImportClash(base, ours, theirs string) string {
+	if !strings.Contains(ours, "import") && !strings.Contains(theirs, "import") {
+		return ""
+	}
+	return conflictingBinding(pythonBindings(base), pythonBindings(ours), pythonBindings(theirs))
+}
+
+func conflictingBinding(prior, a, b map[string]string) string {
+	for name, x := range a {
+		y, ok := b[name]
+		if ok && x != y && prior[name] != x && prior[name] != y && (strings.HasPrefix(x, "import:") || strings.HasPrefix(y, "import:")) {
+			return name
+		}
+	}
+	return ""
+}
+
+// Python's \xNN denotes a Unicode code point, even above ASCII.
+func pythonStringKey(s string) (string, bool) {
+	if !strings.Contains(s, "\\") {
+		return s, true
+	}
+	var key strings.Builder
+	for len(s) > 0 {
+		if strings.HasPrefix(s, "\\\n") {
+			s = s[2:]
+			continue
+		}
+		var quote byte
+		if len(s) > 1 && s[0] == '\\' && (s[1] == '\'' || s[1] == '"') {
+			quote = s[1]
+		}
+		r, _, rest, err := strconv.UnquoteChar(s, quote)
+		if err != nil {
+			return "", false
+		}
+		key.WriteRune(r)
+		s = rest
+	}
+	return key.String(), true
+}
+
+// A clean line merge can still hide a dictionary entry. Count repeated
+// literal keys within each pair of braces, including nested dictionaries.
+func repeatedPythonKeys(text string) map[string]int {
+	var scopes []map[string]bool
+	repeats := map[string]int{}
+	scan := pyLang.scan
+	scan.literal = func(a, b int) {
+		if len(scopes) == 0 || scopes[len(scopes)-1] == nil || !strings.HasPrefix(strings.TrimLeft(text[b:], " \t"), ":") {
+			return
+		}
+		// Only plain string literals, never bytes, f-strings or computed keys.
+		before := text[:a]
+		raw := strings.HasSuffix(before, "r") || strings.HasSuffix(before, "R")
+		if raw || strings.HasSuffix(before, "u") || strings.HasSuffix(before, "U") {
+			before = before[:len(before)-1]
+		}
+		before = strings.TrimRight(before, " \t")
+		if before == "" || !strings.ContainsRune("{,\n", rune(before[len(before)-1])) {
+			return
+		}
+		key := text[a+1 : b-1]
+		if !raw {
+			var ok bool
+			if key, ok = pythonStringKey(key); !ok {
+				return
+			}
+		}
+		seen := scopes[len(scopes)-1]
+		if seen[key] {
+			repeats[key]++
+		}
+		seen[key] = true
+	}
+	scanLang(text, &scan, nil, func(i int) {
+		switch text[i] {
+		case '{':
+			scopes = append(scopes, map[string]bool{})
+		case '(', '[':
+			scopes = append(scopes, nil)
+		default:
+			if len(scopes) > 0 {
+				scopes = scopes[:len(scopes)-1]
+			}
+		}
+	})
+	return repeats
 }

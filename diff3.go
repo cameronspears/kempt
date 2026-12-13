@@ -3,7 +3,6 @@ package main
 // In-process three-way line merge (what `git merge-file` does).
 
 import (
-	"sort"
 	"strings"
 )
 
@@ -11,6 +10,42 @@ type hunk struct{ a0, a1, b0, b1, side int }
 
 // maxDiffD: the most differences diff traces line by line (its memory grows with the square).
 const maxDiffD = 3000
+
+// Ignore lines present on only one side. If the remaining sequences
+// match exactly, every shortest edit script pairs every shared occurrence,
+// even repeated braces or blank lines. Otherwise leave the choice to Myers.
+func orderedDiff(a, b []int, offset int) ([]hunk, bool) {
+	// Line IDs are dense across the three files, sometimes sparse in
+	// this trimmed span. Bound scratch space even for sparse inputs.
+	seen := make([]byte, 2*(len(a)+len(b)))
+	for side, ids := range [][]int{a, b} {
+		for _, id := range ids {
+			if uint(id) >= uint(len(seen)) {
+				return nil, false
+			}
+			seen[id] |= 1 << side
+		}
+	}
+	var out []hunk
+	for i, j := 0, 0; ; i, j = i+1, j+1 {
+		x, y := i, j
+		for i < len(a) && seen[a[i]] != 3 {
+			i++
+		}
+		for j < len(b) && seen[b[j]] != 3 {
+			j++
+		}
+		if i != x || j != y {
+			out = append(out, hunk{x + offset, i + offset, y + offset, j + offset, 0})
+		}
+		if i == len(a) || j == len(b) {
+			return out, i == len(a) && j == len(b)
+		}
+		if a[i] != b[j] {
+			return nil, false
+		}
+	}
+}
 
 // diff: Myers diff on arrays of numbers. Change hunks [aStart, aEnd, bStart, bEnd).
 func diff(a, b []int) []hunk {
@@ -40,6 +75,12 @@ func diff(a, b []int) []hunk {
 	var trace [][]int32
 	found := false
 	for d := 0; d <= max && !found; d++ {
+		// Give small edits the cheap path before indexing the whole span.
+		if d == 64 {
+			if hs, ok := orderedDiff(A, B, s); ok {
+				return hs
+			}
+		}
 		if d > maxDiffD {
 			return []hunk{{s, ea, s, eb, 0}}
 		}
@@ -269,44 +310,32 @@ func commonSuffix(a, b string) string {
 	return a[len(a)-i:]
 }
 
-func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn, whole ...func([]string) bool) mergeText {
-	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
-	d := &ider{map[string]int{}}
-	o, b, t := d.ids(O), d.ids(B), d.ids(T)
-	var hunks []hunk
-	for _, h := range slideAdds(diff(b, o), O, whole) {
-		h.side = 0
-		hunks = append(hunks, h)
-	}
-	for _, h := range slideAdds(diff(b, t), T, whole) {
+// Both diffs are sorted. Keep ours first on ties.
+func interleaveHunks(left, right []hunk) []hunk {
+	hunks := make([]hunk, 0, len(left)+len(right))
+	for _, h := range right {
+		for len(left) > 0 && (left[0].a0 < h.a0 || left[0].a0 == h.a0 && left[0].a1 <= h.a1) {
+			hunks = append(hunks, left[0])
+			left = left[1:]
+		}
 		h.side = 1
 		hunks = append(hunks, h)
 	}
-	sort.SliceStable(hunks, func(i, j int) bool {
-		if hunks[i].a0 != hunks[j].a0 {
-			return hunks[i].a0 < hunks[j].a0
-		}
-		return hunks[i].a1 < hunks[j].a1
-	})
-	var out []string
+	hunks = append(hunks, left...)
+	return hunks
+}
+
+func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn, whole ...func([]string) bool) mergeText {
+	O, B, T := diffLines(ours), diffLines(base), diffLines(theirs)
+	d := &ider{make(map[string]int, len(B))}
+	o, b, t := d.ids(O), d.ids(B), d.ids(T)
+	left := slideAdds(diff(b, o), O, whole)
+	right := slideAdds(diff(b, t), T, whole)
+	hunks := interleaveHunks(left, right)
+	out := make([]string, 0, len(B))
 	conflict := false
 	atB := 0
 	lines := [2][]string{O, T}
-	var hs [2][]hunk
-	for _, h := range hunks {
-		hs[h.side] = append(hs[h.side], h)
-	}
-	mp := func(w, pos int) int {
-		delta := 0
-		for _, h := range hs[w] {
-			if h.a1 <= pos {
-				delta = h.b1 - h.a1
-			} else {
-				break
-			}
-		}
-		return pos + delta
-	}
 	for i := 0; i < len(hunks); {
 		lo, hi, j, who := hunks[i].a0, hunks[i].a1, i+1, 1<<hunks[i].side
 		for j < len(hunks) && hunks[j].a0 <= hi {
@@ -318,19 +347,16 @@ func diff3Full(ours, base, theirs string, labels [2]string, resolve resolveFn, w
 		}
 		out = append(out, B[atB:max(atB, lo)]...)
 		region := func(w int) []string {
-			var own []hunk
-			for _, h := range hunks[i:j] {
-				if h.side == w {
-					own = append(own, h)
-				}
+			// Called only for a side represented in this region.
+			first, last := i, j-1
+			for hunks[first].side != w {
+				first++
 			}
-			var start, end int
-			if len(own) > 0 {
-				start = own[0].b0 - (own[0].a0 - lo)
-				end = own[len(own)-1].b1 + (hi - own[len(own)-1].a1)
-			} else {
-				start, end = mp(w, lo), mp(w, hi)
+			for hunks[last].side != w {
+				last--
 			}
+			start := hunks[first].b0 - (hunks[first].a0 - lo)
+			end := hunks[last].b1 + (hi - hunks[last].a1)
 			return lines[w][start:end]
 		}
 		if who != 3 {
@@ -412,33 +438,17 @@ var defaultLabels = [2]string{"ours", "theirs"}
 func combineSeparate(ro, rb, rt []string) []string {
 	d := &ider{map[string]int{}}
 	b := d.ids(rb)
-	type sh struct {
-		h    hunk
-		side []string
-	}
-	var ho, ht []sh
-	for _, h := range diff(b, d.ids(ro)) {
-		ho = append(ho, sh{h, ro})
-	}
-	for _, h := range diff(b, d.ids(rt)) {
-		ht = append(ht, sh{h, rt})
-	}
-	for _, x := range ho {
-		for _, y := range ht {
-			a0, a1, b0, b1 := x.h.a0, x.h.a1, y.h.a0, y.h.a1
-			if (a0 < b1 && b0 < a1) || (a0 == b0 && (a0 == a1 || b0 == b1)) {
-				return nil
-			}
-		}
-	}
-	all := append(append([]sh{}, ho...), ht...)
-	sort.SliceStable(all, func(i, j int) bool { return all[i].h.a0 < all[j].h.a0 })
+	all := interleaveHunks(diff(b, d.ids(ro)), diff(b, d.ids(rt)))
+	lines := [2][]string{ro, rt}
 	out := []string{}
 	pos := 0
-	for _, x := range all {
-		out = append(out, rb[pos:max(pos, x.h.a0)]...)
-		out = append(out, x.side[x.h.b0:x.h.b1]...)
-		pos = x.h.a1
+	for i, h := range all {
+		if h.a0 < pos || i > 0 && h.a0 == all[i-1].a0 {
+			return nil
+		}
+		out = append(out, rb[pos:h.a0]...)
+		out = append(out, lines[h.side][h.b0:h.b1]...)
+		pos = h.a1
 	}
 	if pos < len(rb) {
 		out = append(out, rb[pos:]...)

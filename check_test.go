@@ -107,6 +107,20 @@ func TestChecksRunAtTop(t *testing.T) {
 	if o, ok := runCmdEnv("test -f package.json", nil); !ok {
 		t.Errorf("a check run from a subfolder didn't run at the top: %s", o)
 	}
+	write("package.json", `{"scripts":{"type-check":"true","test":"vitest run"}}`)
+	git("commit", "-qam", "type check and unit tests")
+	head := func() string { return git("rev-parse", "HEAD") }
+	ck := newChecker("", head)
+	base := git("rev-parse", "HEAD^")
+	ck.runUpTo(base, 0)
+	if len(ck.steps) != 2 || !strings.Contains(ck.steps[1].cmd, "--changed="+base) {
+		t.Fatalf("missing tests against main: %v", ck.steps)
+	}
+	explicit := newChecker("npm run type-check", head)
+	explicit.runUpTo(base, 0)
+	if len(explicit.steps) != 1 {
+		t.Fatal("added tests to an explicit check")
+	}
 }
 
 // TestNoNewErrorsIsNotAPass: a step that fails, but only with errors main has too, lets the
@@ -127,6 +141,29 @@ func TestNoNewErrorsIsNotAPass(t *testing.T) {
 	if c := newChecker("sh check.sh", head).runUpTo(m1, -1); !c.ok {
 		t.Fatalf("a change adding no new errors was refused: %s", c.output)
 	}
+	strict := newChecker("sh check.sh", head)
+	strict.requirePass = true
+	if strict.runUpTo(m1, -1).ok {
+		t.Fatal("a baseline failure cannot verify a comparison merge")
+	}
+	// The existing diagnostic and a passing log tail once hid a new failure.
+	prior := "a.ts(1,1): error TS2304: Cannot find name 'x'.\n"
+	added := "view.tsx(163,13): error TS2741: Property 'jobs' is missing."
+	write("errs", added+"\n"+prior+strings.Repeat("ok\n", 1200))
+	git("commit", "-qam", "new error before a long log")
+	report := newChecker("sh check.sh", head).runUpTo(m1, -1)
+	if report.ok || !strings.Contains(report.output, added) || !reflect.DeepEqual(report.steps[0].(*Obj).vals["diagnostics"], []string{added}) {
+		t.Fatal("the worker lost the new compiler error and its location")
+	}
+	write("errs", prior+`{"Action":"fail","Package":"example.com/suite","Test":"TestBounds"}`+"\n"+strings.Repeat("ok\n", 1200))
+	git("commit", "-qam", "new test failure")
+	mixed := newChecker("sh check.sh", head).runUpTo(m1, -1)
+	if mixed.ok || !reflect.DeepEqual(mixed.failedTests, []string{"example.com/suite/TestBounds"}) || !strings.Contains(mixed.output, "TestBounds") {
+		t.Fatal("a repeated TypeScript error hid a new test failure")
+	}
+	if _, ok := newErrors(prior, prior+"FAIL\texample.com/suite [build failed]\n"); ok {
+		t.Fatal("a repeated TypeScript error hid a failed build")
+	}
 	write("errs", "")
 	git("commit", "-qam", "main fixes the error")
 	m2 := git("rev-parse", "HEAD")
@@ -134,6 +171,10 @@ func TestNoNewErrorsIsNotAPass(t *testing.T) {
 	c := newChecker("sh check.sh", head).runUpTo(m2, -1)
 	if c.ok {
 		t.Fatalf("the step was skipped as passed on code that fails it: %v", c.steps)
+	}
+	failed := c.steps[c.failed].(*Obj)
+	if str(failed, "tree") != git("rev-parse", bad+"^{tree}") || str(failed, "against") != m2 {
+		t.Fatal("the failed check needs the tested tree and its main commit")
 	}
 }
 
@@ -260,5 +301,97 @@ func TestCachedBuildStepStillRuns(t *testing.T) {
 	git("checkout", "-q", T)
 	if r := ck.runUpTo(T, -1); r.ok {
 		t.Errorf("broken tree T passed the second time: %v", r.steps)
+	}
+}
+
+func TestIndependentExports(t *testing.T) {
+	const fee = "export const fee = 12;\n"
+	const weight = "export const weight = (grams) => Math.ceil(grams / 1000);\n"
+	if got := independentExports(fee + weight); len(got) != 2 || got["weight"] != "(grams) => Math.ceil(grams / 1000)" {
+		t.Fatalf("lost independent calculation: %v", got)
+	}
+	for _, extra := range []string{
+		"export const cost = (x) => x + fee;",
+		"export const cost = (x) => Math.max(x, fee);",
+		"export const cost = (x) => x, other = charge();",
+		"export const Math = 0;",
+		"export const cost = (x) => x /* hidden */ + fee;",
+	} {
+		if independentExports(fee+weight+extra) != nil {
+			t.Errorf("unsafe to split %s", extra)
+		}
+	}
+}
+
+func TestCombinedGoCalls(t *testing.T) {
+	_, git, write := testRepo(t)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	for output, want := range map[string]string{
+		"./use.go:2:8: too many arguments in call to send":                        "send",
+		"./use.go:2:8: assignment mismatch: 2 variables but send returns 1 value": "send",
+		"./use.go:2:8: too few values in struct literal of type Message":          "Message",
+		"./use.go:2:8: \"regexp\" imported and not used":                          "/use.go",
+		"comparison failed: too many arguments in call to send":                   "",
+	} {
+		if got := goDependency(output); got != want {
+			t.Errorf("dependency in %q: got %q, want %q", output, got, want)
+		}
+	}
+	write("go.mod", "module example.com/calls\n\ngo 1.22\n")
+	write("api.go", "package calls\nfunc send(x int) {}\n")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	base := git("rev-parse", "HEAD")
+	write("api.go", "package calls\nfunc send(x, y int) {}\n")
+	git("commit", "-qam", "add parameter")
+	api := git("rev-parse", "HEAD")
+	for _, tc := range []struct {
+		arg, tag string
+		want     bool
+	}{
+		{"1", "", false},
+		{"1, 2", "", true},
+		{"1", "//go:build ignore\n\n", false},
+	} {
+		git("checkout", "-q", "--detach", base)
+		write("use.go", tc.tag+"package calls\nfunc use(){send("+tc.arg+")}\n")
+		write("other.go", "//go:build ignore\n\npackage calls\n// send\nvar label = \"send\"\n")
+		git("add", "use.go", "other.go")
+		git("commit", "-qm", "caller")
+		caller := git("rev-parse", "HEAD")
+		var cache definitionCache
+		pairs := [][2]string{{base, caller}, {base, api}, {base, base}, {api, api}}
+		cache.prefetch(append(pairs, pairs...))
+		ps := cache.compare(".", base, caller, api)
+		if len(cache.inputs) != 4 || !reflect.DeepEqual(ps, breaksTogether(".", base, caller, api)) {
+			t.Fatal("batch reads changed the signature warning")
+		}
+		if len(ps) != 1 || !ps[0].compilerCheckable {
+			t.Fatalf("missing signature warning: %+v", ps)
+		}
+		git("cherry-pick", api)
+		head := func() string { return Git("rev-parse", "HEAD") }
+		c := newChecker("go test .", head)
+		result := c.confirmsGoCalls(base, head(), [][]problem{ps})
+		if (result == nil) != (tc.tag != "") {
+			t.Fatalf("wrong compiler coverage for %+v", tc)
+		}
+		if got := result != nil && result.ok; got != tc.want {
+			t.Errorf("caller %+v: got %t", tc, got)
+		}
+	}
+	defs := defined("package calls\nvar pattern = regexp.MustCompile(\"x\")\nvar callback = func(s string) {}\n", true, "api.go")
+	if !defs.has("pattern") || defs.m["pattern"].hasSig || !defs.m["callback"].hasSig {
+		t.Fatalf("initializer or callback misidentified: %+v", defs)
+	}
+	if !goCallChange([2]string{"x, y int", "x int"}) || !goCallChange([2]string{"sp []pieceSpan, text, needle string", "sp []pieceSpan, text string, needles []string"}) {
+		t.Fatal("missing compiler-checkable change")
+	}
+	if !goCallChange([2]string{"", "x int"}) || goCallChange([2]string{"", "xs ...int"}) {
+		t.Fatal("only a required first argument makes the old call fail")
+	}
+	if goCallChange([2]string{"x, y int", "y, x int"}) {
+		t.Fatal("swapped parameters still compile")
 	}
 }

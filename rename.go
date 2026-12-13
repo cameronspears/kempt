@@ -722,7 +722,7 @@ func bracketGroups(t string, jsx bool) []group {
 				stack = stack[:len(stack)-1]
 			}
 		}
-	})
+	}, nil)
 	return gs
 }
 

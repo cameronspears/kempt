@@ -15,7 +15,21 @@ var mergeFixCases = []struct {
 	name, file, base, ours, theirs string
 	want                           []string
 }{
+	{"from .a import apple and from .b import banana", "__init__.py", "base = 1\n", "base = 1\nfrom .a import apple\n", "base = 1\nfrom .b import banana\n", []string{"base = 1\nfrom .a import apple\nfrom .b import banana\n"}},
+	{"from .a import fruit and def fruit(): return 1", "__init__.py", "base = 1\n", "base = 1\nfrom .a import fruit\n", "base = 1\ndef fruit(): return 1\n", []string{handsBack}},
+	{"from .a import (apple, pear) and import b as pear", "__init__.py", "base = 1\n", "base = 1\nfrom .a import (apple, pear)\n", "base = 1\nimport b as pear\n", []string{handsBack}},
+	{"from .a import apple as fruit and from .b import banana as fruit", "__init__.py", "base = 1\n", "base = 1\nfrom .a import apple as fruit\n", "base = 1\nfrom .b import banana as fruit\n", []string{handsBack}},
+	{"from .a import apple and from .b import apple", "__init__.py", "base = 1\n", "base = 1\nfrom .a import apple\n", "base = 1\nfrom .b import apple\n", []string{handsBack}},
 	// 1. both sides adding at one spot
+	{"shared startup order", "a.mjs", "run()\n",
+		"import './reset'\nrun()\n", "import './reset'\nimport './config'\nrun()\n",
+		[]string{"import './reset'\nimport './config'\nrun()\n"}},
+	{"re-exports also run on load", "a.mjs", "run()\n",
+		"export * from './reset'\nrun()\n", "export { config } from './config'\nrun()\n", []string{handsBack}},
+	{"startup order changes behavior", "a.mjs", "run()\n",
+		"import './reset.mjs'\nrun()\n", "import { config } from './config.mjs'\nrun()\n", []string{handsBack}},
+	{"startup order with comments", "a.ts", "run()\n",
+		"import /* startup */\n'./reset'\nrun()\n", "import /* startup */\n'./config'\nrun()\n", []string{handsBack}},
 	{"same function added twice", "a.ts", "function a() {}\n",
 		"function a() {}\nfunction foo() {\n  return 1\n}\n",
 		"function a() {}\nfunction foo() {\n  return 2\n}\n", []string{handsBack}},
@@ -90,12 +104,12 @@ var mergeFixCases = []struct {
 
 	// 5. JSON written back differently
 	{"json number literal", "p.json", "{\n  \"a\": 1.0,\n  \"b\": 2\n}\n", "{\n  \"a\": 1.0,\n  \"b\": 3\n}\n", "{\n  \"a\": 1.0,\n  \"b\": 2,\n  \"c\": 4\n}\n",
-		[]string{"{\n  \"a\": 1.0,\n  \"b\": 3,\n  \"c\": 4\n}\n", handsBack}},
+		[]string{"{\n  \"a\": 1.0,\n  \"b\": 3,\n  \"c\": 4\n}\n"}},
 	{"json big number", "p.json", "{\n  \"a\": 12345678901234567890,\n  \"b\": 2\n}\n", "{\n  \"a\": 12345678901234567890,\n  \"b\": 3\n}\n", "{\n  \"a\": 12345678901234567890,\n  \"b\": 2,\n  \"c\": 4\n}\n",
-		[]string{"{\n  \"a\": 12345678901234567890,\n  \"b\": 3,\n  \"c\": 4\n}\n", handsBack}},
+		[]string{"{\n  \"a\": 12345678901234567890,\n  \"b\": 3,\n  \"c\": 4\n}\n"}},
 	{"json on one line", "p.json", "{\"a\": 1, \"b\": 2}\n", "{\"a\": 3, \"b\": 2}\n", "{\"a\": 1, \"b\": 4}\n", []string{"{\"a\": 3, \"b\": 4}\n", handsBack}},
 	{"json with CRLF", "p.json", "{\r\n  \"a\": 1,\r\n  \"b\": 2\r\n}\r\n", "{\r\n  \"a\": 3,\r\n  \"b\": 2\r\n}\r\n", "{\r\n  \"a\": 1,\r\n  \"b\": 2,\r\n  \"c\": 4\r\n}\r\n",
-		[]string{"{\r\n  \"a\": 3,\r\n  \"b\": 2,\r\n  \"c\": 4\r\n}\r\n", handsBack}},
+		[]string{"{\r\n  \"a\": 3,\r\n  \"b\": 2,\r\n  \"c\": 4\r\n}\r\n"}},
 	{"json duplicate keys", "p.json", "{\n  \"a\": 1,\n  \"a\": 2,\n  \"z\": 1\n}\n", "{\n  \"a\": 1,\n  \"a\": 3,\n  \"z\": 1\n}\n", "{\n  \"a\": 1,\n  \"a\": 2,\n  \"z\": 2\n}\n",
 		[]string{"{\n  \"a\": 1,\n  \"a\": 3,\n  \"z\": 2\n}\n", handsBack}},
 	{"json inline array", "p.json", "{\n  \"a\": [1, 2],\n  \"b\": 2\n}\n", "{\n  \"a\": [1, 2],\n  \"b\": 3\n}\n", "{\n  \"a\": [1, 2],\n  \"b\": 2,\n  \"c\": 4\n}\n",
@@ -107,6 +121,12 @@ var mergeFixCases = []struct {
 	{"json still merges setting by setting", "p.json", "{\n  \"a\": 1,\n  \"b\": 2\n}\n", "{\n  \"a\": 3,\n  \"b\": 2\n}\n", "{\n  \"a\": 1,\n  \"b\": 4\n}\n",
 		[]string{"{\n  \"a\": 3,\n  \"b\": 4\n}\n"}},
 
+	{"json compact", "p.json", `{"a":1,"b":2}`, `{"a":3,"b":2}`, `{"a":1,"b":4}`, []string{`{"a":3,"b":4}`}},
+	{"json competing replacements", "p.json", "{\n  \"x\": false\n}", "{\n  \"x\": {\n    \"a\": true\n  }\n}", "{\n  \"x\": {\n    \"b\": true\n  }\n}", []string{handsBack}},
+	{"json append preserves spelling", "p.json", `{"x":1}`, `{"x":1,"a":[1, 2]}`, `{"x":1,"b":"\u0041"}`, []string{`{"x":1,"a":[1, 2],"b":"\u0041"}`}},
+	{"json escaped duplicate", "p.json", `{}`, `{"a":1}`, `{"\u0061":2}`, []string{handsBack}},
+	{"json nested duplicate", "p.json", `{}`, `{"a":{"x":1,"x":2}}`, `{"b":3}`, []string{handsBack}},
+
 	// 6. a renamed piece paired with the wrong vanished one
 	{"css deletion lost to a rename", "a.css", "a { x: 1; }\nb, c { y: 2; }\nd { z: 3; }\n", "c { y: 2; }\nd { z: 3; }\n", "a { x: 1; }\nd { z: 3; }\n", []string{handsBack}},
 	{"ts deletion lost to a rename", "a.ts", "function a() {\n  1\n}\nfunction b() {\n  2\n}\nfunction d() {\n  3\n}\n",
@@ -115,6 +135,35 @@ var mergeFixCases = []struct {
 }
 
 func TestMergeFixes(t *testing.T) {
+	set := func(names string) string {
+		return "const keys = new Set(('first ' +\n  '" + names + "').split(' '));\n"
+	}
+	for _, other := range []string{"a y b c", "a b x c", "a c", "a b a c"} {
+		if got := extendNameSet("keys.ts", set("a b c"), set("a x b c"), set(other)); got != "" {
+			t.Errorf("ambiguous set additions: %s", got)
+		}
+	}
+	if r, err := merge("keys.ts", set("a b c"), set("a x b c"), set("a b y c")+"use(keys)\n"); err != nil || r.conflict || r.text != set("a x b y c")+"use(keys)\n" {
+		t.Fatalf("independent set additions: %+v, %v", r, err)
+	}
+	source := func(body string) string { return "package p\nfunc valid(i, n int) bool { return " + body + " }\n" }
+	b, o, h := source("i > 0 && i <= n"), source("i >= 0 && i <= n"), source("i > 0 && i < n")
+	for _, pair := range [][2]string{{o, h}, {h, o}} {
+		if r, err := checkedMerge("index.go", b, pair[0], pair[1], false, true); err != nil || r.conflict || r.text != source("i >= 0 && i < n") {
+			t.Fatalf("independent bounds: %+v, %v", r, err)
+		}
+	}
+	if r, err := checkedMerge("index.go", b, o, h, false, false); err != nil || !r.conflict {
+		t.Fatal("combined comparisons without opting in")
+	}
+	for _, other := range []string{"i == 0 && i <= n", "i > 0 || i < n", "i > 0 && i < n-1", "i > 0 && i < n /* changed */"} {
+		if _, ok := combineGoComparisons(b, o, source(other)); ok {
+			t.Errorf("accepted a competing or unrelated change: %s", other)
+		}
+	}
+	if _, ok := combineGoComparisons(source("(i > 0) == true"), source("(i >= 0) == true"), source("(i > 0) != true")); ok {
+		t.Fatal("combined nested comparisons")
+	}
 	for _, c := range mergeFixCases {
 		r, err := merge(c.file, c.base, c.ours, c.theirs)
 		if err != nil {

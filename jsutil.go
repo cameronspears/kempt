@@ -277,10 +277,12 @@ func (p *jp) all() (J, bool) {
 }
 
 type jp struct {
-	s    string
-	i    int
-	keep bool // see parseJSONKeep
-	lone bool // the last string read had half a surrogate pair
+	repeats map[string]int
+	s       string
+	i       int
+	keep    bool // see parseJSONKeep
+	unique  bool // reject duplicate or ambiguous object keys during merges
+	lone    bool // the last string read had half a surrogate pair
 }
 
 func (p *jp) ws() {
@@ -304,6 +306,15 @@ func (p *jp) value() (J, bool) {
 		for {
 			p.ws()
 			k, ok := p.str()
+			if p.unique || p.repeats != nil {
+				_, exists := o.Get(k)
+				if p.unique && (exists || p.lone) {
+					return nil, false
+				}
+				if exists {
+					p.repeats[k]++
+				}
+			}
 			if !ok {
 				return nil, false
 			}
@@ -317,7 +328,12 @@ func (p *jp) value() (J, bool) {
 			if !ok {
 				return nil, false
 			}
-			o.Set(k, v)
+			if p.repeats != nil {
+				// The landing check only needs keys in this object.
+				o.vals[k] = nil
+			} else {
+				o.Set(k, v)
+			}
 			p.ws()
 			if p.i < len(p.s) && p.s[p.i] == ',' {
 				p.i++
@@ -343,7 +359,9 @@ func (p *jp) value() (J, bool) {
 			if !ok {
 				return nil, false
 			}
-			a = append(a, v)
+			if p.repeats == nil {
+				a = append(a, v)
+			}
 			p.ws()
 			if p.i < len(p.s) && p.s[p.i] == ',' {
 				p.i++
@@ -390,7 +408,16 @@ func (p *jp) str() (string, bool) {
 	}
 	p.i++
 	p.lone = false
+	start := p.i
+	for p.i < len(p.s) && p.s[p.i] >= 0x20 && p.s[p.i] != '\\' {
+		if p.s[p.i] == '"' {
+			p.i++
+			return p.s[start : p.i-1], true
+		}
+		p.i++
+	}
 	var b strings.Builder
+	b.WriteString(p.s[start:p.i])
 	for p.i < len(p.s) {
 		c := p.s[p.i]
 		switch {

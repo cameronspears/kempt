@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,7 +76,7 @@ func TestChainPickMatchesCherryPick(t *testing.T) {
 	g := &repoInfo{top: dir, gitDir: filepath.Join(dir, ".git"), common: filepath.Join(dir, ".git")}
 	driver := "merge.kempt.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
 	commits := []string{plain, signed, formfeed, edit, clash}
-	revs, ok := chainPick(g, start, commits, driver)
+	revs, ok := chainPick(g, start, commits, driver, &pickCache{})
 	if !ok && !gitAtLeast(t, 2, 42) {
 		t.Skip("git before 2.42 has no --attr-source: chainPick hands the batch to cherry-pick")
 	}
@@ -89,6 +90,152 @@ func TestChainPickMatchesCherryPick(t *testing.T) {
 			t.Fatalf("commit %d: chainPick wrote\n%s\ncherry-pick wrote\n%s", i, git("cat-file", "-p", revs[i]), git("cat-file", "-p", want))
 		}
 	}
+	if !gitAtLeast(t, 2, 42) {
+		return
+	}
+	// The streamed path must preserve each intermediate commit, including
+	// authors and blank lines. Only the last edit conflicts.
+	independent := commits[:4]
+	bases := []string{base, base, base, base}
+	if pickStrategy(base, bases, independent) != streamPicks || pickStrategy(base, append(bases, base), commits) != sharedPicks {
+		t.Fatal("wrong group for streaming")
+	}
+	attrs := commit(".gitattributes", "* merge=custom\n", "attributes")
+	if pickStrategy(base, bases, []string{plain, signed, formfeed, attrs}) != ordinaryPicks {
+		t.Fatal("streamed an attribute change")
+	}
+	git("checkout", "-q", "--detach", base)
+	streamed, ok := chainPick(g, base, commits, driver, &pickCache{})
+	if !ok || len(streamed) != len(independent) {
+		t.Fatal("incomplete streamed picks")
+	}
+	for i, c := range independent {
+		git("-c", driver, "cherry-pick", c)
+		if streamed[i] != git("rev-parse", "HEAD") {
+			t.Fatalf("streamed commit %d differs from cherry-pick", i)
+		}
+	}
+	git("checkout", "-q", "--detach", start)
+	// Two directories start with identical content. Later picks must
+	// read each directory's own intermediate version.
+	if err := os.MkdirAll("pkg/sub", 0755); err != nil {
+		t.Fatal(err)
+	}
+	write(".gitattributes", "*.py merge=kempt\n")
+	text := "a = 0\nb = 0\nc = 0\nd = 0\ne = 0\n"
+	for _, tc := range []struct {
+		ours, theirs string
+		same         bool
+	}{
+		{"a\nx\nb\n", "a\ny\nb\n", true},
+		{"a\nx\nb\n", "a\nb\ny\n", false},
+		{"a\nx\na\nb\n", "a\ny\nb\n", false},
+		{"a\nx\nb\nz\n", "a\ny\nb\n", true},
+		{"a\nx\nb\nz\n", "a\nx\nb\n", false},
+		{"a\nx\nb\nb\n", "a\ny\nb\n", false},
+		{"a\nx\nz\n", "a\ny\nb\n", false},
+		{"a\nb\nx\n", "a\nb\ny\n", true},
+	} {
+		const original = "a\nb\n"
+		got := sameInsertionPoint(original, tc.ours, tc.theirs)
+		if got != tc.same {
+			t.Fatalf("unexpected insertion match for %q and %q", tc.ours, tc.theirs)
+		}
+		if got {
+			if r, err := lineMerge(tc.ours, original, tc.theirs); err != nil || !r.conflict {
+				t.Fatal("predicted a conflict Git did not report")
+			}
+		}
+	}
+	write("root.py", text)
+	write("pkg/sub/lib.py", text)
+	git("add", ".")
+	git("commit", "-qm", "package")
+	base = git("rev-parse", "HEAD")
+	commits = nil
+	for _, name := range []string{"root.py", "pkg/sub/lib.py"} {
+		for _, letter := range []string{"a", "c", "e"} {
+			commits = append(commits, commit(name, strings.Replace(text, letter+" = 0", letter+" = 1", 1), letter))
+		}
+	}
+	commits = append(commits, commit("root.py", strings.Replace(text, "a = 0", "a = 2", 1), "clash"))
+	git("checkout", "-q", "--detach", base)
+	git("config", "merge.kempt.driver", driverCmd(self()))
+	parents := make([]string, len(commits))
+	for i := range parents {
+		parents[i] = base
+	}
+	writeObject := func(kind, body string) string {
+		write("raw", body)
+		return git("hash-object", "-w", "--no-filters", "-t", kind, "raw")
+	}
+	var cache pickCache
+	trees := sharedTrees(g, base, parents, commits, writeObject, &cache)
+	if len(trees) != 6 {
+		t.Fatalf("got %d trees before the conflict", len(trees))
+	}
+	replay := sharedTrees(g, base, parents, commits, func(kind, body string) string {
+		if kind == "blob" {
+			t.Fatal("rewrote an identical file on retry")
+		}
+		return writeObject(kind, body)
+	}, &cache)
+	if !slices.Equal(trees, replay) {
+		t.Fatal("retry changed the merged files or missed the conflict")
+	}
+	for i, c := range commits[:6] {
+		git("-c", driver, "cherry-pick", c)
+		if trees[i] != git("rev-parse", "HEAD^{tree}") {
+			t.Fatalf("different files at pick %d", i)
+		}
+	}
+	git("checkout", "-q", "--detach", base)
+	write("extra.py", "added = True\n")
+	write("pkg/sub/extra.py", "nested = True\n")
+	write("z.py", "last = True\n")
+	git("add", "extra.py", "pkg/sub/extra.py", "z.py")
+	git("commit", "-qm", "unrelated files")
+	extra := git("rev-parse", "HEAD")
+	trees = sharedTrees(g, extra, parents, commits, writeObject, &cache)
+	if len(trees) != 6 {
+		t.Fatalf("extra files interrupted the batch after %d picks", len(trees))
+	}
+	for i, c := range commits[:6] {
+		git("-c", driver, "cherry-pick", c)
+		if trees[i] != git("rev-parse", "HEAD^{tree}") {
+			t.Fatalf("extra files changed at pick %d", i)
+		}
+	}
+	// New files can sort before, between or after existing entries.
+	// Include an addition without a sibling edit in a nested directory.
+	mixed := slices.Clone(commits[:6])
+	for i, file := range []string{"pkg/sub/y.py", "pkg/sub/x.py", "a.py", "r.py", "pkg.py", "zz.py"} {
+		git("checkout", "-q", "--detach", mixed[i])
+		write(file, "new = True\n")
+		git("add", file)
+		git("commit", "-q", "--amend", "--no-edit")
+		mixed[i] = git("rev-parse", "HEAD")
+	}
+	git("checkout", "-q", "--detach", extra)
+	trees = sharedTrees(g, extra, parents[:6], mixed, writeObject, &cache)
+	if len(trees) != len(mixed) {
+		t.Fatalf("added files interrupted the batch after %d picks", len(trees))
+	}
+	for i, c := range mixed {
+		git("-c", driver, "cherry-pick", c)
+		if trees[i] != git("rev-parse", "HEAD^{tree}") {
+			t.Fatalf("added files differ at pick %d", i)
+		}
+	}
+	mixed[1] = mixed[0]
+	if sharedTrees(g, extra, parents[:6], mixed, writeObject, &cache) != nil {
+		t.Fatal("expected Git to handle two additions at one path")
+	}
+	write(".git/info/attributes", "pkg/sub/lib.py merge=custom\n")
+	if got := sharedTrees(g, base, parents, commits, writeObject, &cache); got != nil {
+		t.Fatal("bypassed a custom driver")
+	}
+
 }
 
 // gitAtLeast: the git on this machine is major.minor or newer.

@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -142,16 +144,26 @@ func noSharedHistory(common, onto string) string {
 // isAncestor: is commit a already in b's history? Never changes for the same two commits, so
 // git is asked once and the answer remembered. (A failed ask, such as a missing commit, isn't.)
 func isAncestor(common, a, b string) bool {
+	ok, _ := ancestorResult(common, a, b)
+	return ok
+}
+
+// Recovery must distinguish a missing commit from a failed history read.
+func ancestorResult(common, a, b string) (bool, error) {
+	if a == b && a != "" {
+		return true, nil
+	}
 	memo, k := openMemo(common), "anc|"+a+"|"+b
 	if v, ok := memo.get(k); ok {
-		return string(v) == "true"
+		return string(v) == "true", nil
 	}
-	_, code, _, _ := runGit("", []string{"merge-base", "--is-ancestor", a, b}, nil)
-	if code == 0 || code == 1 {
-		memo.set(k, code == 0)
-		memo.save()
+	_, code, detail, err := runGit("", []string{"merge-base", "--is-ancestor", a, b}, nil)
+	if code != 0 && code != 1 {
+		return false, fmt.Errorf("cannot check whether %s reached %s: %w (%s)", a, b, err, strings.TrimSpace(detail))
 	}
-	return code == 0
+	memo.set(k, code == 0)
+	memo.save()
+	return code == 0, nil
 }
 
 func self() string {
@@ -218,9 +230,11 @@ func live() string { return filepath.Join(home(), ".local", "share", "kempt") }
 // git runs the driver through sh. Git's own line merge goes first, right in the shell: when it
 // works, that is kempt's answer anyway. Otherwise kempt runs: exit 0 = merged, 7 = real conflict
 // (written with markers). Anything else (a crash) falls back to git's own merge.
-func driverCmd(bin string) string {
+func driverCmd(bin string) string { return driverWithOptions(bin, "") }
+
+func driverWithOptions(bin, options string) string {
 	return `g="` + gitBin() + `"; [ -x "$g" ] || g=git; "$g" merge-file -q -p %A %O %B > %A.kempt; c=$?; [ $c -eq 0 ] && mv %A.kempt %A && exit 0; rm -f %A.kempt; ` +
-		`"` + bin + `" merge-driver %O %A %B %P $c; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`
+		`"` + bin + `" merge-driver %O %A %B %P $c` + options + `; s=$?; [ $s -eq 0 ] && exit 0; [ $s -eq 7 ] && exit 1; git merge-file -L ours -L base -L theirs %A %O %B`
 }
 
 const agentNote = "<!-- kempt:start -->\n" + `# Git with several agents (kempt)
@@ -228,7 +242,9 @@ const agentNote = "<!-- kempt:start -->\n" + `# Git with several agents (kempt)
 Several agents may work in this repo at once, each in its own worktree. kempt handles that; keep using plain git for everything else.
 - Before starting work in a worktree, and before landing: ` + "`kempt sync`" + `. If it's stuck, it names the function and what each side was doing: keep both intents.
 - To put finished work on main: ` + "`kempt land`" + ` (` + "`--push`" + ` to push too, ` + "`--squash -m \"...\"`" + ` to land it as one commit). Don't merge or push to main by hand, and don't squash with ` + "`git reset --soft main`" + `. If ` + "`land`" + ` refuses, fix what it names, commit, and land again.
-- ` + "`kempt land`" + ` runs the project's checks once, on everyone's work combined, and says exactly which change failed and why. Quick checks while you work are fine; don't run the slow full checks yourself before landing.
+- If you've been asked to land this work, submit it as soon as quick checks pass. Edit again only to fix a specific problem. Let ` + "`kempt land`" + ` run the full checks on everyone's changes together.
+- Before editing, run ` + "`kempt plan \"task\" file#function`" + ` with your task and targets. If another agent has a part reserved, work on another part first. Use ` + "`kempt plan --extend file#function`" + ` for extra work on the same task. Run ` + "`kempt plan --done`" + ` if you stop before landing.
+- For shared work, add ` + "`--provides name=value`" + ` to publish what your code returns. Add ` + "`--needs name`" + ` to read that agreement before writing a caller. If the provider is missing, do independent work and retry.
 - If a hook says another agent is changing the same function, change something else if you can, keep the edit small, and land soon.
 - To rename a function, method, class, type or constant: ` + "`kempt rename <old> <new>`" + `, not by hand. If it refuses, run the command it suggests.
 - ` + "`kempt status`" + ` shows where you are and who else is touching what.
@@ -357,7 +373,7 @@ func install(args []string) {
 	// 1. git: every repo merges through kempt
 	Git("config", "--global", "merge.kempt.name", "code-aware merge for parallel agents")
 	Git("config", "--global", "merge.kempt.driver", driverCmd(bin))
-	if _, set := TryGit("config", "--global", "rerere.enabled"); !set { // a "false" of the user's own stays
+	if _, set := TryGit("config", "--global", "rerere.enabled"); !set { // Preserve an explicit false.
 		Git("config", "--global", "rerere.enabled", "true")
 	}
 	f := globalAttr()
@@ -479,24 +495,28 @@ func mergeDriver(a []string) {
 		gitStuck = err == nil && c > 0 && c < 128
 	}
 	base, ours, theirs := rd(a[0]), rd(a[1]), rd(a[2])
-	r, err := mergeAfter(a[3], base, ours, theirs, gitStuck)
+	r, err := checkedMerge(a[3], base, ours, theirs, gitStuck, len(a) == 6 && a[5] == "--go-comparisons")
 	must(err)
 	must(os.WriteFile(a[1], []byte(r.text), 0o644))
-	if g := repoOf("."); g != nil && r.how != "line" {
-		keepMerge(g.common, a[3], base, ours, theirs, r)
-	}
-	// diary: every merge git couldn't do alone, so anything odd can be traced later (kempt report)
 	if g := repoOf("."); g != nil {
-		line := stringify(obj("at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "file", a[3], "how", r.how, "conflict", r.conflict, "branch", headOf(g.gitDir, g.common).branch), "")
-		if fh, err := os.OpenFile(filepath.Join(g.common, "kempt-merges.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-			_, _ = fh.WriteString(line + "\n")
-			fh.Close()
-		}
+		recordMerge(g, a[3], base, ours, theirs, r)
 	}
 	if r.conflict {
 		exit(7)
 	}
 	exit(0)
+}
+
+func recordMerge(g *repoInfo, file, base, ours, theirs string, r mergeResult) {
+	if r.how != "line" {
+		keepMerge(g.common, file, base, ours, theirs, r)
+	}
+	// diary: every merge git couldn't do alone, so anything odd can be traced later (kempt report)
+	line := stringify(obj("at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "file", file, "how", r.how, "conflict", r.conflict, "branch", headOf(g.gitDir, g.common).branch), "")
+	if fh, err := os.OpenFile(filepath.Join(g.common, "kempt-merges.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		_, _ = fh.WriteString(line + "\n")
+		fh.Close()
+	}
 }
 
 // ---------- which functions/sections did a change touch? ----------
@@ -838,10 +858,10 @@ type other struct {
 // theirWork: what the other agents' worktrees have changed in `fs` and not landed yet. Answers
 // are remembered by (file, where that worktree left main, its copy's contents), so they survive
 // other agents landing. What's left goes to git all at once: the merge bases side by side, then
-// every old version through one process. `only` (piece names, worked out only if needed) asks
+// every old version through one process. `only` (piece names) asks
 // just "did they touch these?": a copy that still holds main's exact text of each is ruled out
 // with a text search.
-func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]other, int) {
+func theirWork(r *repoInfo, up string, fs []string, only []string) ([]other, int) {
 	upSha := tip(r.common, up)
 	cache := openMemo(r.common)
 	type copy_ struct {
@@ -985,11 +1005,7 @@ func theirWork(r *repoInfo, up string, fs []string, onlyOf func() []string) ([]o
 		}
 	}
 	misses = open
-	var only []string
-	if onlyOf != nil && len(misses) > 0 {
-		only = onlyOf()
-	}
-	if len(only) > 0 {
+	if len(only) > 0 && len(misses) > 0 {
 		ukeys := func(m miss) []string {
 			var ks []string
 			for _, n := range only {
@@ -1269,6 +1285,10 @@ func status() {
 	s := obj("branch", br, "main", up, "ahead", ahead, "behind", behind, "uncommitted", len(lines(rs[2].out)), "inProgress", inProgress, "changed", changed)
 	overlaps := []J{}
 	s.Set("overlaps", overlaps)
+	if plans, err := activePlans(r.common, time.Now().UnixMilli()); err == nil && len(plans) > 0 {
+		data, _ := json.Marshal(plans)
+		s.Set("plans", rawJSON(data))
+	}
 	// Other agents = other worktrees of this repo with work not yet on main.
 	keys := changed.Keys()
 	if len(keys) > 0 {
@@ -1408,6 +1428,7 @@ func sync_(args []string) {
 			"A normal commit is fine: git add -A && git commit -m \"what you changed\". Then run kempt sync again.")
 	}
 	up := upstream(r.common)
+	guardCheckpoints(r.common, tip(r.common, up), headOf(r.gitDir, r.common).sha)
 	if contains(args, "--squash") { // one commit to rebase: conflicts get resolved once, not once per commit
 		fold(up, flagValue(args, "-m"))
 	}
@@ -1613,7 +1634,7 @@ func tryRebase(up, before, base string, p *progress) (res *Obj, ok bool, why str
 	var problems []problem
 	if base != mainTip {
 		p.at("checking your code and main's still fit together")
-		problems = breaksTogether(".", base, before, mainTip)
+		problems = checkPick(".", base, before, mainTip, Git("rev-parse", "HEAD"))
 	}
 	var fixes []*fix
 	var names, rest []J
@@ -1844,32 +1865,17 @@ func hook() {
 			olds = append(olds, *e.OldString)
 		}
 	}
-	var spans []pieceSpan // where each piece of my copy is: split once, only if another agent changed this file
-	spansOf := sync.OnceValue(func() []pieceSpan {
-		if err == nil && splittable().MatchString(rel) {
-			spans = pieceSpans(rel, string(cur))
-		}
-		return spans
-	})
-	if len(olds) > 0 {
-		go func() { // split my copy while theirWork looks at the others' (it is needed whenever they changed this file)
-			defer func() { _ = recover() }() // a panic here would exit 2 and block the edit; the next call re-panics where hook recovers
-			spansOf()
-		}()
-	}
+	var spans []pieceSpan
 	var mine []string
-	hasMine, done := false, false
-	mineOf := func() []string {
-		if !done && len(olds) > 0 {
-			mine, hasMine = piecesAt(spansOf(), string(cur), olds) // Write = whole file
-		}
-		done = true
-		return mine
+	hasMine := false
+	if len(olds) > 0 && err == nil && splittable().MatchString(rel) {
+		spans = pieceSpans(rel, string(cur))
+		mine, hasMine = piecesAt(spans, string(cur), olds)
 	}
-	others, _ := theirWork(r, up, []string{rel}, mineOf)
-	if len(others) > 0 {
-		mineOf()
+	if note := beforeEdit(r, rel, mine); note != "" {
+		inbox = append(inbox, note)
 	}
+	others, _ := theirWork(r, up, []string{rel}, mine)
 	type hit struct {
 		o     other
 		clash []string
@@ -1985,7 +1991,10 @@ func hook() {
 		memo.save()
 	}
 	where := map[string]string{} // piece -> "lines a–b" in my copy
-	for _, x := range spansOf() {
+	if len(olds) == 0 && err == nil && splittable().MatchString(rel) {
+		spans = pieceSpans(rel, string(cur))
+	}
+	for _, x := range spans {
 		if _, seen := where[x.key]; !seen && x.e > x.s {
 			a, b := strings.Count(string(cur[:x.s]), "\n")+1, strings.Count(string(cur[:x.e-1]), "\n")+1
 			where[x.key] = "line " + itoa(a)
@@ -2074,7 +2083,7 @@ func runCmdEnv(check string, env []string) (string, bool) {
 		checkEnded(cmd)
 		gate() // stopped mid-check: the check was killed, which says nothing about the change
 		if err == nil {
-			return "", true
+			return o.String(), true
 		}
 		s := o.String() + e.String()
 		if s == "" {
@@ -2099,8 +2108,8 @@ var (
 	tscErr2 = sync.OnceValue(func() *regexp.Regexp { return jsre(`^(.+?):\d+:\d+ - (error \w+: .*)$`) })
 )
 
-func errorsOf(s string) *omap[int] {
-	m := newOmap[int]()
+func errorsOf(s string) *omap[[]string] {
+	m := newOmap[[]string]()
 	for _, l := range strings.Split(s, "\n") {
 		x := match(tscErr(), l)
 		if x == nil {
@@ -2108,7 +2117,7 @@ func errorsOf(s string) *omap[int] {
 		}
 		if x != nil {
 			k := x[1] + " " + x[2]
-			m.set(k, m.m[k]+1)
+			m.set(k, append(m.m[k], l))
 		}
 	}
 	return m
@@ -2116,14 +2125,21 @@ func errorsOf(s string) *omap[int] {
 
 // newErrors: the errors in `after` that `before` didn't have; ok=false when they can't be compared.
 func newErrors(before, after string) ([]string, bool) {
+	// A combined check can repeat a known TypeScript error and also
+	// report a failing test or build. The TypeScript count cannot clear it.
+	if jsre(`(?m)^[ \t]*(?:FAIL(?:[ \t]|$)|--- FAIL:|not ok [0-9]+ )|"Action"\s*:\s*"(?:fail|build-fail)"`).MatchString(after) {
+		return nil, false
+	}
 	b, a := errorsOf(before), errorsOf(after)
-	if len(a.keys) == 0 || len(b.keys) == 0 {
+	if len(a.keys) == 0 || (before != "" && len(b.keys) == 0) {
 		return nil, false
 	}
 	out := []string{}
 	for _, k := range a.keys {
-		if a.m[k] > b.m[k] {
-			out = append(out, k)
+		if len(a.m[k]) > len(b.m[k]) {
+			// Compare without positions, but keep every possible location
+			// when more copies of the same error appeared.
+			out = append(out, a.m[k]...)
 		}
 	}
 	return out, true
@@ -2300,7 +2316,11 @@ func rename(args []string) {
 					write(p, before[p])
 				}
 			}
-			baseline, _ = steps[0].run()
+			var passed bool
+			baseline, passed = steps[0].run()
+			if passed {
+				baseline = ""
+			}
 			haveBaseline = true
 			for _, p := range order {
 				if now[p] != before[p] {
@@ -2315,16 +2335,7 @@ func rename(args []string) {
 		if !ok {
 			return o
 		}
-		if len(fresh) == 0 {
-			return ""
-		}
-		var keep []string
-		for _, l := range strings.Split(o, "\n") {
-			if x := match(tscErr(), l); x != nil && contains(fresh, x[1]+" "+x[2]) {
-				keep = append(keep, l)
-			}
-		}
-		return strings.Join(keep, "\n")
+		return strings.Join(fresh, "\n")
 	}
 	failed, guided := run(), 0
 	// Let the type checker point at what the text alone couldn't tell: an error naming the new
@@ -2445,54 +2456,44 @@ func paused(pid int) bool {
 // first's fresh lock, and both lead (seen in bench/kill.mjs: git refused the second move of main,
 // so nothing broke, but an agent got a raw git error). The file stays; what it says (who, since
 // when) is only for telling waiting agents whose landing they are behind.
-var lockFd *os.File
-
-// lock: true, or what the holder wrote about itself.
-func lock(file, who string) (bool, *Obj) {
+func lock(file, who string) (*os.File, *Obj) {
 	fh, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0o644)
 	must(err)
 	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		fh.Close()
 		if held := qparse(read(file)); held != nil {
-			return false, held
+			return nil, held
 		}
-		return false, NewObj()
+		return nil, NewObj()
 	}
 	_ = fh.Truncate(0)
 	_, _ = fh.WriteAt([]byte(stringify(obj("pid", os.Getpid(), "who", who, "at", time.Now().UTC().Format("2006-01-02T15:04:05.000Z")), "")), 0)
-	lockFd = fh
-	return true, nil
+	return fh, nil
 }
 
 // landingHere: one `kempt land` per folder at a time, held until kempt exits. A second one here
 // took the first's queue entry for its own (a bare "not landed"), or found the folder off its
 // branch while the first was stacking in it. false, and the other's process id, if one runs.
-var hereFd *os.File
-
-func landingHere(gitDir string) (int, bool) {
+func landingHere(gitDir string) (*os.File, int, bool) {
 	f := filepath.Join(gitDir, "kempt-land-here.lock")
 	fh, err := os.OpenFile(f, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
-		return 0, true // can't tell: go on as before
+		return nil, 0, true // can't tell: go on as before
 	}
 	if syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		fh.Close()
 		s, _ := read(f)
 		pid, _ := strconv.Atoi(strings.TrimSpace(s))
-		return pid, false
+		return nil, pid, false
 	}
 	_ = fh.Truncate(0)
 	_, _ = fh.WriteAt([]byte(itoa(os.Getpid())), 0)
-	hereFd = fh
-	return 0, true
+	return fh, 0, true
 }
 
-func unlockLanding() {
-	if lockFd != nil {
-		_ = lockFd.Truncate(0)
-		lockFd.Close() // closing gives the lock back
-		lockFd = nil
-	}
+func unlockLanding(fh *os.File) {
+	_ = fh.Truncate(0)
+	fh.Close()
 }
 
 // Landing in batches (like a merge queue, but local): every agent that runs `kempt land` joins a
@@ -2579,6 +2580,27 @@ func qall() []*Obj {
 	}
 	return out
 }
+
+func waitingFor(e *Obj, target string) bool {
+	// Queue entries written before targets were recorded use the repo default.
+	return e != nil && str(e, "status") == "waiting" && (str(e, "target") == "" || str(e, "target") == target)
+}
+
+func waitingExcept(batch []*Obj, target string) []*Obj {
+	seen := make(map[string]bool, len(batch))
+	for _, e := range batch {
+		seen[str(e, "branch")] = true
+	}
+	var waiting []*Obj
+	for _, e := range qall() {
+		if waitingFor(e, target) && !seen[str(e, "branch")] && alive(int(num(e, "pid"))) {
+			waiting = append(waiting, e)
+		}
+	}
+	sortStable(waiting, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
+	return waiting
+}
+
 func (o *Obj) copyWith(kv ...any) *Obj {
 	c := NewObj()
 	for _, k := range o.keys {
@@ -2611,12 +2633,14 @@ func land(args []string) {
 		exit(2)
 	}
 	r := repo()
-	if pid, ok := landingHere(r.gitDir); !ok {
+	if fh, pid, ok := landingHere(r.gitDir); !ok {
 		who := ""
 		if pid != 0 {
 			who = " (process " + itoa(pid) + ")"
 		}
 		die("kempt land is already running in this folder" + who + " and is landing this branch; its own output says how that went. Nothing was done here. Wait for it to finish; if your work isn't on main then, run kempt land again")
+	} else if fh != nil {
+		defer fh.Close()
 	}
 	for _, note := range recoverInterrupted(r) {
 		fmt.Fprintln(os.Stderr, note)
@@ -2630,10 +2654,10 @@ func land(args []string) {
 	if h.branch == m {
 		die("land from your own branch, not " + m)
 	}
+	guardCheckpoints(r.common, tip(r.common, m), h.sha)
 	if _, shared := TryGit("merge-base", h.sha, m); !shared {
 		die(noSharedHistory(r.common, m))
 	}
-	lockFile := filepath.Join(r.common, "kempt-land.lock")
 	qsweep()
 	busySweep(r.common)
 	var hMu sync.Mutex       // h changes after a squash, and onStop runs on the signal's goroutine
@@ -2647,7 +2671,7 @@ func land(args []string) {
 		for _, n := range putBack(r.gitDir) {
 			fmt.Fprintln(os.Stderr, n)
 		}
-		as := movedWith(r.common, h.branch, h.sha) // a leader may have landed me already: that isn't undone
+		as := movedWith(r.common, h.branch, h.sha, m) // a leader may have landed me already: that isn't undone
 		if e := qread(h.branch); e != nil && int(num(e, "pid")) == os.Getpid() {
 			if str(e, "status") == "landed" {
 				as = str(e, "landedAs")
@@ -2695,7 +2719,57 @@ func land(args []string) {
 	hMu.Lock()
 	h = nh
 	hMu.Unlock()
-	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "anyway", anyway, "top", r.top))
+	start := tip(r.common, m)
+	if expected := os.Getenv("KEMPT_LAND_HEAD"); expected != "" {
+		plans, err := repairPlans(r.common, r.top, h.branch)
+		must(err)
+		if h.sha != expected || h.branch != os.Getenv("KEMPT_LAND_BRANCH") || m != os.Getenv("KEMPT_LAND_TARGET") || len(plans) == 0 || slices.ContainsFunc(plans, func(p editPlan) bool { return p.Supervisor != os.Getppid() || p.ID != os.Getenv("KEMPT_LAND_ID") }) {
+			die("the worker branch, task or target changed before landing")
+		}
+	}
+	e := queueLanding(r, h, m, anyway, true)
+	if contains(args, "--defer") && e != nil {
+		// A waiting process can occupy the last slot needed by its helper.
+		// The scheduler owns the retry. Never report success before it lands.
+		if need := batchNeeds(e); need != "" && str(e, "head") == h.sha {
+			_ = os.Remove(qfile(h.branch))
+			out(obj("ok", false, "status", "deferred", "branch", h.branch, "onto", m,
+				"head", h.sha, "needs", need, "steps", e.vals["steps"],
+				"retry", h.branch+" "+h.sha+" refs/heads/"+m, "summary", "Missing code. Send the retry line to kempt batch --stdin."))
+			exit(3)
+		}
+		settle(e, m, args)
+		return
+	}
+	// Wait outside the lock. A deferred caller has no verdict yet,
+	// so it gets a real check even if its provider never shows up.
+	var wait providerWait
+	for e != nil {
+		found := providerLanded(e, r, h, m, start, &wait)
+		if !found && str(e, "status") != "needs" {
+			break
+		}
+		if headOf(r.gitDir, r.common) != h || Git("status", "--porcelain", "--untracked-files=no") != "" {
+			break
+		}
+		if found {
+			traceMark("provider found")
+		} else {
+			traceMark("checking deferred caller")
+		}
+		start = tip(r.common, m)
+		e = queueLanding(r, h, m, anyway, false)
+	}
+	settle(e, m, args)
+}
+
+// Only an individually queued branch can receive its result from another leader.
+// A batch waits for the lock before it examines the worktrees.
+func waitLandingLock(lockFile, who, queued string) (*os.File, *Obj) {
+	var watch []string
+	if queued != "" {
+		watch = []string{qfile(queued)}
+	}
 	until := time.Now().Add(time.Hour) // slow checks and a culprit hunt can keep the queue busy a while
 	// While waiting, say who holds the queue (after 5 s, then every 30 s): an agent that sees
 	// nothing can't tell slow checks from a hang. A holder that something has paused (a memory
@@ -2706,17 +2780,20 @@ func land(args []string) {
 	quick := 0
 	defer func() { wake.close() }()
 	for { // wait for my turn, unless a leader lands (or refuses) me first
-		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
-			settle(e, m, args)
-			return
+		if queued != "" {
+			if e := qread(queued); e != nil && str(e, "status") != "waiting" {
+				return nil, e
+			}
 		}
-		got, held := lock(lockFile, h.branch)
-		if got {
+		fh, held := lock(lockFile, who)
+		if fh != nil {
 			traceMark("lock taken")
-			break
+			return fh, nil
 		}
 		if time.Now().After(until) {
-			_ = os.Remove(qfile(h.branch))
+			if queued != "" {
+				_ = os.Remove(qfile(queued))
+			}
 			die("not landed: the landing queue has been busy for over an hour. Your work is committed and safe on your branch; run kempt land again later")
 		}
 		if time.Now().After(said) {
@@ -2728,7 +2805,9 @@ func land(args []string) {
 					said = time.Now().Add(5 * time.Second) // look again soon: a short pause is normal
 				}
 				if time.Since(pausedSince) > 2*time.Minute {
-					_ = os.Remove(qfile(h.branch))
+					if queued != "" {
+						_ = os.Remove(qfile(queued))
+					}
 					die("not landed: the landing queue is held by " + who + "'s landing (process " + itoa(pid) + "), and something on this machine has paused that process, so it can't finish. Your work is committed and safe on your branch. Tell the owner; once that process is resumed or stopped, run kempt land again")
 				}
 				fmt.Fprintf(os.Stderr, "kempt land: waiting for %s's landing, which is paused (process %d)\n", who, pid)
@@ -2741,7 +2820,7 @@ func land(args []string) {
 		// the system can't say (not Linux), look every 5 ms at first, so a batch's agents hear they
 		// landed the moment it happens, and every 50 ms once the queue has been busy a while.
 		if wake == nil {
-			if wake = newWaker(qdir(), []string{qfile(h.branch)}, lockFile); wake != nil {
+			if wake = newWaker(qdir(), watch, lockFile); wake != nil {
 				continue // look once more: what changed before it watched isn't news to it
 			}
 		}
@@ -2761,85 +2840,70 @@ func land(args []string) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
+}
+
+func queueLanding(r *repoInfo, h head, m string, anyway, canWait bool) *Obj {
+	qwrite(obj("branch", h.branch, "head", h.sha, "at", float64(time.Now().UnixMilli()), "pid", os.Getpid(), "status", "waiting", "target", m, "anyway", anyway, "top", r.top, "canWait", canWait))
+	fh, result := waitLandingLock(filepath.Join(r.common, "kempt-land.lock"), h.branch, h.branch)
+	if result != nil {
+		return result
+	}
 	// Hand the lock on before settling: settling may push, and a push can wait on the network for
 	// minutes. Main has already moved here, so nobody needs to wait for it.
-	held := true
 	unlock := func() {
-		if held {
-			held = false
-			unlockLanding()
+		if fh != nil {
+			unlockLanding(fh)
+			fh = nil
 		}
 	}
 	defer unlock()
-	finishMove(r.common) // if a killed leader moved main without telling its batch, tell them now
+	recoveryErr := finishMove(r.common)
 	if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
 		unlock()
-		settle(e, m, args)
-		return
+		return e
 	}
-	gather()
+	if recoveryErr != nil {
+		die("kempt could not finish recording a previous landing. Run kempt land again after fixing this error: " + recoveryErr.Error())
+	}
+	gather(r, h, m)
 	traceMark("gathered")
-	// Keep landing whoever is waiting (agents who joined during the last batch too) before
-	// handing the lock on. Capped so a busy queue can't hold me forever.
-	for stop := time.Now().Add(time.Minute); time.Now().Before(stop); {
-		var batch []*Obj
-		for _, x := range qall() {
-			if str(x, "status") == "waiting" && alive(int(num(x, "pid"))) {
-				batch = append(batch, x)
-			}
-		}
-		if len(batch) == 0 {
+	// A preserved merge may go first in its own batch. As soon as
+	// my result is ready, let the remaining callers take the lock.
+	for waitingFor(qread(h.branch), m) {
+		batch := waitingExcept(nil, m)
+		if len(batch) == 0 || !leadBatch(batch, m, h.branch, nil) {
 			break
 		}
-		sortStable(batch, func(a, b *Obj) bool { return num(a, "at") < num(b, "at") })
-		if e := qread(h.branch); e != nil && str(e, "status") != "waiting" {
-			// My own landing is settled: a later batch going wrong must not end this run with
-			// its error, as if mine had failed. Its agents are still waiting and land themselves.
-			if !leadLater(batch, m, h.branch) {
-				break
-			}
-		} else if !leadBatch(batch, m, h.branch) {
+		// Never overwrite the only record of a completed move.
+		if exists(movingFile(r.common)) {
 			break
 		}
 	}
 	unlock()
-	settle(qread(h.branch), m, args)
-}
-
-// leadLater: lead a batch after my own landing is settled. false if it stopped with an error,
-// which is then said as being about their batch, not mine.
-func leadLater(batch []*Obj, m, myBranch string) (ok bool) {
-	defer func() {
-		if x := recover(); x != nil {
-			if _, quiet := x.(exitCode); !quiet {
-				fmt.Fprintln(os.Stderr, x)
-			}
-			fmt.Fprintln(os.Stderr, "kempt land: landing the agents who queued after you stopped (above). They are still queued and will land on their own; your own landing is unaffected.")
-			ok = false
-		}
-	}()
-	return leadBatch(batch, m, myBranch)
+	return qread(h.branch)
 }
 
 // gather: before the first batch, wait (at most 2 s) for agents that have said they're coming
 // but are still checking their work, so one batch and one run of the checks covers them all.
 // Group commit, as databases do it; with nobody else on the way it doesn't wait at all.
-func gather() {
+func gather(r *repoInfo, h head, m string) {
 	wake := newWaker(qdir(), nil) // any entry that changes (arriving becomes waiting, or goes)
 	defer wake.close()
 	wait := 5 * time.Millisecond
 	if wake != nil {
 		wait = 50 * time.Millisecond // and look anyway now and then: an agent killed while arriving says nothing
 	}
+	var offers providerOffers
 	for start := time.Now(); time.Since(start) < 2*time.Second; wake.wait(wait) {
 		coming := false
-		for _, x := range qall() {
+		queue := qall()
+		for _, x := range queue {
 			if str(x, "status") == "arriving" && alive(int(num(x, "pid"))) {
 				coming = true
 				break
 			}
 		}
-		if !coming {
+		if !coming && !offers.invite(queue, r, h, m) {
 			return
 		}
 	}
@@ -2863,10 +2927,10 @@ type onEntry struct {
 
 // leadBatch: I hold the lock: land the whole batch, working in my own (clean) worktree so the
 // project's installed packages are there for the checks. My branch is restored afterwards.
-func leadBatch(batch []*Obj, m, myBranch string) bool {
+func leadBatch(batch []*Obj, m, myBranch string, source *namedBatch) bool {
 	g := repo()
 	HEAD := func() string { return headOf(g.gitDir, g.common).sha } // detached while stacking: HEAD holds the commit itself
-	check, _ := TryGit("config", "kempt.check")                      // "": the project's own check script, read from the batch's package.json
+	check, _ := TryGit("config", "kempt.check")                     // "": the project's own check script, read from the batch's package.json
 	env := append(os.Environ(), "GIT_EDITOR=true")
 	var gd guard
 	gd.load(g.common)
@@ -2892,85 +2956,170 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 	}()
 	alreadyLanded := landedOrig(g.common)
 	ck := newChecker(check, HEAD)
+	requirements := loadRetryTests(g.common, m)
 	upTo := -1 // while hunting a culprit: the last step to run
 	type stacked struct {
-		start string
-		on    []onEntry
+		start   string
+		on      []onEntry
+		checked *checkResult
 	}
+	verify := func(r stacked, last int) checkResult {
+		if r.checked != nil {
+			return *r.checked
+		}
+		return ck.runUpTo(r.start, last)
+	}
+	// A conflict with an unchecked peer can disappear if that peer
+	// fails. Keep the first verdict private until the batch is settled.
+	type clash struct{ request, verdict *Obj }
+	var clashes []clash
+	staging := false
+	current := func(e *Obj) bool {
+		x := qread(str(e, "branch"))
+		return waitingFor(x, m) && str(x, "head") == str(e, "head") && num(x, "pid") == num(e, "pid")
+	}
+	retryClashes := func(pass []*Obj) []*Obj {
+		for _, x := range clashes {
+			if current(x.request) {
+				pass = append(pass, x.request)
+			}
+		}
+		clashes = nil
+		return pass
+	}
+	reject := func(e, verdict *Obj) {
+		if staging {
+			clashes = append(clashes, clash{e, verdict})
+		} else {
+			qwrite(verdict)
+		}
+	}
+	reportClashes := func() {
+		for _, x := range clashes {
+			if current(x.request) {
+				qwrite(x.verdict)
+			}
+		}
+		clashes = nil
+	}
+	defer reportClashes()
+	refusePick := func(e *Obj, why, commit, against string, files []string) {
+		conflict := len(files) != 0 || why == "same lines changed on both sides"
+		next := "run: kempt sync   (it shows exactly where), then kempt land"
+		if !conflict {
+			next = "that isn't a clash with main, and nothing changed: run kempt land again, and if it stops the same way, fix what git names"
+		}
+		verdict := e.copyWith("status", "refused", "steps", []J{pickFailure(why, commit, against, files)}, "next", next)
+		if conflict {
+			reject(e, verdict)
+		} else {
+			qwrite(verdict)
+		}
+	}
+	// The leader alone owns this stack. A smaller probe can check out a
+	// previous tip directly. After a refusal only the suffix needs rebuilding.
+	var previous stacked
+	var cache pickCache
+	if strings.TrimSpace(check) != "" && len(ck.steps) > 0 {
+		if value, ok := TryGit("config", "--local", "--bool", "kempt.mergeGoComparisons"); ok && value == "true" {
+			if configured, installed := TryGit("config", "--get", "merge.kempt.driver"); installed && configured == driverCmd(self()) {
+				cache.checkedDriver = "merge.kempt.driver=" + driverWithOptions(self(), " --go-comparisons")
+				ck.requirePass = true
+				clear(ck.passes.seen)
+			}
+		}
+	}
+	var definitions definitionCache
+	graph := readLandingGraph(tip(g.common, m), heads)
+	refuseDispute := func(e *Obj, rule requiredTest) {
+		why := "competing tests disagree with " + rule.Conflict
+		if rule.File != "" {
+			why += " in " + rule.File
+		}
+		step := obj("step", "checks", "ok", false, "why", why)
+		qwrite(e.copyWith("status", "refused", "steps", []J{step}, "next", "resolve the conflicting expectations and submit the revised change"))
+	}
+	filterDisputes := func(group []*Obj, blocked map[string]requiredTest) []*Obj {
+		if len(blocked) == 0 {
+			return group
+		}
+		return slices.DeleteFunc(slices.Clone(group), func(e *Obj) bool {
+			rule, held := blocked[str(e, "head")]
+			if held {
+				refuseDispute(e, rule)
+			}
+			return held
+		})
+	}
+	batch = filterDisputes(batch, requirements.disputes(graph, heads))
+	if len(batch) == 0 {
+		busyEnd(g.gitDir)
+		return true
+	}
+	requirements.includePlans(g.common, batch)
+	ck.retry = requirements.forGraph(graph)
 	// stack entries on the current main; the ones that went on cleanly
-	stack := func(entries []*Obj) stacked {
+	var stackFrom func([]*Obj, bool) stacked
+	stackFrom = func(entries []*Obj, canRestart bool) stacked {
 		start := tip(g.common, m)
 		var on []onEntry
-		// -f once a check has run here: a check can rewrite tracked files (a formatter), and those
-		// edits mean nothing for the next stack (git refused to move over them, ending the land).
-		Git(ck.discard("checkout", "-q", "--detach", start)...)
+		var checked *checkResult
+		onto := start
+		if previous.start == start {
+			for i, x := range previous.on {
+				if i >= len(entries) || str(x.e, "branch") != str(entries[i], "branch") || str(x.e, "head") != str(entries[i], "head") {
+					break
+				}
+				on = append(on, x)
+				onto = x.to
+			}
+		}
+		// A check can rewrite tracked files. Discard its edits even when
+		// the next probe checks the same commit again.
+		Git(ck.discard("checkout", "-q", "--detach", onto)...)
+		prefix := len(on)
+		if prefix == len(entries) {
+			return stacked{start: start, on: on}
+		}
 		// What doesn't depend on the stacking order, for every entry at once: where each branch
 		// left main, its commits, and whether it touches any definitions.
 		// With recent landings to protect, also what all their commits add and remove, in one call.
-		heads := []string{"log", "--no-merges"}
-		heads = append(heads, patchFlags...)
-		graph := []string{"rev-list", "--parents"}
-		for _, e := range entries {
-			heads = append(heads, str(e, "head"))
-			graph = append(graph, str(e, "head"))
+		if graph.start != start {
+			graph = readLandingGraph(start, heads)
+			ck.retry = requirements.forGraph(graph)
 		}
-		calls := [][]string{append(graph, "^"+start)}
-		if gd.on() {
-			calls = append(calls, append(heads, "^"+start))
+		parent := graph.parents
+		type branchPlan struct {
+			base    string
+			commits []string
 		}
-		first := gitAll("", calls)
-		// pre: per entry, where it left main and its commits (oldest first), then the patches.
-		// For a branch that is a simple chain of commits, both come from the one graph above:
-		// walk back from its head to the first commit already on main. Anything else (a merge,
-		// a root commit) asks git, as before.
-		pre := make([]res, 2*len(entries), 2*len(entries)+1)
-		parent := map[string][]string{}
-		for _, l := range lines(first[0].out) {
-			f := strings.Fields(l)
-			parent[f[0]] = f[1:]
-		}
-		var ask [][]string
-		var askAt []int
+		pre := make([]branchPlan, len(entries))
 		for i, e := range entries {
-			h, chain, simple := str(e, "head"), []string{}, first[0].ok
-			for c := h; simple; {
+			c := str(e, "head")
+			var chain []string
+			for {
 				ps, mine := parent[c]
 				if !mine {
-					pre[2*i] = res{c, true}
 					break
 				}
-				chain = append(chain, c)
-				simple = len(ps) == 1
-				if simple {
-					c = ps[0]
+				if len(ps) != 1 {
+					die("kempt: the branch history changed during landing. Run kempt land again")
 				}
-			}
-			if simple {
-				for a, b := 0, len(chain)-1; a < b; a, b = a+1, b-1 {
-					chain[a], chain[b] = chain[b], chain[a]
+				if alreadyLanded(c, start) == nil {
+					chain = append(chain, c)
 				}
-				pre[2*i+1] = res{strings.Join(chain, "\n"), true}
-				continue
+				c = ps[0]
 			}
-			ask = append(ask, []string{"merge-base", h, start}, []string{"rev-list", "--reverse", "--no-merges", h, "^" + start})
-			askAt = append(askAt, 2*i, 2*i+1)
+			slices.Reverse(chain)
+			pre[i] = branchPlan{c, chain}
 		}
-		for k, r := range gitAll("", ask) {
-			pre[askAt[k]] = r
-		}
-		// A branch whose landing was cut short can come back with commits that are already on
-		// main under new ids: leave those out, or they would land twice.
-		for i := range entries {
-			if !pre[2*i+1].ok {
-				continue
+		// A retry with no remaining commits cannot introduce a conflict.
+		// Still run the project's checks on the actual target.
+		if prefix == 0 && !slices.ContainsFunc(pre, func(p branchPlan) bool { return len(p.commits) != 0 }) {
+			for i, e := range entries {
+				on = append(on, onEntry{e: e.copyWith("base", pre[i].base, "commits", 0), from: start, to: start})
 			}
-			var fresh []string
-			for _, c := range lines(pre[2*i+1].out) {
-				if !alreadyLanded[c] {
-					fresh = append(fresh, c)
-				}
-			}
-			pre[2*i+1].out = strings.Join(fresh, "\n")
+			return stacked{start: start, on: on}
 		}
 		// A branch started from another branch in the batch has that one's commits too: they go
 		// on once, with the entry that owns them (picked again, they came out as empty duplicates
@@ -2979,66 +3128,54 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		entries = append([]*Obj(nil), entries...)
 		for moved := true; moved; { // so stack each one after the branch it was started from
 			moved = false
-			for i := 0; i < len(entries) && !moved; i++ {
+			for i := prefix; i < len(entries) && !moved; i++ {
 				in := map[string]bool{}
-				for _, c := range lines(pre[2*i+1].out) {
+				for _, c := range pre[i].commits {
 					in[c] = true
 				}
 				for j := i + 1; j < len(entries); j++ {
 					if h := str(entries[j], "head"); in[h] && h != str(entries[i], "head") {
-						e, b, c := entries[j], pre[2*j], pre[2*j+1]
+						e, plan := entries[j], pre[j]
 						copy(entries[i+1:j+1], entries[i:j])
-						copy(pre[2*i+2:2*j+2], pre[2*i:2*j])
-						entries[i], pre[2*i], pre[2*i+1] = e, b, c
+						copy(pre[i+1:j+1], pre[i:j])
+						entries[i], pre[i] = e, plan
 						moved = true
 						break
 					}
 				}
 			}
 		}
-		full := append([]res(nil), pre...)
-		own := func(i int, went func(j int) bool) (res, res) {
-			gone := map[string]bool{}
-			for j := 0; j < i; j++ {
-				if went(j) && full[2*j+1].ok {
-					gone[str(entries[j], "head")] = true
-					for _, c := range lines(full[2*j+1].out) {
-						gone[c] = true
-					}
-				}
+		full := slices.Clone(pre)
+		own := func(i int, gone map[string]bool) branchPlan {
+			plan := full[i]
+			// Shared commits are a prefix of a linear history.
+			for len(plan.commits) > 0 && gone[plan.commits[0]] {
+				plan.base = plan.commits[0]
+				plan.commits = plan.commits[1:]
 			}
-			base, kept := full[2*i], []string{}
-			if !full[2*i+1].ok || len(gone) == 0 {
-				return base, full[2*i+1]
-			}
-			for _, c := range lines(full[2*i+1].out) {
-				if !gone[c] {
-					kept = append(kept, c)
-				}
-			}
-			if len(kept) == 0 {
-				base = res{str(entries[i], "head"), true} // nothing of its own
-			} else if ps := parent[kept[0]]; len(ps) == 1 && gone[ps[0]] {
-				base = res{ps[0], true} // it starts where the other branch ends
-			}
-			return base, res{strings.Join(kept, "\n"), true}
+			return plan
 		}
-		for i := range entries {
-			pre[2*i], pre[2*i+1] = own(i, func(int) bool { return true })
-		}
-		if gd.on() {
-			pre = append(pre, first[1])
-		}
-		patchOf := map[string]*patch{}
-		if gd.on() && pre[len(pre)-1].ok {
-			for _, p := range parsePatches(pre[len(pre)-1].out) {
-				patchOf[p.sha] = p
+		include := func(i int, gone map[string]bool) {
+			gone[str(entries[i], "head")] = true
+			for _, id := range pre[i].commits {
+				gone[id] = true
 			}
 		}
+		planned := map[string]bool{}
 		var pairs [][2]string
 		for i, e := range entries {
-			if pre[2*i].ok {
-				pairs = append(pairs, [2]string{pre[2*i].out, str(e, "head")})
+			pre[i] = own(i, planned)
+			include(i, planned)
+			pairs = append(pairs, [2]string{pre[i].base, str(e, "head")})
+		}
+		patchOf := map[string]*patch{}
+		if gd.on() {
+			args := slices.Concat([]string{"log", "--no-merges"}, patchFlags)
+			for _, e := range entries {
+				args = append(args, str(e, "head"))
+			}
+			for _, p := range parsePatches(Git(append(args, "^"+start)...)) {
+				patchOf[p.sha] = p
 			}
 		}
 		// The agents' side of the breaks-together check doesn't depend on the stacking: work it
@@ -3057,37 +3194,64 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		// then every entry's breaks-together check side by side. Each entry's commits still go on
 		// top of the entries before it, as one at a time would. From the first entry that needs
 		// anything else (a conflict, a problem, the guard), the rest go one at a time below.
-		from := 0
-		went := make([]bool, len(entries)) // which entries went on
-		var all []string
-		allOk := len(entries) > 1
-		for i := range entries {
-			allOk = allOk && pre[2*i].ok && pre[2*i+1].ok
-			if allOk {
-				all = append(all, lines(pre[2*i+1].out)...)
-			}
+		from := prefix
+		went := map[string]bool{}
+		for i := 0; i < prefix; i++ {
+			include(i, went)
 		}
-		if allOk && len(all) > 0 {
+		var all []string
+		for i := prefix; i < len(entries); i++ {
+			all = append(all, pre[i].commits...)
+		}
+		if len(entries) > 1 && len(all) > 0 {
 			// Merges git does cleanly alone are kempt's answer anyway (the driver tries git's line
 			// merge first), so this pass merges with git alone, one process per file instead of the
-			// driver's three. Anything git can't do stops it, and the one-at-a-time way below uses
-			// the full driver.
+			// driver's three. On a conflict, chainPick tries the installed Kempt
+			// driver. Unresolved conflicts go through the one-at-a-time path below.
 			lineOnly := "merge.kempt.driver=exec \"" + gitBin() + "\" merge-file -q %A %O %B"
 			// One new commit per pick, in order: entry i's commits end at its tip. Made on objects
 			// alone where it can be (see chainPick); the folder then moves once, below.
-			revs, chained := chainPick(g, start, all, lineOnly)
+			revs, chained := chainPick(g, onto, all, lineOnly, &cache)
 			if !chained {
 				if _, err := gitLong(g.gitDir, append([]string{"-c", lineOnly, "-c", "rerere.enabled=false", "cherry-pick", "--allow-empty", "--keep-redundant-commits"}, all...), env); err != nil {
 					TryGit("cherry-pick", "--quit") // keep the commits picked before the one git couldn't do
 					Git("reset", "-q", "--hard")
 				}
-				revs = lines(Git("rev-list", "--reverse", start+"..HEAD"))
+				revs = lines(Git("rev-list", "--reverse", onto+"..HEAD"))
+			}
+			// If every branch starts at main and owns just one commit,
+			// a conflict cannot change ownership of any later commit.
+			// Confirm it with the configured driver, then keep the other
+			// callers and providers together for the project check.
+			dependent := func(p branchPlan) bool { return p.base != start || len(p.commits) != 1 }
+			if chained && prefix == 0 && len(revs) > 0 && len(revs) < len(all) && !gd.on() && !slices.ContainsFunc(pre, dependent) {
+				for len(revs) < len(all) {
+					n := len(revs)
+					cur := revs[n-1]
+					out, code, _, _ := runGit("", cache.pickArgs("--attr-source="+cur, "-c", "rerere.enabled=false", "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+start, cur, all[n]), nil)
+					if code != 1 {
+						break
+					}
+					refusePick(entries[n], "same lines changed on both sides", all[n], cur, mergePaths(out))
+					entries = slices.Delete(entries, n, n+1)
+					pre = slices.Delete(pre, n, n+1)
+					full = slices.Delete(full, n, n+1)
+					all = slices.Delete(all, n, n+1)
+					if n == len(all) {
+						break
+					}
+					more, ok := chainPick(g, cur, all[n:], lineOnly, &cache)
+					if !ok {
+						break
+					}
+					revs = append(revs, more...)
+				}
 			}
 			saves, tips := make([]string, len(entries)+1), make([]string, len(entries))
-			cur, k, full := start, 0, 0
-			for i := range entries {
+			cur, k, full := onto, 0, prefix
+			for i := prefix; i < len(entries); i++ {
 				saves[i] = cur
-				if k += len(lines(pre[2*i+1].out)); k > len(revs) {
+				if k += len(pre[i].commits); k > len(revs) {
 					break
 				}
 				if k > 0 {
@@ -3096,30 +3260,59 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				tips[i], full = cur, i+1
 			}
 			saves[full] = cur
+			// Check for lost work before asking the compiler to confirm the
+			// exact stack. A refusal changes the tree, so stop at that entry.
+			replacements := make([][]clobber, full)
+			if gd.on() {
+				for i := prefix; i < full; i++ {
+					blocked, replaced := gd.check(str(entries[i], "branch"), saves[i], tips[i], mineOf(pre[i].commits))
+					if len(blocked) > 0 {
+						full = i
+						break
+					}
+					replacements[i] = replaced
+				}
+			}
 			var mainSide [][2]string // each entry's breaks-together check asks what main changed under it
-			for i := 0; i < full; i++ {
-				mainSide = append(mainSide, [2]string{pre[2*i].out, saves[i]})
+			for i := prefix; i < full; i++ {
+				mainSide = append(mainSide, [2]string{pre[i].base, saves[i]})
 			}
 			agentsSide()
 			touchesDefsAll(".", mainSide)
+			var needed [][2]string
+			for i, p := range mainSide {
+				other := [2]string{p[0], str(entries[i+prefix], "head")}
+				if touchesDefs(".", p[0], p[1]).removed || touchesDefs(".", other[0], other[1]).removed {
+					needed = append(needed, p, other)
+				}
+			}
+			definitions.prefetch(needed)
 			probs := make([][]problem, full)
-			each(full, func(i int) { probs[i] = breaksTogether(".", pre[2*i].out, str(entries[i], "head"), saves[i]) })
-			for i, e := range entries[:full] {
+			each(full-prefix, func(i int) {
+				i += prefix
+				head := str(entries[i], "head")
+				probs[i] = definitions.compare(".", pre[i].base, head, saves[i])
+			})
+			checkDuplicateKeys(".", saves[prefix:full], tips[prefix:full], probs[prefix:])
+			// A successful compiler check only covers this exact batch.
+			// A guard refusal or a later probe would change that tree.
+			if prefix == 0 && full == len(entries) {
+				checked = ck.confirmsGoCalls(start, cur, probs)
+				if checked != nil {
+					clear(probs)
+				}
+			}
+			for i := prefix; i < full; i++ {
+				e := entries[i]
 				if len(probs[i]) > 0 {
 					break
 				}
-				commits := lines(pre[2*i+1].out)
-				var replaced []clobber
-				if gd.on() {
-					var refuse []clobber
-					if refuse, replaced = gd.check(str(e, "branch"), saves[i], tips[i], mineOf(commits)); len(refuse) > 0 {
-						break
-					}
-				}
-				on = append(on, onEntry{e.copyWith("base", pre[2*i].out, "commits", len(commits)), nil, saves[i], tips[i], replaced, commits})
-				from, went[i] = i+1, true
+				commits := pre[i].commits
+				on = append(on, onEntry{e.copyWith("base", pre[i].base, "commits", len(commits)), nil, saves[i], tips[i], replacements[i], commits})
+				from = i + 1
+				include(i, went)
 			}
-			if from < len(entries) || (chained && saves[from] != start) {
+			if from < len(entries) || (chained && saves[from] != onto) {
 				Git("reset", "-q", "--hard", saves[from])
 			}
 		}
@@ -3127,32 +3320,23 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		for i := from; i < len(entries); i++ {
 			e := entries[i]
 			// (one before it may not have gone on)
-			pre[2*i], pre[2*i+1] = own(i, func(j int) bool { return went[j] })
-			got := func(k int, args ...string) string { // (if it failed, run it again here to fail as before)
-				if pre[k].ok {
-					return pre[k].out
-				}
-				return Git(args...)
-			}
-			save, base := HEAD(), got(2*i, "merge-base", str(e, "head"), start)
-			commits := lines(got(2*i+1, "rev-list", "--reverse", "--no-merges", str(e, "head"), "^"+start))
-			picked, why := true, ""
+			pre[i] = own(i, went)
+			save, base, commits := HEAD(), pre[i].base, pre[i].commits
 			if len(commits) > 0 {
-				_, err := gitLong(g.gitDir, append([]string{"cherry-pick", "--allow-empty", "--keep-redundant-commits"}, commits...), env)
-				picked = err == nil
-				why = pickWhy(err)
-			}
-			if !picked {
-				TryGit("cherry-pick", "--abort")
-				Git("reset", "-q", "--hard", save)
-				next := "run: kempt sync   (it shows exactly where), then kempt land"
-				if why != "same lines changed on both sides" {
-					next = "that isn't a clash with main, and nothing changed: run kempt land again, and if it stops the same way, fix what git names"
+				_, err := gitLong(g.gitDir, append(cache.pickArgs("cherry-pick", "--allow-empty", "--keep-redundant-commits"), commits...), env)
+				if err != nil {
+					u, _ := TryGit("diff", "--name-only", "-z", "--diff-filter=U")
+					commit, _ := TryGit("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
+					// Earlier picks from this branch may have succeeded.
+					// Aborting would lose the exact commit they produced.
+					against := HEAD()
+					TryGit("cherry-pick", "--abort")
+					Git("reset", "-q", "--hard", save)
+					refusePick(e, pickWhy(err), commit, against, names(u))
+					continue
 				}
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "catch up with main", "ok", false, "why", why)}, "next", next))
-				continue
 			}
-			problems := breaksTogether(".", base, str(e, "head"), save)
+			problems := checkPick(".", base, str(e, "head"), save, HEAD())
 			var carried []J
 			allFix := len(problems) > 0
 			for _, p := range problems {
@@ -3183,7 +3367,14 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				for _, p := range problems {
 					ps = append(ps, p.json())
 				}
-				qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "breaks-together check", "ok", false, "problems", ps)}, "next", "fix these (run kempt sync first to get main's changes), commit, and land again; or `kempt land --anyway` if they are false alarms"))
+				reject(e, e.copyWith("status", "refused", "steps", []J{obj("step", "breaks-together check", "ok", false, "problems", ps)}, "next", "fix these (run kempt sync first to get main's changes), commit, and land again; or `kempt land --anyway` if they are false alarms"))
+				// One early rejection shouldn't force every remaining
+				// branch through a separate Git process. Reuse only the
+				// accepted prefix and recompute ownership for the rest.
+				if canRestart && i == from && len(entries)-i > 2 && checked == nil {
+					previous = stacked{start: start, on: on}
+					return stackFrom(slices.Delete(entries, i, i+1), false)
+				}
 				continue
 			}
 			var replaced []clobber
@@ -3201,10 +3392,17 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 				}
 			}
 			on = append(on, onEntry{e.copyWith("base", base, "commits", len(commits)), carried, save, HEAD(), replaced, commits})
-			went[i] = true
+			include(i, went)
 		}
-		return stacked{start, on}
+		if checked != nil {
+			// Neither a failure nor a pass certifies any prefix.
+			previous = stacked{}
+			return stacked{start: start, on: on, checked: checked}
+		}
+		previous = stacked{start: start, on: on}
+		return previous
 	}
+	stack := func(entries []*Obj) stacked { return stackFrom(entries, true) }
 	// moveMain: an error (and main's folder) when git refused to move main's folder (uncommitted
 	// edits there to a file the batch changes): git then changed nothing, main included.
 	moveMain := func(tipSha, before string) (string, error) {
@@ -3220,8 +3418,49 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		_, err := gitIn("", []string{"update-ref", "refs/heads/" + m, tipSha, before}, nil)
 		return "", err
 	}
-	landed := func(r stacked, size int, checks []J) {
+	landed := func(r stacked, checks []J, owners map[string]*Obj) {
+		if source.holdPartial(r.on, owners) {
+			return
+		}
+		size := len(r.on)
 		t := HEAD()
+		// Check the actual surviving stack, including commits carried
+		// by a descendant or merge. Leave other requests in the queue.
+		if ck.retry != nil {
+			proof := ck.retry.proof[Git("rev-parse", t+"^{tree}")]
+			var merged []string
+			for id := range owners {
+				merged = append(merged, id)
+			}
+			blocked := false
+			for _, x := range r.on {
+				ids := x.orig
+				if owners != nil {
+					ids = merged
+				}
+				if missing := ck.retry.missing(t, proof, ids, graph); missing != nil {
+					why := "this commit still needs a passing " + missing.Name + " from " + missing.File
+					if missing.File == "" {
+						why = "the project checks must report a pass for " + missing.Name + " with go test -json"
+					}
+					step := obj("step", "checks", "ok", false, "why", why)
+					// Only send an observed skip to the task that requested
+					// the test. A missing reporter needs a project change.
+					if proof["skip:"+missing.Name] && slices.Contains(ck.retry.declared[str(x.e, "head")], *missing) {
+						step = obj("step", "checks", "ok", false, "skippedTest", missing.Name, "output", "Required Go test skipped: "+missing.Name)
+					}
+					e := x.e.copyWith("status", "refused", "steps", []J{step}, "next", "resubmit the change with its test")
+					if missing.File != "" && source != nil && source.input != nil {
+						e.Set("status", "needs").Set("needs", "/"+filepath.Base(missing.File))
+					}
+					qwrite(e)
+					blocked = true
+				}
+			}
+			if blocked {
+				return
+			}
+		}
 		gate()
 		commitPoint.Lock()   // a stop now waits until main has moved and the whole batch is told
 		if stopping.Load() { // the stop got in first: let it have the commit point, and wait to be ended
@@ -3234,19 +3473,35 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		revs := lines(Git("rev-list", "--reverse", r.start+".."+t))
 		var recs []landRec
 		now := time.Now().UnixMilli()
-		k := 0
-		for _, x := range r.on {
-			first := true
-			for ; k < len(revs) && x.to != x.from; k++ { // (an entry with nothing new owns no commits)
-				rec := landRec{Sha: revs[k], Branch: str(x.e, "branch"), Top: str(x.e, "top"), At: now}
-				if first {
-					rec.Orig, first = x.orig, false
+		if owners != nil {
+			for _, sha := range revs {
+				e := owners[sha]
+				if e == nil {
+					die("kempt: the checked history changed before landing")
 				}
-				recs = append(recs, rec)
-				if revs[k] == x.to {
-					k++
-					break
+				recs = append(recs, landRec{Sha: sha, Branch: str(e, "branch"), Top: str(e, "top"), At: now, Orig: []string{sha}})
+			}
+		} else {
+			k := 0
+			for _, x := range r.on {
+				begin := k
+				for ; k < len(revs) && x.to != x.from; k++ { // (an entry with nothing new owns no commits)
+					rec := landRec{Sha: revs[k], Branch: str(x.e, "branch"), Top: str(x.e, "top"), At: now}
+					if i := k - begin; i < len(x.orig) {
+						rec.Orig = x.orig[i : i+1]
+					}
+					recs = append(recs, rec)
+					if revs[k] == x.to {
+						k++
+						break
+					}
 				}
+			}
+		}
+		byOriginal := make(map[string]*landRec, len(recs))
+		for i := range recs {
+			for _, id := range recs[i].Orig {
+				byOriginal[id] = &recs[i]
 			}
 		}
 		cs := obj("step", "checks", "ok", true, "ran", checks)
@@ -3263,8 +3518,25 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			steps = append(steps, obj("step", "breaks-together check", "ok", true), cs,
 				obj("step", "move main", "ok", true, "main", t[:min(8, len(t))], "landedTogether", size))
 			e := x.e.copyWith("status", "landed", "main", t, "batch", size, "steps", steps, "landedAs", x.to, "onTopOf", x.from)
+			head := str(x.e, "head")
+			if rec := byOriginal[head]; rec != nil && x.to != x.from {
+				rec.Onto = x.from
+				if rec.Sha != x.to {
+					rec.As = x.to
+				}
+			} else if x.to == x.from {
+				if rec := alreadyLanded(head, r.start); rec != nil {
+					rec.replay(e, g.common, r.start)
+				}
+			}
 			told = append(told, e)
 			mv.Told = append(mv.Told, stringify(e, ""))
+		}
+		// These conflicts become final only if the checked changes land.
+		for _, x := range clashes {
+			if current(x.request) {
+				mv.Told = append(mv.Told, stringify(x.verdict, ""))
+			}
 		}
 		movingStart(g.common, mv)
 		traceMark("moving main")
@@ -3296,7 +3568,9 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			return
 		}
 		traceMark("main moved")
-		writeLandLog(g.common, recs) // who landed which commit, so the guard knows whose work it protects
+		historyErr := writeLandLog(g.common, t, recs)
+		historyErr = errors.Join(historyErr, releaseLandedPlans(g.common, told))
+		requirements.landed(recs, graph)
 		for _, x := range r.on {
 			for _, c := range x.replaced {
 				inboxAdd(g.common, c.rec.Top, "kempt: "+str(x.e, "branch")+" landed "+x.to[:7]+", which replaces "+itoa(c.pct)+"% of what "+c.yours()+", on purpose (a revert or --replaces). Check it still does what you meant.")
@@ -3305,20 +3579,100 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		for _, e := range told {
 			qwrite(e)
 		}
+		reportClashes()
+		if historyErr != nil {
+			fmt.Fprintln(os.Stderr, "kempt: the changes landed. The next landing will retry saving the history and task results.", historyErr)
+			return
+		}
 		_ = os.Remove(movingFile(g.common))
 	}
+	checkStatus := func(c checkResult) string {
+		if source != nil && source.input != nil && len(c.failedTests) > 0 {
+			return "recheck"
+		}
+		return "refused"
+	}
+	refusePeers := func(e *Obj, br checkResult, related []J) {
+		step := obj("step", "checks", "ok", false, "ran", br.steps, "output", br.output, "why", sharedTestFailure, "related", related)
+		qwrite(e.copyWith("status", checkStatus(br), "steps", []J{step}, "next", "review the failing test and its dependencies together"))
+	}
 	refuseCheck := func(e *Obj, c checkResult) {
-		qwrite(e.copyWith("status", "refused", "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run kempt sync, fix, commit, land again"))
+		qwrite(e.copyWith("status", checkStatus(c), "steps", []J{obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output)}, "next", "your change fails the checks on main's code: run kempt sync, fix, commit, land again"))
 	}
 	defer func() {
 		gate() // if a stop is under way, it does the restore
-		if onMainHere(g, myBranch, m) {
+		if source == nil && onMainHere(g, myBranch, m) {
 			return
 		}
 		if !backOnBranch(g.top, g.gitDir, myBranch) {
 			Git("checkout", "-q", myBranch) // fails with git's own reason
 		}
 	}()
+	// Keep the original merge and its ancestors as a unit. Unrelated
+	// entries remain queued for the next batch, including on failure.
+	start := graph.start
+	if last, group, byCommit := mergedGroup(graph, batch); last != nil {
+		refuse := func(why string, files ...string) {
+			qwrite(last.copyWith("status", "refused", "steps", []J{pickFailure(why, str(last, "head"), start, files)}, "next", "review the merge on your branch, then run kempt land again"))
+		}
+		head := str(last, "head")
+		for id := range byCommit {
+			if alreadyLanded(id, start) != nil {
+				refuse("the merge includes work already on " + m + " under a different commit")
+				return true
+			}
+		}
+		onto := head
+		base := Git("merge-base", start, head)
+		if base != start {
+			out, err := gitIn("", []string{"merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", start, head}, nil)
+			if err != nil {
+				if ge, ok := err.(*gitErr); ok && ge.code == 1 {
+					refuse("merge conflict", mergePaths(out)...)
+				} else {
+					refuse(pickWhy(err))
+				}
+				return true
+			}
+			onto = Git("commit-tree", strings.TrimSuffix(out, "\x00"), "-p", start, "-p", head, "-m", "Merge "+str(last, "branch")+" into "+m)
+			byCommit[onto] = last
+		}
+		if issues := checkPick(".", base, head, start, onto); len(issues) > 0 && last.vals["anyway"] != true {
+			refuse(issues[0].detail)
+			return true
+		}
+		var replaced []clobber
+		if gd.on() {
+			diff := Git(slices.Concat([]string{"diff"}, patchFlags[:len(patchFlags)-1], []string{start, onto})...)
+			net := parsePatches("\x01" + head + "\x02merge\n\x03\n" + diff)
+			net[0].msg = Git("log", "--format=%B", start+".."+head)
+			var blocked []clobber
+			if blocked, replaced = gd.check(str(last, "branch"), start, onto, net); len(blocked) > 0 {
+				refuse(refusal(blocked))
+				return true
+			}
+		}
+		Git(ck.discard("checkout", "-q", "--detach", onto)...)
+		c := ck.runUpTo(start, -1)
+		if !c.ok {
+			refuseCheck(last, c)
+			return true
+		}
+		if HEAD() != onto {
+			die("kempt: a check changed the merge commit")
+		}
+		var on []onEntry
+		for _, e := range group {
+			to := str(e, "head")
+			if e == last {
+				to = onto
+			}
+			on = append(on, onEntry{e: e.copyWith("base", base), from: start, to: to})
+		}
+		on[len(on)-1].replaced = replaced
+		landed(stacked{start: start, on: on}, c.steps, byCommit)
+		return true
+	}
 	entries := func(on []onEntry) []*Obj {
 		var es []*Obj
 		for _, x := range on {
@@ -3326,13 +3680,79 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 		}
 		return es
 	}
+	// Keep merges and branches that need files moved aside for their
+	// own batch. During diagnosis, only interrupt for a missing module
+	// or a definition named by the failed check.
+	extend := func(r stacked, diagnostic string) (stacked, bool) {
+		if source != nil {
+			return r, false
+		}
+		late := waitingExcept(batch, m)
+		if len(late) == 0 || tip(g.common, m) != r.start {
+			return r, false
+		}
+		var more []string
+		for _, e := range late {
+			more = append(more, str(e, "head"))
+		}
+		if diagnostic != "" {
+			if !jsre(`(?i)cannot find module|module_not_found`).MatchString(diagnostic) {
+				names := map[string]bool{}
+				for _, name := range jsre(`\b[A-Za-z_]\w{2,}\b`).FindAllString(diagnostic, -1) {
+					names[name] = true
+				}
+				if namesDefinition(queuedDefinitions(more, r.start), names) == "" {
+					return r, false
+				}
+			}
+			// A probe can already have refused a conflicting branch.
+			// Never put a finished request back into the queue.
+			for _, x := range r.on {
+				if !current(x.e) {
+					return r, false
+				}
+			}
+		}
+		if len(inTheWay(g, r.start, more)) != 0 {
+			return r, false
+		}
+		all := slices.Concat(heads, more)
+		expanded := readLandingGraph(r.start, all)
+		late = filterDisputes(late, requirements.disputes(expanded, more))
+		if len(late) == 0 {
+			return r, false
+		}
+		if merged, _, _ := mergedGroup(expanded, late); merged != nil {
+			return r, false
+		}
+		heads, graph = all, expanded
+		requirements.includePlans(g.common, late)
+		ck.retry = requirements.forGraph(graph)
+		batch = append(batch, late...)
+		if r.checked == nil {
+			previous = r
+		}
+		next := stack(append(entries(r.on), late...))
+		return next, len(next.on) > len(r.on)
+	}
+	var onMissing func(string) bool
 	// culprits: which of these changes, stacked on main plus `good`, fail step `upTo`? Halve and
 	// test (adaptive group testing), running only the steps up to the one that failed, so a
 	// broken change costs a few type checks instead of a slow full check per change.
-	var culprits func(good, these []*Obj, known bool) (pass []*Obj, bad map[*Obj]checkResult)
-	culprits = func(good, these []*Obj, known bool) ([]*Obj, map[*Obj]checkResult) {
+	// Budget one targeted probe per level of a binary search. Splitting
+	// a large batch too early can separate every caller from its helper.
+	var hints int
+	plansForCheck := sync.OnceValue(func() []editPlan {
+		plans, _ := activePlans(g.common, time.Now().UnixMilli())
+		return plans
+	})
+	// Diagnosis only appends to the passing prefix. A diagnostic can
+	// move a suspect behind providers that were submitted later.
+	firstFailure := -1
+	var culprits func(good, these []*Obj, known []onEntry, output string, retry bool) (pass []*Obj, bad map[*Obj]checkResult)
+	culprits = func(good, these []*Obj, known []onEntry, output string, retry bool) ([]*Obj, map[*Obj]checkResult) {
 		bad := map[*Obj]checkResult{}
-		if !known {
+		if known == nil {
 			r := stack(append(append([]*Obj{}, good...), these...))
 			on := map[string]bool{} // by branch: stacking hands back copies of the entries
 			for _, x := range r.on {
@@ -3348,49 +3768,524 @@ func leadBatch(batch []*Obj, m, myBranch string) bool {
 			if len(these) == 0 {
 				return nil, bad
 			}
-			c := ck.runUpTo(r.start, upTo)
+			c := verify(r, upTo)
 			if c.ok {
 				return these, bad
 			}
+			if onMissing != nil && missingCode(c.output) && onMissing(c.output) {
+				return nil, nil // restart on the enlarged batch
+			}
 			if len(these) == 1 {
+				if firstFailure < 0 {
+					firstFailure = len(good)
+				}
 				bad[these[0]] = c
 				return nil, bad
 			}
+			known, output = r.on, c.output
 		}
 		h := len(these) / 2
-		p1, b1 := culprits(good, these[:h], false)
-		p2, b2 := culprits(append(append([]*Obj{}, good...), p1...), these[h:], false)
+		if retry {
+			// In reverse order the first change failed beside the most
+			// providers. Try it alone and keep the others together.
+			h = 1
+		} else if hints > 0 && len(these) >= 3 {
+			hints--
+			if ordered, cut := plannedSplit(plansForCheck(), these, output); cut > 0 {
+				these, h = ordered, cut
+			} else {
+				these, h = namedSplit(known, these, output)
+			}
+		}
+		p1, b1 := culprits(good, these[:h], nil, "", false)
+		if b1 == nil {
+			return nil, nil
+		}
+		p2, b2 := culprits(append(append([]*Obj{}, good...), p1...), these[h:], nil, "", false)
+		if b2 == nil {
+			return nil, nil
+		}
 		for k, v := range b2 {
 			b1[k] = v
 		}
 		return append(p1, p2...), b1
 	}
-	r := stack(batch)
+	// Limit each branch to one second chance, even if a later step fails.
+	retried := map[string]bool{}
+	// Each time a failed branch leaves, a different branch can take
+	// its place. Preserve later alternatives until that one passes too.
+	candidates := func(group []*Obj) stacked {
+		staging = true
+		r := stack(group)
+		staging = false
+		hints = max(4, bits.Len(uint(len(group))))
+		return r
+	}
+	isolateGoTests := func(r stacked, c checkResult) (handled bool) {
+		failures := c.failedTests
+		if len(failures) == 0 {
+			return false
+		}
+		// An earlier wave can advance main without changing the
+		// independence of these commits. Keep order-sensitive guard
+		// decisions and branches based on pending peers together.
+		canSplit := !gd.readTrees && (!gd.on() || len(clashes) == 0) && !slices.ContainsFunc(r.on, func(x onEntry) bool {
+			if len(x.orig) != 1 || x.orig[0] != str(x.e, "head") || len(x.carried) != 0 {
+				return true
+			}
+			parents := graph.parents[x.orig[0]]
+			_, pending := graph.parents[str(x.e, "base")]
+			return len(parents) != 1 || parents[0] != str(x.e, "base") || pending
+		})
+		if !canSplit && len(clashes) == 0 {
+			return false
+		}
+		all := map[*Obj]checkResult{}
+		for _, x := range r.on {
+			all[x.e] = c
+		}
+		peers := failedPeers(r.on, all)
+		// A competing branch can supply a different test with the same
+		// name. Keep the original file as evidence across retries.
+		if len(clashes) > 0 && len(peers) > 0 {
+			var alternatives []string
+			for _, x := range clashes {
+				alternatives = append(alternatives, str(x.request, "head"))
+			}
+			blocked := protectTests(peers, r.start, r.on[len(r.on)-1].to, alternatives)
+			if len(blocked) > 0 {
+				requirements.remember(peers, graph)
+				ck.retry = requirements.forGraph(graph)
+				var retry []clash
+				for _, x := range clashes {
+					if blocked[str(x.request, "head")] {
+						if current(x.request) {
+							qwrite(x.verdict)
+						}
+					} else {
+						retry = append(retry, x)
+					}
+				}
+				clashes = retry
+			}
+		}
+		if !canSplit || len(peers) < 2 {
+			return false
+		}
+		// After a retry, the only remaining submissions may be the
+		// same failed groups. The fresh check and dependency walk
+		// already account for every change. No subset can be released.
+		if len(peers) == len(r.on) {
+			if len(clashes) > 0 {
+				return false
+			}
+			for _, x := range r.on {
+				peer := peers[str(x.e, "branch")]
+				known := requirements.pending[graph.trees[peer.head]]
+				if len(peer.needs) == 0 || slices.ContainsFunc(peer.needs, func(t requiredTest) bool {
+					return !slices.Contains(known, t)
+				}) {
+					return false
+				}
+			}
+			for _, x := range r.on {
+				refusePeers(x.e, c, peers[str(x.e, "branch")].related)
+			}
+			return true
+		}
+		var group, rest []*Obj
+		for _, x := range r.on {
+			if _, ok := peers[str(x.e, "branch")]; ok {
+				group = append(group, x.e)
+			} else {
+				rest = append(rest, x.e)
+			}
+		}
+		// A split can create a conflict absent from the original stack.
+		// Discard that provisional verdict if normal diagnosis resumes.
+		saved, budget := clashes, hints
+		defer func() {
+			if !handled {
+				clashes, hints = saved, budget
+			}
+		}()
+		// A conflict might be with a failing change. Retry it against
+		// the survivors before deciding which verdicts still apply.
+		survivors := retryClashes(slices.Clone(rest))
+		probe := candidates(group)
+		if len(probe.on) != len(group) || len(clashes) != 0 {
+			return false
+		}
+		result := verify(probe, c.failed)
+		if result.ok || result.failed != c.failed || !slices.Equal(failures, result.failedTests) {
+			return false
+		}
+		next := candidates(survivors)
+		startsWith := func(on []onEntry, prefix []*Obj) bool {
+			return len(on) >= len(prefix) && slices.EqualFunc(entries(on[:len(prefix)]), prefix, func(a, b *Obj) bool {
+				return str(a, "branch") == str(b, "branch") && str(a, "head") == str(b, "head")
+			})
+		}
+		if !startsWith(next.on, rest) {
+			return false
+		}
+		// A competing implementation now fits. Give it the original
+		// tests and their dependencies, keeping unrelated failures out.
+		if len(next.on) > len(rest) {
+			requirements.remember(peers, graph)
+			ck.retry = requirements.forGraph(graph)
+			wanted := map[string]bool{}
+			tests := map[string]bool{}
+			for _, alt := range next.on[len(rest):] {
+				for _, id := range alt.orig {
+					for _, rule := range requirements.matches[id] {
+						wanted[rule.Name] = true
+						tests[rule.File] = true
+					}
+				}
+			}
+			var retry, keep []*Obj
+			for _, e := range group {
+				rules := peers[str(e, "branch")].needs
+				if slices.ContainsFunc(rules, func(t requiredTest) bool { return wanted[t.Name] }) {
+					retry = append(retry, e)
+				} else {
+					keep = append(keep, e)
+				}
+			}
+			if len(retry) == 0 || ck.retry == nil {
+				return false
+			}
+			before := entries(next.on)
+			next = candidates(slices.Concat(before, retry))
+			if !startsWith(next.on, before) {
+				return false
+			}
+			// The replacement must face the same test, even if it
+			// supplies another passing test with an identical name.
+			args := []string{"--literal-pathspecs", "diff", "--quiet", r.on[len(r.on)-1].to, HEAD(), "--"}
+			for file := range tests {
+				args = append(args, file)
+			}
+			if _, unchanged := TryGit(args...); !unchanged {
+				return false
+			}
+			group = keep
+		}
+		pass := verify(next, -1)
+		if !pass.ok {
+			return false
+		}
+		if len(next.on) > len(rest) {
+			tip := HEAD()
+			proof := requirements.proof[Git("rev-parse", tip+"^{tree}")]
+			for _, x := range next.on {
+				if requirements.missing(tip, proof, x.orig, graph) != nil {
+					return false
+				}
+			}
+		} else {
+			requirements.remember(peers, graph)
+			ck.retry = requirements.forGraph(graph)
+		}
+		for _, e := range group {
+			refusePeers(e, result, peers[str(e, "branch")].related)
+		}
+		landed(next, pass.steps, nil)
+		return true
+	}
+	r := candidates(batch)
+	tried := map[string][]testRival{}
+	for len(clashes) > 0 && len(r.on) > 0 {
+		var pending []*Obj
+		for _, x := range clashes {
+			if current(x.request) {
+				pending = append(pending, x.request)
+			}
+		}
+		first := ck.competingTests(graph, r.on, pending)
+		if len(first) == 0 {
+			break
+		}
+		// If neither implementation passes both suites, don't
+		// choose a winner by arrival order.
+		hold := map[string]requiredTest{}
+		dependent := map[string]goFailure{}
+		// Preserve the dependencies of both test versions. Their
+		// imports can differ even when their file names agree.
+		link := func(rival testRival) {
+			for _, peer := range rival.peers {
+				for _, rule := range peer.needs {
+					if rule.File != rival.file {
+						continue
+					}
+					tree := graph.trees[peer.head]
+					if !slices.Contains(requirements.pending[tree], rule) {
+						requirements.pending[tree] = append(requirements.pending[tree], rule)
+					}
+					dependent[peer.head] = peer
+				}
+			}
+		}
+		for id, rivals := range first {
+			for _, rival := range rivals {
+				owner := rival.head
+				if tried[id] == nil && tried[owner] == nil {
+					continue
+				}
+				for h, rule := range map[string]requiredTest{
+					id:    {Conflict: owner, File: rival.file, TestBlob: rival.blob},
+					owner: {Conflict: id, File: rival.file, TestBlob: rival.otherBlob},
+				} {
+					tree := graph.trees[h]
+					requirements.pending[tree] = append(requirements.pending[tree], rule)
+					hold[h] = rule
+				}
+				link(rival)
+				for _, prior := range tried[owner] {
+					if prior.head == id && prior.file == rival.file {
+						link(prior)
+					}
+				}
+			}
+		}
+		if len(hold) > 0 {
+			requirements.save()
+		}
+		var tests, rest []*Obj
+		for _, e := range retryClashes(entries(r.on)) {
+			id := str(e, "head")
+			peer, waits := dependent[id]
+			switch {
+			case hold[id].Conflict != "":
+				refuseDispute(e, hold[id])
+			case waits:
+				refusePeers(e, peer.checkResult, peer.related)
+			case len(first[id]) > 0:
+				tried[id] = first[id]
+				tests = append(tests, e)
+			default:
+				rest = append(rest, e)
+			}
+		}
+		r = candidates(append(tests, rest...))
+	}
+	// A later submission can supply missing code even while we're
+	// testing subsets. Only the stream owner reads the buffered input.
+	// It will recheck the original commit IDs after releasing the locks.
+	regroup := func(order []*Obj) {
+		for _, e := range retryClashes(order) {
+			if current(e) {
+				qwrite(e.copyWith("status", "regroup"))
+			}
+		}
+	}
 	traceMark("stacked")
-	for len(r.on) > 0 {
-		c := ck.runUpTo(r.start, -1)
+	for first := true; len(r.on) > 0; first = false {
+		c := verify(r, -1)
+		order := entries(r.on)
+		if !c.ok && source != nil && len(source.input) > 0 && missingCode(c.output) {
+			regroup(order)
+			return true
+		}
+		if first && !c.ok {
+			n := len(order)
+			var grew bool
+			r, grew = extend(r, "")
+			if len(r.on) == 0 {
+				return true
+			}
+			order = entries(r.on)
+			if grew {
+				prior := c
+				c = verify(r, -1)
+				if !c.ok && (prior.failed != c.failed || prior.output != c.output) {
+					order = slices.Concat(order[n:], order[:n])
+				}
+			}
+		}
 		if c.ok {
-			landed(r, len(r.on), c.steps)
+			landed(r, c.steps, nil)
+			return true
+		}
+		if (len(r.on) > 1 || len(clashes) > 0) && isolateGoTests(r, c) {
 			return true
 		}
 		if len(r.on) == 1 {
 			refuseCheck(r.on[0].e, c)
-			return true
-		}
-		upTo = c.failed
-		pass, bad := culprits(nil, entries(r.on), true)
-		if len(bad) == 0 { // together they fail, yet no change is to blame: a flaky check?
-			for _, x := range r.on {
-				refuseCheck(x.e, c)
+			if len(clashes) != 0 {
+				r = candidates(retryClashes(nil))
+				continue
 			}
 			return true
 		}
-		for e, br := range bad {
-			refuseCheck(e, br)
+		// When the check names missing code, let the callers wait
+		// outside the lock. The rest can be verified together.
+		if keep := deferCallers(r.on, graph, c); keep != nil {
+			if len(keep) == 0 {
+				return true
+			}
+			r = stack(keep)
+			continue
 		}
-		r = stack(pass)
+		upTo = c.failed
+		firstFailure = -1
+		if source != nil {
+			onMissing = func(string) bool { return len(source.input) > 0 }
+		} else if first {
+			onMissing = func(output string) bool {
+				next, grew := extend(r, output)
+				if grew {
+					r = next
+				}
+				return grew
+			}
+		}
+		pass, bad := culprits(nil, order, r.on, c.output, false)
+		onMissing = nil
+		if bad == nil {
+			if source != nil {
+				regroup(order)
+				return true
+			}
+			continue
+		}
+		// Splitting can separate callers from providers, including
+		// callers that need each other. If exactly one isolated change
+		// reproduced the original failure, try its peers together first.
+		if len(bad) > 1 {
+			var suspect *Obj
+			matches := 0
+			for e, failure := range bad {
+				if failure.failed == c.failed && failure.output == c.output && c.output != "" {
+					suspect = e
+					matches++
+				}
+			}
+			if matches != 1 || missingCode(c.output) {
+				suspect = nil
+			}
+			if suspect != nil || firstFailure < len(pass) {
+				recheck := func(group []*Obj) {
+					if len(group) == 0 {
+						return
+					}
+					for _, e := range group {
+						retried[str(e, "branch")] = true
+						delete(bad, e)
+					}
+					recovered, failed := culprits(pass, group, nil, "", true)
+					pass = append(pass, recovered...)
+					for e, br := range failed {
+						bad[e] = br
+					}
+				}
+				var retry []*Obj
+				for _, e := range order {
+					if _, failed := bad[e]; failed && e != suspect && !retried[str(e, "branch")] {
+						retry = append(retry, e)
+					}
+				}
+				slices.Reverse(retry)
+				recheck(retry)
+				// If other failures remain, the suspect hasn't been
+				// tested with precisely this set of surviving changes.
+				if suspect != nil && len(bad) > 1 && !retried[str(suspect, "branch")] {
+					recheck([]*Obj{suspect})
+				}
+			}
+		}
+		if len(bad) == 0 {
+			// The same batch passed during diagnosis. Require one fresh,
+			// complete pass on the original tip before accepting it.
+			tipSha := r.on[len(r.on)-1].to
+			if len(pass) == len(r.on) && HEAD() == tipSha && tip(g.common, m) == r.start {
+				Git(ck.discard("checkout", "-q", "--detach", tipSha)...)
+				c = ck.runUpTo(r.start, -1)
+				if c.ok {
+					landed(r, c.steps, nil)
+					return true
+				}
+			}
+			step := obj("step", "checks", "ok", false, "ran", c.steps, "output", c.output,
+				"why", "the batch failed its checks, but kempt couldn't tell which change caused it")
+			for _, x := range r.on {
+				qwrite(x.e.copyWith("status", "refused", "steps", []J{step}, "next", "check the failure before you retry kempt land"))
+			}
+			return true
+		}
+		// An alternative that was blocked by a failing change may also
+		// supply code needed by callers in the failed set.
+		before := len(pass)
+		pass = retryClashes(pass)
+		if len(pass) > before {
+			var alternatives []string
+			for _, e := range pass[before:] {
+				alternatives = append(alternatives, str(e, "head"))
+			}
+			diff := queuedDefinitions(alternatives, r.start)
+			for _, e := range order {
+				if br, ok := bad[e]; ok && missingCode(br.output) {
+					names := setOf(jsre(`\b[A-Za-z_]\w{2,}\b`).FindAllString(br.output, -1))
+					if namesDefinition(diff, names) != "" {
+						pass = append(pass, e)
+						delete(bad, e)
+					}
+				}
+			}
+		}
+		peers := failedPeers(r.on, bad)
+		if len(peers) > 0 {
+			requirements.remember(peers, graph)
+			ck.retry = requirements.forGraph(graph)
+			pass = slices.DeleteFunc(pass, func(e *Obj) bool {
+				br, held := peers[str(e, "branch")]
+				if held {
+					refusePeers(e, br.checkResult, br.related)
+				}
+				return held
+			})
+		}
+		for e, br := range bad {
+			if peer, ok := peers[str(e, "branch")]; ok && len(br.failedTests) > 0 {
+				refusePeers(e, br, peer.related)
+			} else {
+				refuseCheck(e, br)
+			}
+		}
+		if len(bad) > 0 {
+			r = candidates(pass)
+		} else {
+			// No branch left this round. Don't repeat the same conflict.
+			r = stack(pass)
+		}
 	}
 	return true
+}
+
+// With --name-only -z --no-messages, the tree ID precedes the paths.
+func mergePaths(out string) []string {
+	_, paths, _ := strings.Cut(out, "\x00")
+	return names(paths)
+}
+
+func pickFailure(why, commit, against string, files []string) *Obj {
+	step := obj("step", "catch up with main", "ok", false, "why", why)
+	if len(files) > 0 {
+		quoted := make([]string, len(files))
+		for i, file := range files {
+			quoted[i] = strconv.Quote(file)
+		}
+		step.Set("files", files)
+		step.Set("against", against)
+		why = "merge conflict in " + strings.Join(quoted, ", ")
+		if isOid(commit) {
+			step.Set("commit", commit)
+			why += " at " + commit[:7]
+		}
+		step.Set("why", why)
+	}
+	return step
 }
 
 // pickWhy: why putting a branch's commits on main stopped. A clash says so; anything else (a file
@@ -3433,6 +4328,10 @@ func settle(e *Obj, m string, args []string) {
 		steps = []J{}
 	}
 	report := obj("branch", e.vals["branch"], "onto", m, "steps", steps)
+	if os.Getenv("KEMPT_LAND_HEAD") != "" {
+		report.Set("status", str(e, "status"))
+		report.Set("head", str(e, "head"))
+	}
 	next := ""
 	if n, ok := e.vals["next"].(string); ok && n != "" {
 		next = n
@@ -3526,20 +4425,7 @@ func settle(e *Obj, m string, args []string) {
 	}
 	report.Set("ok", code == 0)
 	report.Set("summary", summary)
-	// The diary counts landings: work that reached main landed, even when the push or the folder's
-	// move after it failed (the exit code says that part; the report used to count it "not landed").
-	landedHere := str(e, "status") == "landed"
-	try := landTry{At: time.Now().UnixMilli(), Branch: str(e, "branch"), Ok: landedHere, Ms: time.Now().UnixMilli() - int64(num(e, "at"))}
-	for _, st := range steps {
-		if landedHere {
-			break
-		}
-		if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
-			try.Step, _ = o.vals["step"].(string)
-			break
-		}
-	}
-	logLand(repo().common, try)
+	recordLanding(repo().common, e)
 	if len(details) > 0 {
 		report.Set("details", details)
 	}
@@ -3559,12 +4445,52 @@ func settle(e *Obj, m string, args []string) {
 	}
 }
 
+// Count work that reached main even if a later push or folder update failed.
+func recordLanding(common string, e *Obj) *Obj {
+	now := time.Now().UnixMilli()
+	t := landTry{At: now, Branch: str(e, "branch"), Ok: str(e, "status") == "landed", Ms: now - int64(num(e, "at"))}
+	var failed *Obj
+	if !t.Ok {
+		steps, _ := e.vals["steps"].([]J)
+		for _, st := range steps {
+			if o, ok := st.(*Obj); ok && o.vals["ok"] == false {
+				failed, t.Step = o, str(o, "step")
+				break
+			}
+		}
+	}
+	logLand(common, t)
+	return failed
+}
+
 // stepWhy: a failed step in a few words, and anything worth showing under it.
 func stepWhy(o *Obj) (string, []string) {
 	name := str(o, "step")
 	if w := str(o, "why"); w != "" {
 		if name == "catch up with main" {
 			return "it can't go on top of main (" + w + ")", nil
+		}
+		if name == "checks" {
+			var details []string
+			related, _ := o.vals["related"].([]J)
+			for _, item := range related {
+				link, ok := item.(*Obj)
+				if !ok {
+					continue
+				}
+				changes, _ := link.vals["changes"].([]J)
+				var names []string
+				for _, change := range changes {
+					if x, ok := change.(*Obj); ok {
+						names = append(names, str(x, "branch"))
+					}
+				}
+				details = append(details, str(link, "test")+" failed with "+strings.Join(names, ", "))
+			}
+			if out := jsTrim(str(o, "output")); out != "" {
+				details = append(details, out)
+			}
+			return w, details
 		}
 		return w, nil
 	}
@@ -3636,15 +4562,130 @@ const usage = `usage: kempt <command>
             own diaries (--all for every repo on this Mac, --days N, --json)
   setup     turn on for this repo only
   status    where am I, and which other agents are editing the same functions
+  plan      kempt plan "task" file[#function] ... reserves the parts you plan to edit for
+            30 minutes. Add --provides name=value to publish an interface or --needs name
+            to read it. Use --needs name=value to require an exact match.
+            After landing, Kempt shares the value for up to 30 minutes while the
+            planned files or functions stay unchanged. Check revision to see which commit supplies it.
+            Exit 3 means busy, waiting for a provider, or a mismatch. Run kempt plan
+            to see reservations or kempt plan --done to release yours.
+            kempt plan --next takes a JSON list of argument lists on standard input.
+            Check issues for conflicting task IDs and circular dependencies.
+            Kempt skips those tasks and keeps assigning independent work.
+            Give each task a unique --id to skip retries for seven days after landing.
+            After workers finish, run kempt plan --verify < tasks.json on a clean
+            checkout of main. Use the original queue. Kempt checks each task's
+            changes and runs the project checks again. Receipts last seven days.
+            Reuse that ID on retries. Give new work a new ID, even with the same title.
+            Call plan --next --worker directly from a local worker. If it exits,
+            its replacement can retry in the same worktree. Check resumed for
+            the prior reservations and inspect the edits before continuing.
+            Append --wait 20s to wait for a ready task without reserving a file.
+            A queued provider with an ID takes priority over an older decision.
+            Add --passes package/path/TestName for each required Go test.
+            Your project checks must report each pass with go test -json.
+            Add --after taskID for each task that must land first. The after field
+            lists the commits. Run kempt sync to bring them into your worktree.
+            It reserves the first ready task and returns its zero-based index. Use
+            --provides name to reserve a decision until you publish its value.
+            kempt plan --draft reads a JSON list of distinct task descriptions.
+            Give the resulting list to each worker with --queue or plan --next.
+            Use --draft --calls for Go tasks that name a function like Total(),
+            Price.Cents() or billing.go#Total. Kempt assigns a unique match and
+            follows calls through helpers. Callers wait for the tasks they use
+            to land. Kempt tracks which implementation you pass to a helper.
+            It skips circular links and can miss calls when the implementation
+            changes at runtime. Review the list before starting workers.
+            Use --draft --tests to also require existing Go tests that call
+            a task directly or through helpers. Each call path stops at the
+            first assigned function. Run project checks with go test -json.
+            The same description gets the same ID. Change the ID for new work.
+            Kempt uses hints to spread tasks out. Hints leave files free.
+            For --explore tasks, run kempt plan --scope taskID file[#function] ...
+            in a clean worktree. If deferred, pick another task. Kempt remembers
+            those files for 30 minutes. A task with scope already owns those files.
+            Include --needs, --provides or --after in --scope when you discover
+            a dependency. Kempt defers the task until its prerequisites are ready.
+            kempt plan --suggest "task" lists likely files and who plans to edit them.
+            Planned files may not exist yet. Suggestions never reserve a file.
+            For many tasks, send a JSON array of descriptions on standard input.
+            kempt plan --extend file[#function] ... adds work to your current task.
+            A new named plan replaces yours. Use --extend to keep earlier agreements.
+            Add --wait 10s after --extend to retry. In a cycle an untouched worker
+            can release its files and retry the whole plan. If yielded is true and
+            the retry fails, reserve the full task again before editing.
+  team      kempt team --jobs 8 -- program [args] < tasks.json
+            Run from clean main with project checks configured. Send a JSON list
+            of descriptions or a planned queue. Add --tests after the worker
+            count for Go descriptions. The same list reuses its original plan.
+            Kempt creates reusable worktrees under the Git directory, lands
+            locally and verifies main. Parallel runs use Headroom. Workers get
+            the same input as worker --queue. Kempt leaves unfinished work
+            in place and uses clean worktrees for independent tasks. Use the
+            worker options below before --. Kempt never pushes in this mode.
+  worker    kempt worker -- program [args] runs a local worker in this worktree.
+            Add --queue 2m before other options to read a plan list on stdin.
+            Kempt waits for a job before starting the program and sends the assignment
+            and its args on stdin. Without --queue, call plan --next --worker from
+            the program. Exit 75 to request one retry
+            of the same assignment. Read resumed before making more edits.
+            Add --land right after --queue 2m to check and land each task on local
+            main, then take another. Use --limit N before --queue to stop after
+            N landings. Start in a clean, separate worktree with no
+            unlanded commits. The program must leave one commit that changes the
+            assigned files and functions. Reserve extra edits with plan --extend.
+            Kempt stops if a check fails. It never pushes in this mode.
+            Add --repair after --land to send a failed check back to the same
+            program once. Read repair.failure, repair.head and repair.accepted
+            on stdin. Commit one fix within the original plan. Kempt saves both
+            attempts under refs/kempt/repairs/ and checks the combined commit.
+            With --land, add --resume-edits after --repair if you use both.
+            On exit 1, Kempt can retry once with partial edits in the assigned
+            scope. Read savedEdits for the backup commit. Its parent holds
+            the staged version. Inspect both before continuing.
+            Add --retry-clean before --watchdog or -- to retry exit 1 once if
+            the worktree stays clean and the commit hasn't changed. With --land,
+            a worker can also retry an unchanged checkpoint in its original
+            worktree after the previous worker stops. Use this only when the
+            program can safely run again. Check issues for failed tasks.
+            After --scope returns deferred, exit 76 to take another task from the queue.
+            With --land, you can also pause after editing. Make one commit with
+            a Kempt-After: taskID trailer for each new prerequisite, then exit 76.
+            If you only know the code you need, use Kempt-Uses: file#function
+            with a path from the project root. Exactly one other task in the
+            original queue must own that target.
+            Kempt saves that branch and continues on a new local branch. When
+            the prerequisites land, a worker gets the saved edits staged and
+            the commit ID in checkpoint. Finish the task in one commit.
+            Add --watchdog 2m before -- to retry a crash or a stall once. Write
+            a byte to the file descriptor in KEMPT_PROGRESS_FD on each advance.
+            After 2m without progress Kempt asks the worker group to stop.
   sync      catch up with main; if stuck, says exactly which functions clash. --squash folds your
             commits into one first, so a conflict is resolved once
   commit    kempt commit -m "msg" [files]  (also catches changes made by commit hooks)
+  batch     kempt batch <branch>... [--json] lands the named branches together. Each needs
+            a clean worktree. By default the branches stay at their original commits.
+            Add --repair /path/to/program to retry failed checks once on tasks with
+            an ID. The program runs in the task's worktree. It reads JSON with the
+            failure and plans on stdin. The accepted field gives the main commit
+            after the first check. The program commits one fix and prints its commit ID.
+            With --stdin, send one branch name and full commit ID per line. Kempt retries
+            changes that need missing code as more work arrives. Close the input to finish.
+            Repeated lines share one result. Kempt refuses a second commit for the same
+            branch in that batch. To keep changes together, send a line like
+            --together pricing checkout before either branch. Both must pass together.
+            To combine edits to separate Go comparisons on one line, set kempt.check
+            to test their behavior and run git config kempt.mergeGoComparisons true.
+            This requires a passing check even if the same error exists on main.
   land      put my branch on main, together with everyone else waiting, checked for 'breaks
             together' and by the project's checks (git config kempt.check "npm test"): run once
             per batch, never twice on the same code; a failing change is found with the fast
             step that failed. Refuses a change that wipes out most of what another agent landed
             in the last 6 hours (--replaces <commit> if you mean it). --push to push main after;
             --squash [-m "msg"] to land your commits as one; --json for the full report
+            For workers with limited slots, use land --defer --json. Exit 3 means the
+            change still needs code. Send each retry line to batch --stdin in the same
+            repo on the same target. Check the batch result before counting it as landed.
   rename    kempt rename <old> <new>: rename a function, method, class, type or constant everywhere it's
             used (only real code: not strings, comments or same-named fields of other objects);
             runs the checks and undoes everything if they fail. --dry-run to preview
@@ -3668,7 +4709,9 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGQUIT)
 	go func() { <-quit; os.Exit(131) }()
-	catchStops()
+	if len(os.Args) < 2 || os.Args[1] != "worker" {
+		catchStops()
+	}
 	memoryCeiling()
 	code := 0
 	func() {
@@ -3716,12 +4759,20 @@ func main() {
 			setup()
 		case "status":
 			status()
+		case "plan":
+			planEdits(rest)
+		case "team":
+			runTeam(rest)
+		case "worker":
+			runWorker(rest)
 		case "sync":
 			sync_(rest)
 		case "commit":
 			commit(rest)
 		case "land":
 			land(rest)
+		case "batch":
+			landBatch(rest)
 		case "rename":
 			rename(rest)
 		case "hook":
