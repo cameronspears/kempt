@@ -24,9 +24,9 @@ const stampOf = f => `Measured ${day(measured[f].date)} · kempt ${measured[f].k
 // Spears System palette (Glacier × Paul Tol — colorblind-safe, WCAG 2.2 + APCA).
 const THEMES = {
   light: { surface: '#F1F3F2', ink: '#141B1F', ink2: '#4B575E', muted: '#4B575E', grid: '#CDD5D4', axis: '#667274',
-    kempt: '#1B658A', git: '#A33A5A', good: '#1D6E5C', warning: '#8F5A0E', critical: '#A33A5A', onFill: '#FAFBF9', onWarning: '#FAFBF9' },
+    kempt: '#141B1F', git: '#A33A5A', good: '#1D6E5C', warning: '#8F5A0E', critical: '#A33A5A', onFill: '#FAFBF9', onWarning: '#FAFBF9' },
   dark: { surface: '#13171A', ink: '#E6ECEF', ink2: '#ACB9C2', muted: '#ACB9C2', grid: '#2D363D', axis: '#74838E',
-    kempt: '#7AC4E6', git: '#F5A6BC', good: '#6CD4BF', warning: '#E5BD67', critical: '#F5A6BC', onFill: '#13171A', onWarning: '#13171A' },
+    kempt: '#E6ECEF', git: '#F5A6BC', good: '#6CD4BF', warning: '#E5BD67', critical: '#F5A6BC', onFill: '#13171A', onWarning: '#13171A' },
 };
 const FONT = `'Spears Sans', 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif`;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -37,7 +37,7 @@ function frame(t, w, h0, title, subtitle, body, desc, stamp) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-labelledby="t d">
 <title id="t">${esc(title)}</title><desc id="d">${esc(desc)}</desc>
 <rect width="${w}" height="${h}" rx="14" fill="${t.surface}"/>
-<text x="24" y="36" font-family="${FONT}" font-size="18" font-weight="600" fill="${t.ink}">${esc(title)}</text>
+<text x="24" y="36" font-family="${FONT}" font-size="20" font-weight="500" letter-spacing="-.2" fill="${t.ink}">${esc(title)}</text>
 <text x="24" y="58" font-family="${FONT}" font-size="13" fill="${t.ink2}">${esc(subtitle)}</text>
 ${stamp ? `<text x="${w - 24}" y="${h - 12}" text-anchor="end" font-family="${FONT}" font-size="11" fill="${t.muted}">${esc(stamp)}</text>` : ''}
 ${body}
